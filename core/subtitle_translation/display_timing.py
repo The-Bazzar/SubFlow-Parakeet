@@ -1,0 +1,254 @@
+"""Export-only subtitle display timing smoothing (gap bridging, tail hold, scene cuts).
+
+Raw acoustic word/event boundaries in `.beautified.json` remain untouched so
+proofreading, MFA caches, and re-exports stay lossless. Display timing adjustments
+are computed strictly as a pure projection during ASS/SRT export.
+"""
+
+from __future__ import annotations
+
+import bisect
+import copy
+import json
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypeVar
+
+TEvent = TypeVar("TEvent")
+
+_EPS = 1e-9
+_CUT_END_GUARD_SECONDS = 0.05
+_MIN_OVERLAP_SURVIVAL_SECONDS = 0.05
+
+
+def _parse_nonnegative_float(
+    values: Mapping[str, str],
+    key: str,
+    default: float,
+    *,
+    maximum: float | None = None,
+) -> float:
+    raw = str(values.get(key, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+    except ValueError as error:
+        raise ValueError(f"{key} must be a finite number") from error
+    if not math.isfinite(parsed) or parsed < 0.0:
+        raise ValueError(f"{key} must be a non-negative finite number")
+    if maximum is not None and parsed > maximum:
+        raise ValueError(f"{key} must be <= {maximum}")
+    return parsed
+
+
+def _parse_bool(values: Mapping[str, str], key: str, default: bool) -> bool:
+    raw = str(values.get(key, "") or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{key} must be 0/1 or a boolean value")
+
+
+@dataclass(frozen=True)
+class DisplayTimingConfig:
+    """Configuration controlling export-only subtitle display end smoothing."""
+
+    gap_bridge_seconds: float = 0.0
+    tail_hold_seconds: float = 0.0
+    min_duration_seconds: float = 0.0
+    min_gap_seconds: float = 0.08
+    respect_scene_cuts: bool = True
+
+    @property
+    def enabled(self) -> bool:
+        return (
+            self.gap_bridge_seconds > 0.0
+            or self.tail_hold_seconds > 0.0
+            or self.min_duration_seconds > 0.0
+        )
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None) -> "DisplayTimingConfig":
+        """Load display timing settings from env.
+
+        When `env` is None or omits these keys, smoothing defaults to disabled (0.0)
+        so existing callers and tests expecting raw acoustic export remain unchanged.
+        """
+        if env is None:
+            return cls()
+        return cls(
+            gap_bridge_seconds=_parse_nonnegative_float(
+                env, "SUBTITLE_GAP_BRIDGE_SECONDS", 0.0, maximum=5.0
+            ),
+            tail_hold_seconds=_parse_nonnegative_float(
+                env, "SUBTITLE_TAIL_HOLD_SECONDS", 0.0, maximum=3.0
+            ),
+            min_duration_seconds=_parse_nonnegative_float(
+                env, "SUBTITLE_MIN_DURATION_SECONDS", 0.0, maximum=3.0
+            ),
+            min_gap_seconds=_parse_nonnegative_float(
+                env, "SUBTITLE_MIN_GAP_SECONDS", 0.08, maximum=1.0
+            ),
+            respect_scene_cuts=_parse_bool(env, "SUBTITLE_RESPECT_SCENE_CUTS", True),
+        )
+
+
+@dataclass(frozen=True)
+class DisplayTimingStats:
+    bridged_count: int = 0
+    tail_held_count: int = 0
+    overlap_fixed_count: int = 0
+    scene_cut_clamped_count: int = 0
+
+    @property
+    def changed(self) -> bool:
+        return (
+            self.bridged_count > 0
+            or self.tail_held_count > 0
+            or self.overlap_fixed_count > 0
+            or self.scene_cut_clamped_count > 0
+        )
+
+
+def load_scene_cuts(scenes_json_path: str | Path | None) -> tuple[float, ...]:
+    """Load sorted finite scene-change timestamps from a sidecar `.scenes.json`."""
+    if not scenes_json_path:
+        return ()
+    path = Path(scenes_json_path)
+    if not path.is_file():
+        return ()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    rows = payload.get("scene_changes") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return ()
+    cuts: list[float] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_time = row.get("time")
+        if isinstance(raw_time, (int, float)) and not isinstance(raw_time, bool):
+            t_val = float(raw_time)
+            if math.isfinite(t_val) and t_val > 0.0:
+                cuts.append(t_val)
+    cuts.sort()
+    return tuple(cuts)
+
+
+def _first_cut_in_range(sorted_cuts: Sequence[float], low: float, high: float) -> float | None:
+    if not sorted_cuts or high < low:
+        return None
+    idx = bisect.bisect_left(sorted_cuts, low)
+    if idx < len(sorted_cuts) and sorted_cuts[idx] <= high:
+        return sorted_cuts[idx]
+    return None
+
+
+def apply_display_timing(
+    events: Sequence[TEvent],
+    config: DisplayTimingConfig,
+    *,
+    scene_cuts: Sequence[float] = (),
+) -> tuple[list[TEvent], DisplayTimingStats]:
+    """Return display-smoothed shallow copies of `events` without mutating inputs.
+
+    Rules (adapted from subflow's `display_end` logic + scene-cut protection):
+    1. Start times are never moved; acoustic speech onset stays exact.
+    2. Accidental overlaps (`speech_end > next_start`) are trimmed to `next_start`
+       provided the event still keeps positive duration (`> 0.05s`).
+    3. Short gaps (`0 <= gap <= gap_bridge_seconds`) bridge directly to `next_start`
+       for continuous subtitle blocks, unless a hard scene cut lies inside the gap
+       (when `respect_scene_cuts=True`), in which case display ends cleanly on the cut.
+    4. Longer pauses (`gap > gap_bridge_seconds`) and the final subtitle apply
+       `tail_hold_seconds` and `min_duration_seconds`, capped to leave `min_gap_seconds`
+       before `next_start` and never crossing a scene cut.
+    """
+    if not events or not config.enabled:
+        return list(events), DisplayTimingStats()
+
+    sorted_cuts: tuple[float, ...] = ()
+    if config.respect_scene_cuts and scene_cuts:
+        sorted_cuts = tuple(
+            sorted(float(c) for c in scene_cuts if math.isfinite(c) and float(c) > 0.0)
+        )
+
+    result: list[TEvent] = []
+    bridged_count = 0
+    tail_held_count = 0
+    overlap_fixed_count = 0
+    scene_cut_clamped_count = 0
+
+    total = len(events)
+    for idx, event in enumerate(events):
+        start = float(event.start)
+        speech_end = float(event.end)
+        next_start = float(events[idx + 1].start) if idx + 1 < total else None
+        display_end = speech_end
+
+        if next_start is not None:
+            gap = next_start - speech_end
+            if gap < -_EPS:
+                # Eliminate accidental overlap (e.g. adjacent padded MFA windows).
+                if next_start > start + _MIN_OVERLAP_SURVIVAL_SECONDS:
+                    display_end = next_start
+                    overlap_fixed_count += 1
+            elif config.gap_bridge_seconds > 0.0 and gap <= config.gap_bridge_seconds + _EPS:
+                cut = _first_cut_in_range(
+                    sorted_cuts,
+                    speech_end - _EPS,
+                    next_start - _CUT_END_GUARD_SECONDS,
+                )
+                if cut is not None:
+                    display_end = max(speech_end, cut)
+                    scene_cut_clamped_count += 1
+                else:
+                    display_end = next_start
+                    if gap > 1e-6:
+                        bridged_count += 1
+            else:
+                desired = max(
+                    speech_end + config.tail_hold_seconds,
+                    start + config.min_duration_seconds,
+                )
+                ceiling = next_start - config.min_gap_seconds
+                cut = _first_cut_in_range(sorted_cuts, speech_end - _EPS, ceiling)
+                if cut is not None and cut < desired:
+                    ceiling = min(ceiling, cut)
+                    scene_cut_clamped_count += 1
+                display_end = max(speech_end, min(desired, ceiling))
+                if display_end > speech_end + 1e-6:
+                    tail_held_count += 1
+        else:
+            desired = max(
+                speech_end + config.tail_hold_seconds,
+                start + config.min_duration_seconds,
+            )
+            cut = _first_cut_in_range(sorted_cuts, speech_end - _EPS, desired)
+            if cut is not None and cut < desired:
+                desired = cut
+                scene_cut_clamped_count += 1
+            display_end = max(speech_end, desired)
+            if display_end > speech_end + 1e-6:
+                tail_held_count += 1
+
+        if abs(display_end - speech_end) > _EPS:
+            cloned = copy.copy(event)
+            cloned.end = display_end
+            result.append(cloned)
+        else:
+            result.append(event)
+
+    return result, DisplayTimingStats(
+        bridged_count=bridged_count,
+        tail_held_count=tail_held_count,
+        overlap_fixed_count=overlap_fixed_count,
+        scene_cut_clamped_count=scene_cut_clamped_count,
+    )

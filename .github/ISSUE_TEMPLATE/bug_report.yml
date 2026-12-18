@@ -1,0 +1,51 @@
+name: Bug 反馈 / Bug Report
+description: 报告安装失败、桌面端界面异常、ASR/MFA 或翻译流水线问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先在终端运行 `subtitle-translation doctor` 或 `.\dist\SubFlowParakeet.exe --info`，以便快速定位硬件与环境问题。
+        ⚠️ **请勿粘贴 `.env`、`providers.json` 或 `cookies.txt` 中的真实密钥。**
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Ubuntu/Debian/Arch/Fedora)
+        - WSL 2
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: 显卡与硬件加速 / GPU & Accelerator
+      placeholder: 例如：RTX 4070 (CUDA 12.6) / Apple M3 / 核显纯 CPU
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`subtitle-translation doctor` 或 `SubFlowParakeet.exe --info` 输出"
+      description: 也可在桌面端「设置 → 外观与桌面 → 维护与关于」一键导出脱敏诊断包后拖拽上传。
+      render: text
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 安装档位（recommended / lite / full / headless）
+        2. 执行的操作或命令
+        3. 预期行为 vs 实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 错误日志 / Error Logs（已脱敏）
+      render: text

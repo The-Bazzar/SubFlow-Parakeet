@@ -1,0 +1,24 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法、新 ASR/LLM 引擎适配或桌面端交互优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Problem Statement
+      placeholder: 描述你在使用过程中遇到的场景或痛点…
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      placeholder: 你希望实现怎样的体验或参数？
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息 / Additional Context
+      placeholder: 可贴参考项目链接、截图或硬件环境说明

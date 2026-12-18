@@ -1,0 +1,81 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - 'preview/**'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  QT_QPA_PLATFORM: 'offscreen'
+
+jobs:
+  unittest:
+    name: CI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install project dependencies (Windows/macOS with desktop extra)
+        if: runner.os != 'Linux'
+        run: uv sync --inexact --extra desktop
+
+      - name: Install project dependencies (Linux headless)
+        if: runner.os == 'Linux'
+        run: uv sync --inexact
+
+      - name: Validate bash wrappers
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
+
+      - name: Validate PowerShell scripts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem scripts/*.ps1) {
+            $err = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$err) | Out-Null
+            if ($err.Count -gt 0) {
+              throw "PowerShell syntax error in $($f.Name): $($err[0].Message)"
+            }
+          }
+
+      - name: Run AST code-health ratchet & doc path lint
+        run: |
+          uv run python scripts/check_code_health.py
+          uv run python scripts/check_agents_md.py
+
+      - name: Run unittest suite
+        run: uv run python -m unittest discover -s tests -q

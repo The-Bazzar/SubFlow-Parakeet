@@ -1,0 +1,14 @@
+singleton Icons 1.0 Icons.qml
+M3Card 1.0 M3Card.qml
+M3Button 1.0 M3Button.qml
+M3Pill 1.0 M3Pill.qml
+M3Switch 1.0 M3Switch.qml
+M3SegmentedBar 1.0 M3SegmentedBar.qml
+M3TextField 1.0 M3TextField.qml
+M3ComboBox 1.0 M3ComboBox.qml
+M3ScrollView 1.0 M3ScrollView.qml
+M3ToastHost 1.0 M3ToastHost.qml
+M3SettingRow 1.0 M3SettingRow.qml
+M3CodeEditor 1.0 M3CodeEditor.qml
+M3ElevationShadow 1.0 M3ElevationShadow.qml
+M3ToolTip 1.0 M3ToolTip.qml

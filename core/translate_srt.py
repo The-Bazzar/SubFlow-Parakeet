@@ -4945,6 +4945,7 @@ def _run_harness_translate_command(
             split_enabled=not args.no_split,
             skip_knowledge=args.skip_knowledge,
             reuse_glossary=args.reuse_glossary,
+            reuse_verified_bundle=not (args.force or args.rerun_translation),
             ffmpeg_path=ffmpeg_path,
             video_path=video_path or original_chapter_media(ctx.dir, ctx.base),
             admission_guard=admission_guard,

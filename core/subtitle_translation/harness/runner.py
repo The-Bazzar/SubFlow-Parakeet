@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ..artifacts import file_sha256, read_json_object
 from ..bilingual_translation import SPLIT_PROMPT_FALLBACK
 from ..chapters import Chapter, read_original_chapters
 from ..config import ProjectConfig, resolve_harness_provider, resolve_positive_int
@@ -24,7 +25,15 @@ from .arbiter import (
     prepare_skipped_knowledge_sentences,
     run_verify_bundle,
 )
-from .bundle import DEFAULT_SENTENCE_PART_SIZE, prepare_job_bundle
+from .bundle import (
+    BUNDLE_SCHEMA,
+    DEFAULT_SENTENCE_PART_SIZE,
+    JOB_MANIFEST_NAME,
+    build_chapters_manifest,
+    build_metadata_payload,
+    compute_job_identity,
+    prepare_job_bundle,
+)
 
 
 DEFAULT_HARNESS_TIMEOUT = 1800
@@ -64,8 +73,113 @@ def _initial_prompt(job_dir: Path) -> str:
         "and input/prompts/ (including translate_prompt.md, split_prompt.md, and proofread_prompt.md). "
         "Before running verify-bundle, complete the Phase 2.5 target-language read-through polish pass so "
         "subtitles sound genuinely idiomatic with natural word order (no stiff English clause-order inversion). "
-        "Run the required local verification gates until verify-bundle returns ok:true, then reply with a brief summary."
+        "Run the required local verification gates until verify-bundle returns ok:true, then immediately finish "
+        "with a concise one-sentence summary (no file link lists)."
     )
+
+
+def _candidate_mtime(job_dir: Path) -> float:
+    out_dir = job_dir / "out"
+    target = out_dir if out_dir.is_dir() else job_dir
+    try:
+        return target.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def find_verified_job_bundle(
+    *,
+    project_dir: Path,
+    source_json_path: Path,
+    source_units: list[SourceUnit],
+    source_lang_code: str,
+    target_lang_code: str,
+    mfa_enabled: bool,
+    split_enabled: bool,
+    skip_knowledge: bool,
+    glossary_prompt: str,
+    translate_prompt: str,
+    split_prompt: str,
+    proofread_prompt: str,
+    metadata: dict[str, Any],
+    chapters: list[Chapter],
+    has_metadata: bool,
+    existing_glossary_path: Path | None = None,
+    reuse_glossary: bool = False,
+    admission_guard: Callable[[], None] | None = None,
+) -> tuple[Path, dict[str, Any]] | None:
+    """Return the newest existing harness job bundle matching these exact inputs and passing verify-bundle."""
+    source_resolved = source_json_path.resolve()
+    source_sha256 = file_sha256(source_resolved)
+    identity = compute_job_identity(
+        source_json_sha256=source_sha256,
+        source_lang_code=source_lang_code,
+        target_lang_code=target_lang_code,
+        mfa_enabled=mfa_enabled,
+        split_enabled=split_enabled,
+        skip_knowledge=skip_knowledge,
+        glossary_prompt=glossary_prompt,
+        translate_prompt=translate_prompt,
+        split_prompt=split_prompt,
+        proofread_prompt=proofread_prompt,
+    )
+    identity_root = project_dir / ".asr_work" / "harness_jobs" / identity
+    if not identity_root.is_dir():
+        return None
+
+    try:
+        candidates = [entry for entry in identity_root.iterdir() if entry.is_dir()]
+    except OSError:
+        return None
+    candidates.sort(key=lambda path: (_candidate_mtime(path), path.name), reverse=True)
+
+    expected_units = [asdict(unit) for unit in source_units]
+    expected_chapters = build_chapters_manifest(chapters)
+    expected_metadata = build_metadata_payload(metadata, chapters)
+    expected_glossary_sha = (
+        file_sha256(existing_glossary_path)
+        if (reuse_glossary and not skip_knowledge and existing_glossary_path and existing_glossary_path.is_file())
+        else None
+    )
+
+    for candidate in candidates:
+        if admission_guard:
+            admission_guard()
+        manifest_path = candidate / JOB_MANIFEST_NAME
+        if not manifest_path.is_file():
+            continue
+        try:
+            manifest = read_json_object(manifest_path)
+            cand_source = Path(str(manifest.get("source_json_path") or "")).resolve()
+            cand_metadata = read_json_object(candidate / "input" / "metadata.json")
+        except (OSError, ValueError):
+            continue
+
+        if (
+            manifest.get("schema_version") != BUNDLE_SCHEMA
+            or manifest.get("job_identity") != identity
+            or manifest.get("source_json_sha256") != source_sha256
+            or cand_source != source_resolved
+            or bool(manifest.get("has_metadata")) != bool(has_metadata)
+            or manifest.get("chapters") != expected_chapters
+            or manifest.get("source_units") != expected_units
+            or cand_metadata != expected_metadata
+        ):
+            continue
+
+        if expected_glossary_sha is not None:
+            cand_glossary = candidate / "out" / "glossary.md"
+            try:
+                if not cand_glossary.is_file() or file_sha256(cand_glossary) != expected_glossary_sha:
+                    continue
+            except OSError:
+                continue
+
+        report = run_verify_bundle(candidate)
+        if report.get("ok"):
+            return candidate.resolve(), report
+
+    return None
 
 
 def _repair_prompt(report: dict[str, Any]) -> str:
@@ -88,6 +202,7 @@ def run_harness_semantic_workflow(
     split_enabled: bool,
     skip_knowledge: bool,
     reuse_glossary: bool = False,
+    reuse_verified_bundle: bool = False,
     ffmpeg_path: str | None = None,
     video_path: str | Path | None = None,
     admission_guard: Callable[[], None] | None = None,
@@ -140,6 +255,58 @@ def run_harness_semantic_workflow(
         t.load_prompt("proofread_prompt", t._PROOFREAD_PROMPT_FALLBACK), ctx
     )
 
+    metadata_dict = {
+        "title": title,
+        "url": webpage_url,
+        "description": desc_text,
+        "tags": tags,
+    }
+    has_metadata = os.path.isfile(ctx.desc) or bool(chapters)
+    existing_glossary_path = Path(ctx.glossary) if os.path.isfile(ctx.glossary) else None
+
+    if reuse_verified_bundle:
+        reused = find_verified_job_bundle(
+            project_dir=Path(ctx.dir),
+            source_json_path=Path(source.path),
+            source_units=units,
+            source_lang_code=ctx.source_lang_code,
+            target_lang_code=ctx.target_lang_code,
+            mfa_enabled=mfa_enabled,
+            split_enabled=split_enabled,
+            skip_knowledge=skip_knowledge,
+            glossary_prompt=glossary_prompt,
+            translate_prompt=translate_prompt,
+            split_prompt=split_prompt,
+            proofread_prompt=proofread_prompt,
+            metadata=metadata_dict,
+            chapters=chapters,
+            has_metadata=has_metadata,
+            existing_glossary_path=existing_glossary_path,
+            reuse_glossary=reuse_glossary,
+            admission_guard=admission_guard,
+        )
+        if reused is not None:
+            reused_job_dir, reused_report = reused
+            log(
+                "INFO",
+                f"Reusing verified harness bundle job={reused_job_dir.name} "
+                f"(sentences={reused_report.get('sentence_count', 0)}, "
+                f"events={reused_report.get('event_count', 0)})",
+            )
+            imported = import_verified_bundle(
+                reused_job_dir,
+                source,
+                ctx,
+                adapter_identity,
+                admission_guard=admission_guard,
+            )
+            return HarnessWorkflowOutcome(
+                imported=imported,
+                chapters=chapters,
+                job_dir=reused_job_dir,
+                runtime=runtime,
+            )
+
     job_dir = prepare_job_bundle(
         project_dir=Path(ctx.dir),
         source_json_path=Path(source.path),
@@ -155,16 +322,11 @@ def run_harness_semantic_workflow(
         translate_prompt=translate_prompt,
         split_prompt=split_prompt,
         proofread_prompt=proofread_prompt,
-        metadata={
-            "title": title,
-            "url": webpage_url,
-            "description": desc_text,
-            "tags": tags,
-        },
+        metadata=metadata_dict,
         chapters=chapters,
-        has_metadata=(os.path.isfile(ctx.desc) or bool(chapters)),
+        has_metadata=has_metadata,
         sentence_part_size=part_size,
-        existing_glossary_path=Path(ctx.glossary) if os.path.isfile(ctx.glossary) else None,
+        existing_glossary_path=existing_glossary_path,
         reuse_glossary=reuse_glossary,
         video_path=bound_video if (bound_video and bound_video.is_file()) else None,
         ffmpeg_executable=ffmpeg_path or "ffmpeg",
@@ -201,12 +363,20 @@ def run_harness_semantic_workflow(
         )
         if run_result.conversation_id:
             conversation_id = run_result.conversation_id
-        if run_result.timed_out:
-            raise TimeoutError("harness process timed out")
 
         last_report = run_verify_bundle(job_dir)
         if last_report.get("ok"):
+            if run_result.timed_out:
+                log(
+                    "WARNING",
+                    f"Harness process timed out after producing a verified bundle "
+                    f"(sentences={last_report.get('sentence_count', 0)}, "
+                    f"events={last_report.get('event_count', 0)}); accepting verified deliverables",
+                )
             break
+
+        if run_result.timed_out:
+            raise TimeoutError("harness process timed out")
 
         summary = "; ".join(err.get("message", str(err)) for err in last_report.get("errors", [])[:5])
         log(

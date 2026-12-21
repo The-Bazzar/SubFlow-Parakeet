@@ -230,6 +230,55 @@ Run the final verification gate command:
 """
 
 
+def compute_job_identity(
+    *,
+    source_json_sha256: str,
+    source_lang_code: str,
+    target_lang_code: str,
+    mfa_enabled: bool,
+    split_enabled: bool,
+    skip_knowledge: bool,
+    glossary_prompt: str,
+    translate_prompt: str,
+    split_prompt: str,
+    proofread_prompt: str = "",
+) -> str:
+    """Compute the deterministic identity hash for a harness job's semantic inputs."""
+    identity_payload: dict[str, Any] = {
+        "schema": BUNDLE_SCHEMA,
+        "source_json_sha256": source_json_sha256,
+        "languages": [source_lang_code, target_lang_code],
+        "mfa_enabled": mfa_enabled,
+        "split_enabled": split_enabled,
+        "skip_knowledge": skip_knowledge,
+        "glossary_prompt_sha256": text_sha256(glossary_prompt),
+        "translate_prompt_sha256": text_sha256(translate_prompt),
+        "split_prompt_sha256": text_sha256(split_prompt),
+    }
+    if proofread_prompt:
+        identity_payload["proofread_prompt_sha256"] = text_sha256(proofread_prompt)
+    return json_sha256(identity_payload)
+
+
+def build_metadata_payload(metadata: dict[str, Any], chapters: list[Chapter]) -> dict[str, Any]:
+    """Build the normalized input/metadata.json payload for a harness job."""
+    return {
+        "title": str(metadata.get("title", "")),
+        "url": str(metadata.get("url", "")),
+        "description": str(metadata.get("description", "")),
+        "tags": [str(tag) for tag in metadata.get("tags", [])],
+        "chapters": [{"id": chapter.id, "title": chapter.title} for chapter in chapters],
+    }
+
+
+def build_chapters_manifest(chapters: list[Chapter]) -> list[dict[str, Any]]:
+    """Build the normalized chapter list stored in job_manifest.json."""
+    return [
+        {"id": chapter.id, "start_time": chapter.start_time, "title": chapter.title}
+        for chapter in chapters
+    ]
+
+
 def prepare_job_bundle(
     *,
     project_dir: Path,
@@ -267,20 +316,18 @@ def prepare_job_bundle(
     if has_metadata is None:
         has_metadata = bool(str(metadata.get("description", "")).strip() or chapters)
 
-    identity_payload: dict[str, Any] = {
-        "schema": BUNDLE_SCHEMA,
-        "source_json_sha256": source_sha256,
-        "languages": [source_lang_code, target_lang_code],
-        "mfa_enabled": mfa_enabled,
-        "split_enabled": split_enabled,
-        "skip_knowledge": skip_knowledge,
-        "glossary_prompt_sha256": text_sha256(glossary_prompt),
-        "translate_prompt_sha256": text_sha256(translate_prompt),
-        "split_prompt_sha256": text_sha256(split_prompt),
-    }
-    if proofread_prompt:
-        identity_payload["proofread_prompt_sha256"] = text_sha256(proofread_prompt)
-    identity = json_sha256(identity_payload)
+    identity = compute_job_identity(
+        source_json_sha256=source_sha256,
+        source_lang_code=source_lang_code,
+        target_lang_code=target_lang_code,
+        mfa_enabled=mfa_enabled,
+        split_enabled=split_enabled,
+        skip_knowledge=skip_knowledge,
+        glossary_prompt=glossary_prompt,
+        translate_prompt=translate_prompt,
+        split_prompt=split_prompt,
+        proofread_prompt=proofread_prompt,
+    )
     job_dir = (project_dir / ".asr_work" / "harness_jobs" / identity / uuid.uuid4().hex).resolve()
     input_dir = job_dir / "input"
     prompts_dir = input_dir / "prompts"
@@ -297,16 +344,7 @@ def prepare_job_bundle(
             "units": [{"id": unit.id, "text": unit.text} for unit in source_units],
         },
     )
-    atomic_write_json(
-        input_dir / "metadata.json",
-        {
-            "title": str(metadata.get("title", "")),
-            "url": str(metadata.get("url", "")),
-            "description": str(metadata.get("description", "")),
-            "tags": [str(tag) for tag in metadata.get("tags", [])],
-            "chapters": [{"id": chapter.id, "title": chapter.title} for chapter in chapters],
-        },
-    )
+    atomic_write_json(input_dir / "metadata.json", build_metadata_payload(metadata, chapters))
     atomic_write_text(prompts_dir / "glossary_prompt.md", glossary_prompt)
     atomic_write_text(prompts_dir / "translate_prompt.md", translate_prompt)
     atomic_write_text(prompts_dir / "split_prompt.md", split_prompt)
@@ -342,10 +380,7 @@ def prepare_job_bundle(
         "python_executable": py_exe,
         "input_digests": input_digests,
         "source_units": [asdict(unit) for unit in source_units],
-        "chapters": [
-            {"id": chapter.id, "start_time": chapter.start_time, "title": chapter.title}
-            for chapter in chapters
-        ],
+        "chapters": build_chapters_manifest(chapters),
         "prompt_digests": {
             "glossary": text_sha256(glossary_prompt),
             "translate": text_sha256(translate_prompt),

@@ -125,7 +125,200 @@ class _FakeRepairingAdapter:
         return HarnessRunResult(exit_code=0, conversation_id="conv-repair-1")
 
 
+class _FakeTimeoutAdapter:
+    provider = "antigravity"
+
+    def __init__(self, *, complete_bundle: bool):
+        self.complete_bundle = complete_bundle
+        self.calls = []
+
+    def preflight(self, config):
+        return HarnessRuntimeInfo("antigravity", "agy", "1.6.1", "gemini-4-carbon-high", "high")
+
+    def identity(self, config, runtime=None):
+        return {"backend": "harness", "provider": "antigravity", "model": "gemini-4-carbon-high", "effort": "high"}
+
+    def run_job(self, job_dir, prompt, config, *, resume_conversation_id=None, timeout_seconds=1800.0, admission_guard=None):
+        self.calls.append((job_dir, resume_conversation_id, prompt))
+        (job_dir / "out" / "glossary.md").write_text("# Glossary\n- test: 测试\n", encoding="utf-8")
+        (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+        assert run_commit_review(job_dir)["ok"]
+        items = [
+            {
+                "id": 1,
+                "zh": "你好世界",
+                "source_parts": ["Hello world."],
+                "target_parts": ["你好世界"],
+            }
+        ]
+        if self.complete_bundle:
+            items.append(
+                {
+                    "id": 2,
+                    "zh": "这是一个测试",
+                    "source_parts": ["This is", "a test."],
+                    "target_parts": ["这是", "一个测试"],
+                }
+            )
+        (job_dir / "out" / "subtitles_part_001.json").write_text(
+            json.dumps({"items": items}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return HarnessRunResult(exit_code=124, conversation_id="conv-timeout-1", timed_out=True)
+
+
 class HarnessIntegrationTests(unittest.TestCase):
+    def test_runner_accepts_verified_bundle_when_harness_times_out_after_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            config = ProjectConfig(root, {"SEMANTIC_BACKEND": "harness", "HARNESS_PROVIDER": "antigravity"})
+
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                outcome = run_harness_semantic_workflow(
+                    source, ctx, config, mfa_enabled=True, split_enabled=True, skip_knowledge=False
+                )
+            self.assertEqual(len(adapter.calls), 1)
+            self.assertEqual(len(outcome.imported.transcript.segments), 2)
+            self.assertTrue(Path(ctx.glossary).is_file())
+
+    def test_runner_raises_timeout_when_timed_out_bundle_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _FakeTimeoutAdapter(complete_bundle=False)
+            config = ProjectConfig(root, {"SEMANTIC_BACKEND": "harness", "HARNESS_PROVIDER": "antigravity"})
+
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                with self.assertRaises(TimeoutError):
+                    run_harness_semantic_workflow(
+                        source, ctx, config, mfa_enabled=True, split_enabled=True, skip_knowledge=False
+                    )
+            self.assertEqual(len(adapter.calls), 1)
+
+    def test_runner_reuses_verified_bundle_for_matching_inputs_and_respects_invalidation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            config = ProjectConfig(root, {"SEMANTIC_BACKEND": "harness", "HARNESS_PROVIDER": "antigravity"})
+
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                first = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=True,
+                )
+                self.assertEqual(len(adapter.calls), 1)
+
+                # A newer incomplete failed attempt should be ignored in favor of the earlier verified bundle.
+                failed_dir = first.job_dir.parent / "zzzz_failed_later"
+                (failed_dir / "out").mkdir(parents=True)
+                (failed_dir / "job_manifest.json").write_text(
+                    (first.job_dir / "job_manifest.json").read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+
+                reused = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=True,
+                )
+                self.assertEqual(len(adapter.calls), 1)
+                self.assertEqual(reused.job_dir, first.job_dir)
+                self.assertEqual(len(reused.imported.transcript.segments), 2)
+
+                # Explicit rebuild disables verified bundle reuse.
+                rebuilt = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=False,
+                )
+                self.assertEqual(len(adapter.calls), 2)
+                self.assertNotEqual(rebuilt.job_dir, first.job_dir)
+
+                # Adding metadata changes required deliverables and must invalidate reuse.
+                Path(ctx.desc).write_text("Video description added later", encoding="utf-8")
+                with self.assertRaises(TimeoutError):
+                    run_harness_semantic_workflow(
+                        source,
+                        ctx,
+                        config,
+                        mfa_enabled=True,
+                        split_enabled=True,
+                        skip_knowledge=False,
+                        reuse_verified_bundle=True,
+                    )
+                self.assertEqual(len(adapter.calls), 3)
+
+    def test_translate_main_harness_reuses_bundle_in_pipeline_mode_but_rebuilds_on_rerun_or_force(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, video_path, template_path = _make_project(root)
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            overrides = {
+                "SEMANTIC_BACKEND": "harness",
+                "HARNESS_PROVIDER": "antigravity",
+                "MFA_ENABLED": "0",
+                "PIPELINE_SKIP_SCENE_DETECTION": "1",
+                "PROOFREAD": "0",
+            }
+            with patch.object(t, "load_env", return_value={}), \
+                 patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                code1 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=False,
+                )
+                self.assertEqual(code1, 0)
+                self.assertEqual(len(adapter.calls), 1)
+
+                # Pipeline-style retry (rerun_translation=False, FORCE_REBUILD=0) reuses verified bundle.
+                code2 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=False,
+                )
+                self.assertEqual(code2, 0)
+                self.assertEqual(len(adapter.calls), 1)
+
+                # Explicit `translate` (rerun_translation=True) must re-invoke harness.
+                code3 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=True,
+                )
+                self.assertEqual(code3, 0)
+                self.assertEqual(len(adapter.calls), 2)
+
+                # FORCE_REBUILD=1 must also re-invoke harness.
+                code4 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides={**overrides, "FORCE_REBUILD": "1"},
+                    rerun_translation=False,
+                )
+                self.assertEqual(code4, 0)
+                self.assertEqual(len(adapter.calls), 3)
+
     def test_runner_resumes_and_recovers_from_local_verification_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

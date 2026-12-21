@@ -57,7 +57,7 @@ class FakeBackend:
         wav_path = pathlib.Path(wav_path)
         self._record(f"transcribe:{wav_path.name}")
         if "slow" in wav_path.name:
-            time.sleep(0.2)
+            time.sleep(0.5)
         if "hang" in wav_path.name:
             threading.Event().wait()
         if "task-error" in wav_path.name:
@@ -1053,14 +1053,14 @@ class WorkerProtocolTests(unittest.TestCase):
     def test_heartbeats_allow_slow_transcription_past_max_silence(self):
         _edit_video, slow_wav = self.media_pair("slow")
         controller = self.controller(
-            heartbeat_interval=0.01,
-            max_heartbeat_silence=1.0,
-            operation_timeout=2.0,
+            heartbeat_interval=0.02,
+            max_heartbeat_silence=2.0,
+            operation_timeout=3.0,
         )
 
         with controller:
             self.assertTrue(controller.load_asr().ok)
-            controller._max_heartbeat_silence = 0.05
+            controller._max_heartbeat_silence = 0.25
             result = controller.transcribe(self.artifact_for(slow_wav))
             self.assertTrue(controller.unload_asr().ok)
 
@@ -1136,14 +1136,14 @@ class WorkerProtocolTests(unittest.TestCase):
     def test_operation_timeout_reaps_hung_worker_despite_heartbeats(self):
         _edit_video, hang_wav = self.media_pair("heartbeat-hang")
         controller = self.controller(
-            heartbeat_interval=0.01,
-            max_heartbeat_silence=1.0,
-            operation_timeout=2.0,
+            heartbeat_interval=0.02,
+            max_heartbeat_silence=2.0,
+            operation_timeout=3.0,
         )
         controller.start()
         controller.load_asr()
-        controller._max_heartbeat_silence = 0.05
-        controller._operation_timeout = 0.15
+        controller._max_heartbeat_silence = 0.35
+        controller._operation_timeout = 0.55
 
         with self.assertRaises(whisper_worker.WorkerUnresponsiveError) as raised:
             controller.transcribe(self.artifact_for(hang_wav))

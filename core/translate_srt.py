@@ -133,16 +133,23 @@ class SplitEvent:
     zh: str
     id: str = ""
     source_range: Optional[tuple[int, int]] = None
+    display_en: str = ""
+
+    def display_source_text(self) -> str:
+        return self.display_en.strip() or self.en
 
     @staticmethod
     def from_json(data: dict) -> "SplitEvent":
+        raw_en = str(data.get("en", ""))
+        raw_display = str(data.get("display_en", "") or "").strip()
         return SplitEvent(
             start=None if data.get("timing_status") == "pending" else float(data.get("start", 0.0)),
             end=None if data.get("timing_status") == "pending" else float(data.get("end", 0.0)),
-            en=str(data.get("en", "")),
+            en=raw_en,
             zh=str(data.get("zh", "")),
             id=str(data.get("id", "")),
             source_range=tuple(data["source_range"]) if data.get("source_range") else None,
+            display_en=raw_display if raw_display and raw_display != raw_en.strip() else "",
         )
 
     def to_json(self) -> dict:
@@ -150,6 +157,8 @@ class SplitEvent:
             "en": self.en,
             "zh": self.zh,
         }
+        if self.display_en and self.display_en.strip() != self.en.strip():
+            data["display_en"] = self.display_en.strip()
         if self.start is None and self.end is None:
             data["timing_status"] = "pending"
         else:
@@ -4269,7 +4278,7 @@ def write_srt_events(output_path: str, events: list[SplitEvent], field_name: str
         _validate_events(events)
     lines = []
     for i, event in enumerate(events, 1):
-        text = getattr(event, field_name)
+        text = event.display_source_text() if field_name == "en" else getattr(event, field_name)
         lines.append(f"{i}\n")
         lines.append(f"{srt_time(event.start)} --> {srt_time(event.end)}\n")
         lines.append(f"{ass_escape(text)}\n\n")
@@ -4359,12 +4368,13 @@ def write_ass(
         for event in events:
             lines.append(
                 f"Dialogue: 0,{ass_time(event.start)},{ass_time(event.end)},"
-                f"{ASS_BILINGUAL_STYLE},,0,0,0,,{bilingual_ass_text(event.en, event.zh)}\n"
+                f"{ASS_BILINGUAL_STYLE},,0,0,0,,{bilingual_ass_text(event.display_source_text(), event.zh)}\n"
             )
     else:
         for track in ASS_OUTPUT_TRACKS[output_mode]:
             for event in events:
-                text = ass_escape(str(getattr(event, track.field_name)))
+                raw_text = event.display_source_text() if track.field_name == "en" else getattr(event, track.field_name)
+                text = ass_escape(str(raw_text))
                 lines.append(
                     f"Dialogue: 0,{ass_time(event.start)},{ass_time(event.end)},"
                     f"{track.style},,0,0,0,,{text}\n"
@@ -4410,7 +4420,15 @@ def export_subtitles(
 
         if is_chinese_lang(ctx.target_lang_code) and should_normalize_zh_punctuation(env):
             events = [
-                SplitEvent(ev.start, ev.end, ev.en, normalize_zh_subtitle_text(ev.zh), ev.id, ev.source_range)
+                SplitEvent(
+                    ev.start,
+                    ev.end,
+                    ev.en,
+                    normalize_zh_subtitle_text(ev.zh),
+                    ev.id,
+                    ev.source_range,
+                    ev.display_en,
+                )
                 for ev in events
             ]
     video_info: dict[str, Any] | None = None

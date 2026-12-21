@@ -37,6 +37,10 @@ MAX_WINDOW_UNITS = 24
 MAX_WORD_SECONDS = 3.0
 MAX_WORD_GAP = 6.0
 DEFAULT_WINDOW_PADDING = 0.0
+DEFAULT_TIGHT_GAP_MERGE_SECONDS = 0.0
+ACTIVE_TIGHT_GAP_MERGE_SECONDS = 0.35
+MERGE_MIN_CUT_SECONDS = 25.0
+HALO_MAX_EXTRA_SECONDS = 25.0
 POSTPROCESS_POLICY = "coarse-output-scene-only-v3"
 ASR_FALLBACK_BOUNDARY_TOLERANCE = 0.75
 
@@ -54,6 +58,21 @@ def _resolve_window_padding(config: Any) -> float:
     if not math.isfinite(value):
         return 0.25
     return max(0.0, min(1.0, value))
+
+
+def _resolve_tight_gap_merge(config: Any) -> float:
+    if config is None:
+        return DEFAULT_TIGHT_GAP_MERGE_SECONDS
+    raw = str(config.get("MFA_MERGE_TIGHT_GAP_SECONDS", "") or "").strip()
+    if not raw:
+        return ACTIVE_TIGHT_GAP_MERGE_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return ACTIVE_TIGHT_GAP_MERGE_SECONDS
+    if not math.isfinite(value):
+        return ACTIVE_TIGHT_GAP_MERGE_SECONDS
+    return max(0.0, min(2.0, value))
 
 
 def text_source(review, source):
@@ -123,8 +142,95 @@ def load_text_checkpoint(source, review, ctx, force=False):
     return fresh, path
 
 
-def plan_windows(review, segments, duration, *, padding_seconds: float = 0.0):
-    """Merge shared/crossed provenance ranges, with optional bounded audio padding."""
+def _merge_tight_gap_groups(
+    groups: list[dict[str, Any]],
+    *,
+    merge_tight_gap_seconds: float,
+) -> list[dict[str, Any]]:
+    """Coalesce adjacent low-pause groups into continuous acoustic runs within window budgets."""
+    if merge_tight_gap_seconds <= 0.0 or len(groups) <= 1:
+        return groups
+
+    runs: list[list[dict[str, Any]]] = [[groups[0]]]
+    for group in groups[1:]:
+        prev = runs[-1][-1]
+        gap = group["_begin"] - prev["_end"]
+        if gap <= merge_tight_gap_seconds:
+            runs[-1].append(group)
+        else:
+            runs.append([group])
+
+    merged: list[dict[str, Any]] = []
+    for run in runs:
+        pos = 0
+        total = len(run)
+        while pos < total:
+            first = run[pos]
+            if not first["eligible"]:
+                merged.append(first)
+                pos += 1
+                continue
+
+            max_end = pos
+            run_begin = first["_begin"]
+            run_end = first["_end"]
+            low = first["low"]
+            for candidate in range(pos + 1, total):
+                nxt = run[candidate]
+                if not nxt["eligible"]:
+                    break
+                cand_begin = min(run_begin, nxt["_begin"])
+                cand_end = max(run_end, nxt["_end"])
+                cand_units = nxt["high"] - low + 1
+                if cand_end - cand_begin <= MAX_WINDOW_SECONDS and cand_units <= MAX_WINDOW_UNITS:
+                    max_end = candidate
+                    run_begin, run_end = cand_begin, cand_end
+                else:
+                    break
+
+            cut = max_end
+            if max_end < total - 1 and max_end > pos:
+                best_cut = None
+                best_key = (-1.0, -1)
+                for c in range(pos, max_end + 1):
+                    seg_dur = run[c]["_end"] - first["_begin"]
+                    if seg_dur < MERGE_MIN_CUT_SECONDS:
+                        continue
+                    gap_after = max(0.0, run[c + 1]["_begin"] - run[c]["_end"])
+                    key = (gap_after, c)
+                    if key > best_key:
+                        best_key = key
+                        best_cut = c
+                if best_cut is not None:
+                    cut = best_cut
+
+            chunk = run[pos : cut + 1]
+            if len(chunk) == 1:
+                merged.append(chunk[0])
+            else:
+                merged.append(
+                    {
+                        "low": chunk[0]["low"],
+                        "high": chunk[-1]["high"],
+                        "segments": [sid for g in chunk for sid in g["segments"]],
+                        "_begin": min(g["_begin"] for g in chunk),
+                        "_end": max(g["_end"] for g in chunk),
+                        "eligible": True,
+                    }
+                )
+            pos = cut + 1
+    return merged
+
+
+def plan_windows(
+    review,
+    segments,
+    duration,
+    *,
+    padding_seconds: float = 0.0,
+    merge_tight_gap_seconds: float = 0.0,
+):
+    """Merge shared/crossed provenance ranges, optional tight-gap runs, and halo context."""
     ranges = review["source_map"]
     items = {i["id"]: i for i in review["items"]}
     total_samples = round(duration * 16000)
@@ -148,30 +254,72 @@ def plan_windows(review, segments, duration, *, padding_seconds: float = 0.0):
         end = max(i["input_range"][1] for i in units)
         if not 0 <= begin < end <= duration + 0.001:
             raise ValueError("source timing is outside canonical audio")
-        raw_start = math.floor(begin * 16000)
-        raw_end = min(total_samples, math.ceil(end * 16000))
         group.update(
-            _raw_start=raw_start,
-            _raw_end=raw_end,
-            source_range=[entries[0]["range"][0], entries[-1]["range"][1]],
+            _begin=begin,
+            _end=end,
             eligible=end - begin <= MAX_WINDOW_SECONDS and len(units) <= MAX_WINDOW_UNITS,
         )
+
+    groups = _merge_tight_gap_groups(groups, merge_tight_gap_seconds=merge_tight_gap_seconds)
+
+    for idx, group in enumerate(groups):
+        low, high = group["low"], group["high"]
+        group["source_range"] = [ranges[low]["range"][0], ranges[high]["range"][1]]
+        align_low, align_high = low, high
+        if merge_tight_gap_seconds > 0.0 and group["eligible"]:
+            if idx > 0 and low > 0 and (group["_begin"] - groups[idx - 1]["_end"]) <= merge_tight_gap_seconds:
+                left_unit = items[ranges[low - 1]["id"]]
+                cand_begin = min(group["_begin"], left_unit["input_range"][0])
+                if group["_end"] - cand_begin <= MAX_WINDOW_SECONDS + HALO_MAX_EXTRA_SECONDS:
+                    align_low = low - 1
+            if (
+                idx + 1 < len(groups)
+                and high + 1 < len(ranges)
+                and (groups[idx + 1]["_begin"] - group["_end"]) <= merge_tight_gap_seconds
+            ):
+                right_unit = items[ranges[high + 1]["id"]]
+                cur_begin = min(
+                    items[r["id"]]["input_range"][0] for r in ranges[align_low : align_high + 1]
+                )
+                cand_end = max(group["_end"], right_unit["input_range"][1])
+                if cand_end - cur_begin <= MAX_WINDOW_SECONDS + HALO_MAX_EXTRA_SECONDS:
+                    align_high = high + 1
+        group["align_low"] = align_low
+        group["align_high"] = align_high
+        group["align_source_range"] = [ranges[align_low]["range"][0], ranges[align_high]["range"][1]]
+        align_units = [items[r["id"]] for r in ranges[align_low : align_high + 1]]
+        align_begin = min(i["input_range"][0] for i in align_units)
+        align_end = max(i["input_range"][1] for i in align_units)
+        group["_raw_start"] = math.floor(align_begin * 16000)
+        group["_raw_end"] = min(total_samples, math.ceil(align_end * 16000))
+
     for idx, group in enumerate(groups):
         raw_start = group.pop("_raw_start")
         raw_end = group.pop("_raw_end")
+        align_low = group.pop("align_low")
+        align_high = group.pop("align_high")
         left_bound = 0
-        if idx > 0:
-            prev_raw_end = groups[idx - 1]["_saved_raw_end"]
+        if align_low > 0:
+            if align_low == group["low"] and idx > 0:
+                prev_end_sec = groups[idx - 1]["_end"]
+            else:
+                prev_end_sec = items[ranges[align_low - 1]["id"]]["input_range"][1]
+            prev_raw_end = min(total_samples, math.ceil(prev_end_sec * 16000))
             left_bound = (prev_raw_end + raw_start) // 2 if prev_raw_end <= raw_start else raw_start
         right_bound = total_samples
-        if idx + 1 < len(groups):
-            next_raw_start = groups[idx + 1]["_raw_start"]
+        if align_high + 1 < len(ranges):
+            if align_high == group["high"] and idx + 1 < len(groups):
+                next_start_sec = groups[idx + 1]["_begin"]
+            else:
+                next_start_sec = items[ranges[align_high + 1]["id"]]["input_range"][0]
+            next_raw_start = math.floor(next_start_sec * 16000)
             right_bound = (raw_end + next_raw_start) // 2 if raw_end <= next_raw_start else raw_end
-        group["_saved_raw_end"] = raw_end
         group["start_sample"] = max(0, left_bound, raw_start - pad_samples)
         group["end_sample"] = min(total_samples, right_bound, raw_end + pad_samples)
+
     for group in groups:
-        group.pop("_saved_raw_end", None)
+        group.pop("_begin", None)
+        group.pop("_end", None)
     return groups
 
 
@@ -297,6 +445,98 @@ def _project_segment_from_asr_words(
     return mapped, event_times
 
 
+def _prepare_window_entries(
+    windows: list[dict[str, Any]],
+    review: dict[str, Any],
+    audio: Path,
+    audio_hash: str,
+    batch_artifact: Any,
+    work: Path,
+    deadline: float,
+    tokenize,
+    admission_guard=None,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for window in windows:
+        if admission_guard:
+            admission_guard()
+        a, b = window.get("align_source_range") or window["source_range"]
+        text = review["text"][a:b]
+        lab_text, atom_plan = prepare_mfa_lab(text, tokenize)
+        window["lab_text"] = lab_text or text
+        window["atom_plan"] = atom_plan
+        identity = {
+            "policy": POLICY,
+            "audio": audio_hash,
+            "samples": [window["start_sample"], window["end_sample"]],
+            "text": text,
+            "lab_text": window["lab_text"],
+            "generation": batch_artifact,
+        }
+        wid = json_sha256(identity)
+        root = work / "windows" / wid
+        window["id"] = wid
+        window["failure"] = "window_limit_exceeded" if window["eligible"] is False else "mfa_project_timeout"
+        if window["eligible"] and deadline > time.monotonic():
+            crop_audio(audio, root / "input.wav", window["start_sample"], window["end_sample"])
+            entries.append({"id": wid, "audio": root / "input.wav", "text": text, "lab_text": window["lab_text"]})
+    return entries
+
+
+def _decode_window_alignment(
+    window: dict[str, Any],
+    alignment: dict[str, Any] | None,
+    review: dict[str, Any],
+    runtime: Any,
+    tokenize,
+) -> tuple[list[dict[str, Any]], str]:
+    a, b = window.get("align_source_range") or window["source_range"]
+    text = review["text"][a:b]
+    lab_text = window["lab_text"]
+    atom_plan = window["atom_plan"]
+    mapped: list[dict[str, Any]] = []
+    failure = window["failure"]
+    if alignment is not None:
+        failure = alignment.get("reason") or "invalid_window_alignment"
+        try:
+            if alignment["status"] != "available":
+                raise ValueError(failure)
+            window_duration = (window["end_sample"] - window["start_sample"]) / 16000
+            try:
+                words = validate_alignment(
+                    {"schema_version": 1, "mfa_version": runtime.version, "words": alignment["words"]},
+                    lab_text,
+                    window_duration,
+                    runtime.version,
+                    tokenize,
+                )
+                used_expanded = True
+            except ValueError:
+                # Compatibility fallback for unexpanded legacy/fixture alignments
+                words = validate_alignment(
+                    {"schema_version": 1, "mfa_version": runtime.version, "words": alignment["words"]},
+                    text,
+                    window_duration,
+                    runtime.version,
+                    tokenize,
+                )
+                used_expanded = False
+            if (any(w["end"] - w["start"] > MAX_WORD_SECONDS for w in words)
+                    or any(y["start"] - x["end"] > MAX_WORD_GAP for x, y in zip(words, words[1:]))):
+                raise ValueError("abnormal_window_timing")
+            if used_expanded and atom_plan:
+                mapped = map_expanded_mfa_words(text, words, atom_plan, tokenize)
+            else:
+                mapped = map_display_words(text, words, tokenize)
+            for word in mapped:
+                word["source_range"] = [p + a for p in word["source_range"]]
+                word["start"] += window["start_sample"] / 16000
+                word["end"] += window["start_sample"] / 16000
+        except (KeyError, TypeError, ValueError) as error:
+            mapped, failure = [], str(error)
+    return mapped, failure
+
+
 def align_events(
     transcript,
     review,
@@ -318,48 +558,39 @@ def align_events(
     audio_hash = file_sha256(audio)
     duration = canonical_audio_duration(audio)
     padding_seconds = _resolve_window_padding(config)
-    windows = plan_windows(review, result.segments, duration, padding_seconds=padding_seconds)
+    merge_tight_gap = _resolve_tight_gap_merge(config)
+    windows = plan_windows(
+        review,
+        result.segments,
+        duration,
+        padding_seconds=padding_seconds,
+        merge_tight_gap_seconds=merge_tight_gap,
+    )
     deadline = time.monotonic() + max(300.0, 4 * duration)
     aligner_tag = "mfa-wsl-hf" if getattr(runtime, "profile", "") == MFA_WSL_HF_PROFILE else "mfa-window"
+    window_policy = {
+        "version": POLICY,
+        "max_seconds": MAX_WINDOW_SECONDS,
+        "max_units": MAX_WINDOW_UNITS,
+        "max_word_seconds": MAX_WORD_SECONDS,
+        "max_word_gap": MAX_WORD_GAP,
+        "padding_samples": round(padding_seconds * 16000),
+        "execution": CORPUS_POLICY,
+    }
+    if merge_tight_gap > 0.0:
+        window_policy["merge_tight_gap_seconds"] = merge_tight_gap
     result.raw["_asr"].update(
         aligner=aligner_tag,
-        window_policy={
-            "version": POLICY,
-            "max_seconds": MAX_WINDOW_SECONDS,
-            "max_units": MAX_WINDOW_UNITS,
-            "max_word_seconds": MAX_WORD_SECONDS,
-            "max_word_gap": MAX_WORD_GAP,
-            "padding_samples": round(padding_seconds * 16000),
-            "execution": CORPUS_POLICY,
-        },
+        window_policy=window_policy,
         audio_sha256=audio_hash,
         audio_duration=duration,
         window_count=len(windows),
     )
     work = runtime.work_directory / json_sha256(str(Path(ctx.dir).resolve())) if runtime.work_directory else local / "mfa"
-    entries = []
-    for window in windows:
-        if admission_guard:
-            admission_guard()
-        a, b = window["source_range"]
-        text = review["text"][a:b]
-        lab_text, atom_plan = prepare_mfa_lab(text, t.text_tokens)
-        window["lab_text"] = lab_text or text
-        window["atom_plan"] = atom_plan
-        identity = {
-            "policy": POLICY,
-            "audio": audio_hash,
-            "samples": [window["start_sample"], window["end_sample"]],
-            "text": text,
-            "lab_text": window["lab_text"],
-            "generation": transcript.raw.get("_batch_artifact", {}),
-        }
-        root = work / "windows" / json_sha256(identity)
-        window["id"] = json_sha256(identity)
-        window["failure"] = "window_limit_exceeded" if window["eligible"] is False else "mfa_project_timeout"
-        if window["eligible"] and deadline > time.monotonic():
-            crop_audio(audio, root / "input.wav", window["start_sample"], window["end_sample"])
-            entries.append({"id": window["id"], "audio": root / "input.wav", "text": text, "lab_text": window["lab_text"]})
+    batch_artifact = transcript.raw.get("_batch_artifact", {})
+    entries = _prepare_window_entries(
+        windows, review, audio, audio_hash, batch_artifact, work, deadline, t.text_tokens, admission_guard
+    )
     remaining = deadline - time.monotonic()
     results = (align_window_corpus(entries, runtime, work, t.text_tokens, admission_guard=admission_guard, time_budget=remaining)
                if entries and remaining > 0 else {})
@@ -367,53 +598,64 @@ def align_events(
         source_transcript if source_transcript is not None else getattr(transcript, "_asr_fallback_source", None)
     )
 
-    for window in windows:
+    decoded_windows: list[tuple[dict[str, Any], list[dict[str, Any]], str]] = []
+    retry_segments = []
+    retry_window_indices: set[int] = set()
+    segments_by_id = {seg.index: seg for seg in result.segments}
+
+    for idx, window in enumerate(windows):
         if admission_guard:
             admission_guard()
-        a, b = window["source_range"]
-        text = review["text"][a:b]
-        lab_text = window["lab_text"]
-        atom_plan = window["atom_plan"]
-        mapped, failure = [], window["failure"]
-        alignment = results.get(window["id"])
-        if alignment is not None:
-            failure = alignment.get("reason") or "invalid_window_alignment"
-            try:
-                if alignment["status"] != "available":
-                    raise ValueError(failure)
-                window_duration = (window["end_sample"] - window["start_sample"]) / 16000
-                try:
-                    words = validate_alignment(
-                        {"schema_version": 1, "mfa_version": runtime.version, "words": alignment["words"]},
-                        lab_text,
-                        window_duration,
-                        runtime.version,
-                        t.text_tokens,
-                    )
-                    used_expanded = True
-                except ValueError:
-                    # Compatibility fallback for unexpanded legacy/fixture alignments
-                    words = validate_alignment(
-                        {"schema_version": 1, "mfa_version": runtime.version, "words": alignment["words"]},
-                        text,
-                        window_duration,
-                        runtime.version,
-                        t.text_tokens,
-                    )
-                    used_expanded = False
-                if (any(w["end"] - w["start"] > MAX_WORD_SECONDS for w in words)
-                        or any(y["start"] - x["end"] > MAX_WORD_GAP for x, y in zip(words, words[1:]))):
-                    raise ValueError("abnormal_window_timing")
-                if used_expanded and atom_plan:
-                    mapped = map_expanded_mfa_words(text, words, atom_plan, t.text_tokens)
-                else:
-                    mapped = map_display_words(text, words, t.text_tokens)
-                for word in mapped:
-                    word["source_range"] = [p + a for p in word["source_range"]]
-                    word["start"] += window["start_sample"] / 16000
-                    word["end"] += window["start_sample"] / 16000
-            except (KeyError, TypeError, ValueError) as error:
-                mapped, failure = [], str(error)
+        mapped, failure = _decode_window_alignment(window, results.get(window["id"]), review, runtime, t.text_tokens)
+        decoded_windows.append((window, mapped, failure))
+        if not mapped and merge_tight_gap > 0.0 and len(window["segments"]) > 1:
+            retry_window_indices.add(idx)
+            for sid in window["segments"]:
+                if sid in segments_by_id:
+                    retry_segments.append(segments_by_id[sid])
+
+    final_windows: list[tuple[dict[str, Any], list[dict[str, Any]], str]] = []
+    if retry_segments and deadline > time.monotonic():
+        retry_plan = plan_windows(
+            review,
+            retry_segments,
+            duration,
+            padding_seconds=padding_seconds,
+            merge_tight_gap_seconds=0.0,
+        )
+        retry_entries = _prepare_window_entries(
+            retry_plan, review, audio, audio_hash, batch_artifact, work, deadline, t.text_tokens, admission_guard
+        )
+        retry_remaining = deadline - time.monotonic()
+        retry_results = (
+            align_window_corpus(
+                retry_entries, runtime, work, t.text_tokens, admission_guard=admission_guard, time_budget=retry_remaining
+            )
+            if retry_entries and retry_remaining > 0
+            else {}
+        )
+        retry_by_seg: dict[int, list[tuple[dict[str, Any], list[dict[str, Any]], str]]] = {}
+        for sub_win in retry_plan:
+            sub_mapped, sub_failure = _decode_window_alignment(
+                sub_win, retry_results.get(sub_win["id"]), review, runtime, t.text_tokens
+            )
+            key_sid = sub_win["segments"][0]
+            retry_by_seg.setdefault(key_sid, []).append((sub_win, sub_mapped, sub_failure))
+        for idx, item in enumerate(decoded_windows):
+            if idx not in retry_window_indices:
+                final_windows.append(item)
+                continue
+            emitted_sub = False
+            for sid in item[0]["segments"]:
+                for sub_item in retry_by_seg.get(sid, ()):
+                    final_windows.append(sub_item)
+                    emitted_sub = True
+            if not emitted_sub:
+                final_windows.append(item)
+    else:
+        final_windows = decoded_windows
+
+    for window, mapped, failure in final_windows:
         if admission_guard:
             admission_guard()
         for segment in result.segments:
@@ -466,8 +708,14 @@ def align_events(
                 continue
 
             # Tier-3 fallback: whole bilingual sentence at coarse bounds
+            coarse_display_en = ""
+            if any(ev.display_en for ev in segment.split_events):
+                joined_disp = " ".join(ev.display_source_text() for ev in segment.split_events).strip()
+                if joined_disp and joined_disp != segment.text.strip():
+                    coarse_display_en = joined_disp
             segment.split_events = [t.SplitEvent(segment.start, segment.end, segment.text, segment.translation,
-                                   json_sha256([segment.event_plan_key, "coarse-whole"])[:24], (0, len(segment.text)))]
+                                   json_sha256([segment.event_plan_key, "coarse-whole"])[:24], (0, len(segment.text)),
+                                   coarse_display_en)]
             segment.words = []
             segment.split_status = "unsplit"
             segment.split_reason = segment.split_reason_detail = ""

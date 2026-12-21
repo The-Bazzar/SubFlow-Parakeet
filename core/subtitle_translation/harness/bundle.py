@@ -75,11 +75,15 @@ def render_task_markdown(
         )
     else:
         review_note = (
-            "For English source text, local edits are strictly validated: `readability` allows at most 2 word-level edits, "
-            "`context` allows at most 4 word-level edits, and moving existing words is forbidden. Keep speaker sentence "
-            "structure and clause order verbatim; when unsure, leave the unit unchanged."
+            "For English source text, restore the speaker's actual spoken words accurately (fix ASR errors, NOT speaker personality): "
+            "`readability` allows at most 2 word-level edits, `context` allows at most 4 word-level edits, moving existing words is forbidden, "
+            "and **punctuation/capitalization edits cost 0 word-change budget**. Actively check **sentence continuity across adjacent units** to fix "
+            "missing periods/question marks, false ASR window-cut periods that leave the next unit starting lowercase, stray mid-sentence capitals "
+            "after commas (e.g. `, Most people` -> `, most people`), accidental ASR duplicate words (`of of`), ASR grammar slips (`there account` -> "
+            "`their account`, `pinned down` -> `pin down`), and proper nouns/terms unified globally. NEVER rewrite colloquial speech into formal prose "
+            "(keep `gonna`, `don't`, natural fillers like `well`/`you know`/`like`, dialect, deliberate repetition, and the speaker's own factual claims)."
             if source_lang_code == "en"
-            else "Make only minimal, high-confidence ASR corrections while preserving sentence structure and clause order."
+            else "Make only minimal, high-confidence ASR corrections (punctuation, capitalization, misheard terms) while preserving speaker voice and clause order."
         )
         phase_one = f"""## Phase 1: Research, Glossary, and Source Review
 1. Read `input/raw_asr.json` ({unit_count} ASR units), `input/metadata.json`, and `input/prompts/glossary_prompt.md`.
@@ -106,7 +110,8 @@ def render_task_markdown(
    {commit_cmd}
    ```
    - If it returns `"ok": false`, fix the reported entries in `out/glossary.md` or `out/source_review.json` and re-run until `"ok": true`.
-   - Once `"ok": true`, the tool writes frozen sentence chunks into `work/sentences_part_001.json`, `work/sentences_part_002.json`, etc.
+   - If `"ok": true` also returns `"source_lint_warnings"` (lowercase fragments, stray post-comma capitals, duplicate ASR words, long unpunctuated run-ons, spoken symbol forms), inspect every flagged `unit_ids` in context, fix genuine ASR punctuation/capitalization/boundary glitches in `out/source_review.json`, and re-run `commit-review` before proceeding to Phase 2.
+   - Once clean, the tool writes frozen sentence chunks into `work/sentences_part_001.json`, `work/sentences_part_002.json`, etc.
 """
 
     if split_enabled:
@@ -122,7 +127,8 @@ def render_task_markdown(
   ]
 }}
 ```
-- `source_parts` MUST copy exact contiguous spans from each frozen sentence's `"source"` in order, covering every word with no edits, omissions, or word-internal splits.
+- `source_parts` MUST copy exact contiguous spans from each frozen sentence's `"source"` in order, covering every word with no edits, omissions, or word-internal splits (downstream timing alignment depends on exact word matching).
+- Optional `"display_source_parts"` (same length as `source_parts`, omit whenever `source_parts` is already clean for display): use ONLY when a split event's source subtitle still needs display-only cleanup discovered during translation/proofread (such as residual punctuation/capitalization, normalizing spoken notation like `r slash anti-work` -> `r/antiwork`, or fixing a clear missed ASR slip) while keeping `source_parts` verbatim for alignment. Preserve speaker voice — never paraphrase spoken English into formal prose.
 - `target_parts` MUST have the same length as `source_parts`, contain non-empty natural subtitles, and follow `input/prompts/split_prompt.md`.
 - **Anti-Translationese & Natural Flow Rule**: NEVER force stiff English clause-order inversion into `target_parts` just to mirror `source_parts` word-for-word. Use natural flowing target-language clauses (e.g. for Chinese, convert English post-modifiers, passive voice, and trailing temporal/causal clauses into smooth chronological/topic-comment continuation clauses using natural connectors like 「当时…」「结果…」「而那…」「其实…」). If splitting a short or tightly inverted clause would inevitably break target-language word order, keep that clause unified as a single element in `source_parts` and `target_parts`!
 - Short complete sentences may stay a single element in `source_parts` and `target_parts`."""
@@ -173,15 +179,16 @@ def render_task_markdown(
     )
 
     proofread_step = (
-        f"""## Phase 2.5: Standalone Target-Language Read-Through & Polish (Required)
-Before running `verify-bundle`, read `input/prompts/proofread_prompt.md` and do a dedicated **target-language-only read-through** of every `out/subtitles_part_*.json`:
-1. Read `target_parts` (or `{target_lang_code}`) sequentially like a native viewer watching the video **without looking at English syntax**.
-2. Immediately rewrite any line that sounds stiff, inverted, Europeanized, overly literal, or mismatched in pacing/tone with neighboring subtitles, while keeping exact factual meaning, glossary terms, and reveal timing intact.
-3. Never modify `source_parts` during polish; keep `len(target_parts) == len(source_parts)` and ensure `{target_lang_code}` stays consistent with the polished `target_parts`.
+        f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
+Before running `verify-bundle`, read `input/prompts/proofread_prompt.md` and do a dedicated **read-through and bilingual back-check** of every `out/subtitles_part_*.json`:
+1. Read `target_parts` (or `{target_lang_code}`) sequentially like a native viewer watching the video **without looking at English syntax**, and distinguish three cases: **translation errors** (mistranslation, omission, unsupported addition, shifted negation/scope/epistemic modality — MUST fix), **expression issues** (stiff/inverted syntax, translationese, unclear referent, broken pacing — fix when genuinely improved), and **pure preference** (keep already-accurate, natural lines; do not ban words mechanically when natural in context).
+2. **Back-check every substantive target rewrite against the source** so polishing never alters facts, subjects/objects, negation, certainty boundaries (`allegedly`/`might`/`unconfirmed`), glossary terms, or comedic/reveal timing.
+3. **Sync source display track when needed**: if you notice a residual source punctuation, capitalization, spoken-symbol (`r slash X` -> `r/X`), or unmistakable ASR typo that the target line already got right, set optional `"display_source_parts"` (matching `len(source_parts)`) instead of editing `source_parts`.
+4. Never modify `source_parts` during polish; keep `len(target_parts) == len(source_parts)` and ensure `{target_lang_code}` stays consistent with the polished `target_parts`.
 """
         if has_proofread_prompt
-        else f"""## Phase 2.5: Standalone Target-Language Read-Through & Polish (Required)
-Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at English syntax, and rewrite any stiff, inverted, or translationese lines while keeping factual accuracy, glossary consistency, and `source_parts` untouched.
+        else f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
+Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at source syntax, fix genuine translation errors and stiff/inverted phrasing (keeping already-natural lines intact), back-check substantive edits against the source so facts/modality/timing never drift, and use optional `"display_source_parts"` if any source line still has residual punctuation/casing/ASR display glitches while keeping `source_parts` untouched.
 """
     )
 

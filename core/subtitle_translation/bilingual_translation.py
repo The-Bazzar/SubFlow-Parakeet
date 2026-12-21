@@ -84,13 +84,16 @@ def source_ranges(source: str, parts: list[str], language: str) -> list[tuple[in
     return ranges
 
 
-def whole_event(segment, whole, plan_key):
+def whole_event(segment, whole, plan_key, *, display_en: str = ""):
     import translate_srt as t
 
     pending = segment.segment_timing.get("quality") == "pending"
+    cleaned_display = display_en.strip() if isinstance(display_en, str) else ""
+    if cleaned_display == segment.text.strip():
+        cleaned_display = ""
     return t.SplitEvent(None if pending else segment.start, None if pending else segment.end,
                         segment.text, whole, json_sha256([plan_key, 0, len(segment.text)])[:24],
-                        (0, len(segment.text)))
+                        (0, len(segment.text)), cleaned_display)
 
 
 def translation_row_text(row, ctx):
@@ -120,12 +123,23 @@ def split_row_events(row, segment, ctx, plan_key):
         raise ValueError("split target parts must be nonempty strings")
 
     ranges = source_ranges(segment.text, source, ctx.source_lang_code)
+    raw_display = row.get("display_source_parts")
+    display_parts: list[str] | None = None
+    if isinstance(raw_display, list) and len(raw_display) == len(ranges):
+        cleaned_display = [p.strip() for p in raw_display if isinstance(p, str) and p.strip()]
+        if len(cleaned_display) == len(ranges):
+            display_parts = cleaned_display
+
     if len(ranges) == 1:
-        return [whole_event(segment, segment.translation, plan_key)]
+        disp = display_parts[0] if display_parts else ""
+        return [whole_event(segment, segment.translation, plan_key, display_en=disp)]
     if segment.segment_timing.get("quality") == "pending":
-        return [t.SplitEvent(None, None, segment.text[a:b].strip(), zh,
-                             json_sha256([plan_key, a, b])[:24], (a, b))
-                for (a, b), zh in zip(ranges, target)]
+        events = []
+        for idx, ((a, b), zh) in enumerate(zip(ranges, target)):
+            raw_en = segment.text[a:b].strip()
+            disp = display_parts[idx] if (display_parts and display_parts[idx] != raw_en) else ""
+            events.append(t.SplitEvent(None, None, raw_en, zh, json_sha256([plan_key, a, b])[:24], (a, b), disp))
+        return events
 
     boundaries = t.source_word_boundaries(segment)
     by_offset = {item["offset"]: item["id"] for item in boundaries}
@@ -133,8 +147,10 @@ def split_row_events(row, segment, ctx, plan_key):
     if any(cut not in by_offset for cut in cuts):
         raise ValueError("source excerpts have no reliable word timing boundary")
     events = t.source_events_from_boundaries(segment, boundaries, [by_offset[cut] for cut in cuts], plan_key)
-    for event, zh in zip(events, target):
+    for idx, (event, zh) in enumerate(zip(events, target)):
         event.zh = zh
+        if display_parts and display_parts[idx] != event.en.strip():
+            event.display_en = display_parts[idx]
     return events
 
 

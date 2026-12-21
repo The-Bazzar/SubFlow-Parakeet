@@ -297,6 +297,217 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertFalse(drift["ok"])
             self.assertIn("glossary_changed_after_commit", {e["code"] for e in drift["errors"]})
 
+    def test_commit_review_reports_english_source_lint_warnings_and_clears_when_fixed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "noisy.json"
+            noisy_segments = [
+                {"start": 0.0, "end": 2.0, "text": "I think at this point, Most people saw it."},
+                {"start": 2.0, "end": 4.0, "text": "let alone posted on r slash anti-work."},
+                {"start": 4.0, "end": 6.0, "text": "I am kind of of the opinion."},
+            ]
+            source_path.write_text(json.dumps({"language": "en", "segments": noisy_segments}), encoding="utf-8")
+            source = t.load_transcript(str(source_path))
+            units = [
+                SourceUnit(id=s.index, text=s.text, start=s.start, end=s.end, source_id=f"parakeet:{s.index}")
+                for s in source.segments
+            ]
+            job_dir = prepare_job_bundle(
+                project_dir=root,
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=True,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                proofread_prompt="Proofread.",
+                metadata={"title": "Noisy", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            task_md = (job_dir / "TASK.md").read_text(encoding="utf-8")
+            self.assertIn("source_lint_warnings", task_md)
+            self.assertIn("display_source_parts", task_md)
+
+            (job_dir / "out" / "glossary.md").write_text("# Glossary\n- r/antiwork: r/antiwork\n", encoding="utf-8")
+            (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+            report = run_commit_review(job_dir)
+            self.assertTrue(report["ok"])
+            warnings = report.get("source_lint_warnings") or []
+            codes = {w["code"] for w in warnings}
+            self.assertIn("mid_sentence_cap_after_comma", codes)
+            self.assertIn("lowercase_start", codes)
+            self.assertIn("spoken_symbol_form", codes)
+            self.assertIn("duplicate_adjacent_word", codes)
+
+            # Fix the ASR punctuation, capitalization, and accidental duplicate word
+            (job_dir / "out" / "source_review.json").write_text(
+                json.dumps(
+                    {
+                        "edits": [
+                            {
+                                "id": 1,
+                                "en": "I think at this point, most people saw it,",
+                                "basis": "readability",
+                                "reason": "Fix mid-sentence cap after comma and connect fragment",
+                            },
+                            {
+                                "id": 2,
+                                "en": "let alone posted on r/antiwork.",
+                                "basis": "context",
+                                "reason": "Normalize spoken subreddit notation",
+                            },
+                            {
+                                "id": 3,
+                                "en": "I am kind of the opinion.",
+                                "basis": "readability",
+                                "reason": "Remove accidental ASR duplicate 'of'",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            clean_report = run_commit_review(job_dir)
+            self.assertTrue(clean_report["ok"])
+            self.assertEqual(clean_report.get("source_lint_warnings", []), [])
+
+    def test_display_source_parts_validates_preserves_mfa_source_and_exports_cleaned_english(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "clip.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "segments": [
+                            {
+                                "start": 0.0,
+                                "end": 4.0,
+                                "text": "He posted on r slash anti-work and left.",
+                                "words": [
+                                    {"word": "He", "start": 0.0, "end": 0.3},
+                                    {"word": "posted", "start": 0.3, "end": 0.8},
+                                    {"word": "on", "start": 0.8, "end": 1.0},
+                                    {"word": "r", "start": 1.0, "end": 1.2},
+                                    {"word": "slash", "start": 1.2, "end": 1.6},
+                                    {"word": "anti-work", "start": 1.6, "end": 2.4},
+                                    {"word": "and", "start": 2.4, "end": 2.7},
+                                    {"word": "left.", "start": 2.7, "end": 3.8},
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            source = t.load_transcript(str(source_path))
+            units = [SourceUnit(id=1, text=source.segments[0].text, start=0.0, end=4.0, source_id="parakeet:1")]
+            job_dir = prepare_job_bundle(
+                project_dir=root,
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=False,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                metadata={"title": "Demo", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            (job_dir / "out" / "glossary.md").write_text("# Glossary\n- r/antiwork: r/antiwork\n", encoding="utf-8")
+            (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+            self.assertTrue(run_commit_review(job_dir)["ok"])
+
+            # Invalid display_source_parts length must be rejected by verify-bundle
+            (job_dir / "out" / "subtitles_part_001.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "id": 1,
+                                "zh": "他在 r/antiwork 发了帖就走了",
+                                "source_parts": ["He posted on r slash anti-work", "and left."],
+                                "display_source_parts": ["He posted on r/antiwork"],
+                                "target_parts": ["他在 r/antiwork 发了帖", "然后就走了"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            bad = run_verify_bundle(job_dir)
+            self.assertFalse(bad["ok"])
+            self.assertIn("invalid_display_source", {e["code"] for e in bad["errors"]})
+
+            # Valid display_source_parts passes verify-bundle and exports cleaned English while preserving raw en for timing
+            (job_dir / "out" / "subtitles_part_001.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "id": 1,
+                                "zh": "他在 r/antiwork 发了帖就走了",
+                                "source_parts": ["He posted on r slash anti-work", "and left."],
+                                "display_source_parts": ["He posted on r/antiwork", "and left."],
+                                "target_parts": ["他在 r/antiwork 发了帖", "然后就走了"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            ok_rep = run_verify_bundle(job_dir)
+            self.assertTrue(ok_rep["ok"])
+
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            imported = import_verified_bundle(job_dir, source, ctx, {"backend": "harness", "provider": "antigravity"})
+            seg = imported.transcript.segments[0]
+            self.assertEqual(seg.split_events[0].en, "He posted on r slash anti-work")
+            self.assertEqual(seg.split_events[0].display_en, "He posted on r/antiwork")
+            # Second event is identical to raw en -> display_en omitted cleanly
+            self.assertEqual(seg.split_events[1].display_en, "")
+            self.assertTrue(t.source_events_are_valid(seg))
+
+            # Roundtrip JSON serialization preserves display_en only where set
+            dumped = seg.split_events[0].to_json()
+            self.assertEqual(dumped["display_en"], "He posted on r/antiwork")
+            self.assertNotIn("display_en", seg.split_events[1].to_json())
+            self.assertEqual(t.SplitEvent.from_json(dumped).display_en, "He posted on r/antiwork")
+
+            # Exported ASS and SRT show cleaned display_en!
+            template = root / "template.ass"
+            template.write_text(
+                "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                "Style: bi-en,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n"
+                "Style: bi-zh,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n"
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+                encoding="utf-8",
+            )
+            t.export_subtitles(imported.transcript, ctx, str(template), env={"SUBTITLE_ZH_PUNCTUATION": "1"})
+            bilingual_ass = Path(ctx.bilingual_ass).read_text(encoding="utf-8")
+            source_ass = Path(ctx.source_ass).read_text(encoding="utf-8")
+            source_srt = Path(ctx.split_source_srt).read_text(encoding="utf-8")
+            self.assertIn("He posted on r/antiwork", bilingual_ass)
+            self.assertNotIn("r slash anti-work", bilingual_ass)
+            self.assertIn("He posted on r/antiwork", source_ass)
+            self.assertIn("He posted on r/antiwork", source_srt)
+
 
 if __name__ == "__main__":
     unittest.main()

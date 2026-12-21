@@ -208,6 +208,9 @@ class HarnessStreamDisplay:
                             f"sentences={gate_report.get('sentence_count', 0)}, "
                             f"parts={len(gate_report.get('parts', []))}"
                         )
+                        lint_count = len(gate_report.get("source_lint_warnings") or [])
+                        if lint_count:
+                            detail += f", lint_warnings={lint_count}"
                     else:
                         detail = (
                             f"sentences={gate_report.get('sentence_count', 0)}, "

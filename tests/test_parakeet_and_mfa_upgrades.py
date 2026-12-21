@@ -269,6 +269,136 @@ class ReversibleLabAndMfaFallbackTests(unittest.TestCase):
             self.assertAlmostEqual(seg.split_events[1].end, 12.5)
             self.assertTrue(t.source_events_are_valid(seg))
 
+    def test_plan_windows_merges_tight_gap_sentences_and_adds_halo_at_forced_cuts(self):
+        # 5 contiguous jump-cut sentences (0.000s gap): 3 fit inside a tight run, then a forced split
+        # occurs when exceeding max_window_seconds, where both sides get 1-unit read-only halo context.
+        items = [
+            {"id": 1, "text": "One.", "decision": "keep", "source_refs": ["parakeet:1"], "input_range": [0.0, 22.0]},
+            {"id": 2, "text": "Two.", "decision": "keep", "source_refs": ["parakeet:2"], "input_range": [22.0, 44.0]},
+            {"id": 3, "text": "Three.", "decision": "keep", "source_refs": ["parakeet:3"], "input_range": [44.0, 66.0]},
+            {"id": 4, "text": "Four.", "decision": "keep", "source_refs": ["parakeet:4"], "input_range": [66.0, 88.0]},
+            # Real pause > 0.35s before sentence 5 -> separate window with NO halo across the pause
+            {"id": 5, "text": "Five.", "decision": "keep", "source_refs": ["parakeet:5"], "input_range": [90.0, 95.0]},
+        ]
+        adopted, ranges = compose_adopted_text(items, "en")
+        review = {
+            "language": "en",
+            "text": adopted,
+            "text_sha256": text_sha256(adopted),
+            "items": items,
+            "source_map": ranges,
+            "generation": "rev-tight",
+        }
+        src = t.Transcript("video.json", "en", [], {})
+        planned = wm.text_source(review, src)
+
+        windows = wm.plan_windows(
+            review,
+            planned.segments,
+            100.0,
+            padding_seconds=0.25,
+            merge_tight_gap_seconds=0.35,
+        )
+        # Sentences 1+2 (44s) merged, sentences 3+4 (44s) merged, sentence 5 (5s after 2s pause) separate
+        self.assertEqual(len(windows), 3)
+        self.assertEqual(windows[0]["segments"], [1, 2])
+        self.assertEqual(windows[1]["segments"], [3, 4])
+        self.assertEqual(windows[2]["segments"], [5])
+
+        # Tight forced cut between window 0 (end=44s) and window 1 (start=44s) MUST include 1-unit halo context!
+        self.assertEqual(review["text"][slice(*windows[0]["source_range"])], "One. Two.")
+        self.assertEqual(review["text"][slice(*windows[0]["align_source_range"])], "One. Two. Three.")
+        self.assertEqual(review["text"][slice(*windows[1]["source_range"])], "Three. Four.")
+        self.assertEqual(review["text"][slice(*windows[1]["align_source_range"])], "Two. Three. Four.")
+        # Window 2 sits after a 2.0s real pause -> no halo, gets clean 0.25s audio padding on both sides
+        self.assertEqual(windows[2]["align_source_range"], windows[2]["source_range"])
+        self.assertEqual(windows[2]["start_sample"], round(89.75 * 16000))
+        self.assertEqual(windows[2]["end_sample"], round(95.25 * 16000))
+
+    def test_align_events_uses_merged_halo_windows_and_retries_failed_merged_window_individually(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / "clip.wav"
+            with wave.open(str(audio), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\0\0" * 16000 * 30)
+
+            ctx = t.TranscriptContext.from_json(str(root / "clip.json"), source_lang="en", target_lang="zh")
+            # Two jump-cut sentences (0.000s gap at t=5.0s) where true onset of "Second." is 4.85s (-150ms!)
+            items = [
+                {"id": 1, "text": "First.", "decision": "keep", "source_refs": ["parakeet:1"], "input_range": [1.0, 5.0]},
+                {"id": 2, "text": "Second.", "decision": "keep", "source_refs": ["parakeet:2"], "input_range": [5.0, 8.0]},
+                # Separate tight pair later at 15..22 where merged alignment fails once, then individual retry succeeds
+                {"id": 3, "text": "Third.", "decision": "keep", "source_refs": ["parakeet:3"], "input_range": [15.0, 18.0]},
+                {"id": 4, "text": "Fourth.", "decision": "keep", "source_refs": ["parakeet:4"], "input_range": [18.0, 22.0]},
+            ]
+            adopted, ranges = compose_adopted_text(items, "en")
+            review = {
+                "language": "en",
+                "text": adopted,
+                "text_sha256": text_sha256(adopted),
+                "items": items,
+                "source_map": ranges,
+                "generation": "rev-merge-retry",
+            }
+            raw_source = t.Transcript(str(root / "clip.json"), "en", [], {})
+            planned = wm.text_source(review, raw_source)
+            for idx, seg in enumerate(planned.segments, 1):
+                seg.event_plan_key = f"plan-{idx}"
+                seg.translation = f"译文{idx}"
+                seg.split_status = "unsplit"
+                seg.split_events = [t.SplitEvent(None, None, seg.text, seg.translation, f"ev-{idx}", (0, len(seg.text)))]
+
+            cfg = ProjectConfig(root, {"MFA_WINDOW_PADDING": "0.25"})
+            runtime = SimpleNamespace(version="3.4.2", work_directory=root / "mfa-work", profile="mfa-wsl-hf-g2p-v1")
+
+            corpus_calls: list[list[str]] = []
+
+            def fake_corpus(entries, *args, **kwargs):
+                corpus_calls.append([e["text"] for e in entries])
+                out = {}
+                for e in entries:
+                    if e["text"] == "First. Second.":
+                        # Window starts at 0.75s (1.0 - 0.25 padding); true "Second." starts at 4.85s (= 4.10s rel)
+                        out[e["id"]] = {
+                            "status": "available",
+                            "words": [
+                                {"word": "first", "start": 1.35, "end": 3.95},
+                                {"word": "second", "start": 4.10, "end": 5.80},
+                            ],
+                        }
+                    elif e["text"] == "Third. Fourth.":
+                        # Simulate merged window failing MFA
+                        out[e["id"]] = {"status": "unavailable", "reason": "simulated_merged_fail", "words": []}
+                    elif e["text"] == "Third.":
+                        out[e["id"]] = {
+                            "status": "available",
+                            "words": [{"word": "third", "start": 0.30, "end": 2.40}],
+                        }
+                    elif e["text"] == "Fourth.":
+                        out[e["id"]] = {
+                            "status": "available",
+                            "words": [{"word": "fourth", "start": 0.20, "end": 3.10}],
+                        }
+                return out
+
+            with patch.object(wm, "align_window_corpus", side_effect=fake_corpus), patch("sys.stderr", io.StringIO()):
+                timed = wm.align_events(planned, review, audio, runtime, cfg, ctx)
+
+            # Call 1 aligned the two merged windows; Call 2 retried failed "Third. Fourth." as individual segments
+            self.assertEqual(len(corpus_calls), 2)
+            self.assertEqual(corpus_calls[0], ["First. Second.", "Third. Fourth."])
+            self.assertEqual(corpus_calls[1], ["Third.", "Fourth."])
+
+            # Seg #2 recovered its true acoustic onset at 4.85s (before Parakeet's lagged 5.0s cut!)
+            self.assertAlmostEqual(timed.segments[1].start, 4.85, places=2)
+            self.assertEqual(timed.segments[1].segment_timing["quality"], "aligned")
+            # Seg #3 and #4 both recovered cleanly via sub-window retry instead of falling back to coarse!
+            self.assertEqual(timed.segments[2].segment_timing["quality"], "aligned")
+            self.assertEqual(timed.segments[3].segment_timing["quality"], "aligned")
+
 
 class NativeOnnxAndTwoStageWindowingTests(unittest.TestCase):
     def _write_tone_with_pause_wav(self, path: Path, total_seconds: float, pause_ranges: list[tuple[float, float]]) -> None:

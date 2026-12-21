@@ -38,6 +38,114 @@ _PLACEHOLDER_PATTERNS = (
     re.compile(r"^\s*(?:\.{3,}|…+|todo|tbd|n/a|待翻译|待译|略)\s*$", re.IGNORECASE),
     re.compile(r"^\s*\[(?:todo|tbd|placeholder|translate|待翻译)\]\s*$", re.IGNORECASE),
 )
+_COMMON_NON_PROPER_CAPS = frozenset(
+    {
+        "Most", "When", "At", "This", "That", "There", "Then", "They", "These", "Those",
+        "It", "He", "She", "We", "You", "So", "But", "And", "Or", "If", "Because",
+        "Although", "However", "Now", "Well", "Here", "What", "Where", "Why", "How",
+        "Who", "Which", "For", "From", "With", "Without", "In", "On", "To", "Of", "By",
+        "As", "After", "Before", "While", "Until", "Since", "During", "Still", "Even",
+        "Just", "Only", "Also", "Maybe", "Perhaps", "Honestly", "Actually", "Basically",
+        "Obviously", "Apparently", "Eventually", "Finally", "Suddenly", "Meanwhile",
+    }
+)
+_MID_COMMA_CAP_RE = re.compile(r",\s+([A-Z][a-z]+)\b")
+_DUPLICATE_FUNC_WORD_RE = re.compile(
+    r"\b(the|a|an|of|to|in|is|was|are|were|it|that|and|for|with|on|at|or|but|from|by)\s+\1\b",
+    re.IGNORECASE,
+)
+_SPOKEN_SUBREDDIT_RE = re.compile(r"\br(?:\s+slash\s+|/slash\s*)[A-Za-z0-9_-]+", re.IGNORECASE)
+_CAMEL_LOWER_PREFIX_RE = re.compile(r"^[a-z][A-Z]")
+_WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
+
+
+def lint_english_source(transcript: Any, review_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return non-blocking English ASR surface-quality warnings mapped to ASR unit IDs."""
+    source_map = review_payload.get("source_map") or []
+    warnings: list[dict[str, Any]] = []
+
+    def _unit_ids_for_segment(seg: Any) -> list[int]:
+        sr = getattr(seg, "source_range", None)
+        if sr is not None and source_map:
+            sa, sb = sr
+            ids = [int(r["id"]) for r in source_map if r["range"][0] < sb and r["range"][1] > sa]
+            if ids:
+                return ids
+        refs = getattr(seg, "source_refs", None) or []
+        parsed: list[int] = []
+        for ref in refs:
+            tail = str(ref).split(":")[-1]
+            if tail.isdigit():
+                parsed.append(int(tail))
+        return parsed or [int(seg.index)]
+
+    for seg in getattr(transcript, "segments", []):
+        txt = (seg.text or "").strip()
+        if not txt:
+            continue
+        unit_ids = _unit_ids_for_segment(seg)
+        snippet = txt[:90] + ("..." if len(txt) > 90 else "")
+
+        if txt[0].islower() and not txt.startswith("r/") and not _CAMEL_LOWER_PREFIX_RE.match(txt):
+            warnings.append(
+                {
+                    "code": "lowercase_start",
+                    "sentence_id": seg.index,
+                    "unit_ids": unit_ids,
+                    "message": f"Sentence #{seg.index} starts lowercase (possible false period split in previous unit): {snippet!r}",
+                }
+            )
+
+        for m in _MID_COMMA_CAP_RE.finditer(txt):
+            word = m.group(1)
+            if word in _COMMON_NON_PROPER_CAPS:
+                warnings.append(
+                    {
+                        "code": "mid_sentence_cap_after_comma",
+                        "sentence_id": seg.index,
+                        "unit_ids": unit_ids,
+                        "message": f"Sentence #{seg.index} has stray capitalization after comma (', {word}'): {snippet!r}",
+                    }
+                )
+                break
+
+        dup = _DUPLICATE_FUNC_WORD_RE.search(txt)
+        if dup:
+            warnings.append(
+                {
+                    "code": "duplicate_adjacent_word",
+                    "sentence_id": seg.index,
+                    "unit_ids": unit_ids,
+                    "message": f"Sentence #{seg.index} has likely ASR duplicate word {dup.group(0)!r}: {snippet!r}",
+                }
+            )
+
+        sub = _SPOKEN_SUBREDDIT_RE.search(txt)
+        if sub:
+            warnings.append(
+                {
+                    "code": "spoken_symbol_form",
+                    "sentence_id": seg.index,
+                    "unit_ids": unit_ids,
+                    "message": f"Sentence #{seg.index} has spoken symbol form {sub.group(0)!r} (consider normalizing in source_review or display_source_parts): {snippet!r}",
+                }
+            )
+
+        inner = txt[:-1] if txt[-1] in ".!?" else txt
+        if len(_WORD_COUNT_RE.findall(inner)) >= 35 and not any(ch in inner for ch in ",;:.?!—–"):
+            warnings.append(
+                {
+                    "code": "long_unpunctuated_run",
+                    "sentence_id": seg.index,
+                    "unit_ids": unit_ids,
+                    "message": f"Sentence #{seg.index} is a long unpunctuated run-on (>=35 words without punctuation): {snippet!r}",
+                }
+            )
+
+        if len(warnings) >= MAX_REPORTED_ERRORS:
+            break
+
+    return warnings
 
 
 @dataclass(frozen=True)
@@ -355,13 +463,18 @@ def run_commit_review(job_dir: Path) -> dict[str, Any]:
             "errors": [{"code": "sentence_planning_failed", "message": str(error)}],
         }
 
-    return {
+    result_payload: dict[str, Any] = {
         "ok": True,
         "stage": "commit-review",
         "sentence_count": state["sentence_count"],
         "parts": [p["input_file"] for p in state["parts"]],
         "expected_output_parts": [p["output_file"] for p in state["parts"]],
     }
+    if source_lang == "en":
+        lint_warnings = lint_english_source(transcript, review_payload)
+        if lint_warnings:
+            result_payload["source_lint_warnings"] = lint_warnings
+    return result_payload
 
 
 def _looks_like_placeholder(text: str) -> bool:
@@ -577,16 +690,60 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
                     except ValueError as error:
                         errors.append({"id": sid, "file": part_info["output_file"], "code": "word_boundary_error", "message": str(error)})
                         continue
+                cleaned_display_parts: list[str] | None = None
+                if "display_source_parts" in row and row["display_source_parts"] is not None:
+                    raw_disp = row["display_source_parts"]
+                    if not isinstance(raw_disp, list) or len(raw_disp) != len(source_parts):
+                        errors.append(
+                            {
+                                "id": sid,
+                                "file": part_info["output_file"],
+                                "code": "invalid_display_source",
+                                "message": "display_source_parts must be a list matching the length of source_parts",
+                            }
+                        )
+                        continue
+                    if any(not isinstance(p, str) or not p.strip() or _looks_like_placeholder(p) for p in raw_disp):
+                        errors.append(
+                            {
+                                "id": sid,
+                                "file": part_info["output_file"],
+                                "code": "invalid_display_source",
+                                "message": "display_source_parts entries must be non-empty non-placeholder strings",
+                            }
+                        )
+                        continue
+                    cleaned_display_parts = [p.strip() for p in raw_disp]
                 total_events += len(ranges)
-                parsed_rows[sid] = {
+                parsed_entry: dict[str, Any] = {
                     "id": sid,
                     "whole": whole,
                     "source_parts": source_parts,
                     "target_parts": cleaned_targets,
                 }
+                if cleaned_display_parts is not None:
+                    parsed_entry["display_source_parts"] = cleaned_display_parts
+                parsed_rows[sid] = parsed_entry
             else:
+                cleaned_display_source = ""
+                if "display_source" in row and row["display_source"] is not None:
+                    raw_disp_src = row["display_source"]
+                    if not isinstance(raw_disp_src, str) or not raw_disp_src.strip() or _looks_like_placeholder(raw_disp_src):
+                        errors.append(
+                            {
+                                "id": sid,
+                                "file": part_info["output_file"],
+                                "code": "invalid_display_source",
+                                "message": "display_source must be a non-empty non-placeholder string",
+                            }
+                        )
+                        continue
+                    cleaned_display_source = raw_disp_src.strip()
                 total_events += 1
-                parsed_rows[sid] = {"id": sid, "whole": whole}
+                parsed_entry = {"id": sid, "whole": whole}
+                if cleaned_display_source:
+                    parsed_entry["display_source"] = cleaned_display_source
+                parsed_rows[sid] = parsed_entry
 
         missing = [sid for sid in expected_ids if sid not in part_seen]
         if missing:
@@ -743,8 +900,14 @@ def import_verified_bundle(
                     "generation": batch_artifact,
                 }
             )
+            split_payload: dict[str, Any] = {
+                "source_parts": row["source_parts"],
+                "target_parts": row["target_parts"],
+            }
+            if row.get("display_source_parts"):
+                split_payload["display_source_parts"] = row["display_source_parts"]
             events = split_row_events(
-                {"source_parts": row["source_parts"], "target_parts": row["target_parts"]},
+                split_payload,
                 segment,
                 ctx,
                 plan_key,
@@ -761,7 +924,7 @@ def import_verified_bundle(
                 "Harness split",
             )
         else:
-            event = whole_event(segment, whole, whole_key)
+            event = whole_event(segment, whole, whole_key, display_en=row.get("display_source", ""))
             segment.split_events = [event]
             segment.split_status = t.SplitStatus.UNSPLIT
             segment.event_plan_key = ""

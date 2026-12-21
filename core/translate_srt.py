@@ -5036,8 +5036,6 @@ def _run_harness_translate_command(
     log("INFO", f'          {ctx.target_ass}')
     log("INFO", f'          {ctx.bilingual_ass}')
     return 0
-    log("INFO", f'Events:   {len(events)}')
-    print(f"OUTPUT_ASS={os.path.abspath(ctx.bilingual_ass)}")
 
 
 if __name__ == "__main__":

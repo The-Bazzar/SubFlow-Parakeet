@@ -939,7 +939,6 @@ class JobManager:
         else:
             popen_kwargs["start_new_session"] = True
 
-        returncode = 1
         error_text: str | None = None
         try:
             process = subprocess.Popen(cmd, **popen_kwargs)

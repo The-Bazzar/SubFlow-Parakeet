@@ -67,6 +67,20 @@ def _pump_stream(
             pipe.close()
 
 
+def _feed_stdin(pipe, payload: bytes) -> None:
+    try:
+        view = memoryview(payload)
+        chunk_size = 32768
+        for offset in range(0, len(view), chunk_size):
+            pipe.write(view[offset : offset + chunk_size])
+        pipe.flush()
+    except (BrokenPipeError, OSError, ValueError) as error:
+        log("DEBUG", f"Managed process stdin feed ended: {type(error).__name__}")
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            pipe.close()
+
+
 def run_command(
     args: Sequence[str],
     *,
@@ -78,6 +92,7 @@ def run_command(
     stderr_path: str | Path | None = None,
     on_stdout_line: Callable[[str], None] | None = None,
     on_stderr_line: Callable[[str], None] | None = None,
+    stdin_text: str | None = None,
 ) -> CommandResult:
     command = tuple(str(arg) for arg in args)
     if label:
@@ -112,6 +127,9 @@ def run_command(
         elif stderr_file is not None:
             process_kwargs["stderr"] = stderr_file
 
+        if stdin_text is not None:
+            process_kwargs["stdin"] = subprocess.PIPE
+
         process = subprocess.Popen(
             list(command),
             cwd=str(cwd) if cwd is not None else None,
@@ -136,6 +154,14 @@ def run_command(
             )
             t_err.start()
             pump_threads.append(t_err)
+        if stdin_text is not None and process.stdin is not None:
+            t_in = threading.Thread(
+                target=_feed_stdin,
+                args=(process.stdin, stdin_text.encode("utf-8")),
+                daemon=True,
+            )
+            t_in.start()
+            pump_threads.append(t_in)
         returncode = int(process.wait() if timeout is None else process.wait(timeout=timeout))
     except subprocess.TimeoutExpired as error:
         if process is not None:

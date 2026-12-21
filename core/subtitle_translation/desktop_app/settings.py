@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -30,7 +31,7 @@ def clamp_ui_zoom(value: Any, default: float = 1.0) -> float:
         parsed = float(value)
     except (TypeError, ValueError):
         parsed = float(default)
-    if parsed != parsed:  # NaN guard
+    if math.isnan(parsed) or math.isinf(parsed):
         parsed = float(default)
     clamped = max(MIN_UI_ZOOM, min(MAX_UI_ZOOM, parsed))
     return round(clamped, 2)

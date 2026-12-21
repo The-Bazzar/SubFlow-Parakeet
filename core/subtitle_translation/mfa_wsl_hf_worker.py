@@ -59,25 +59,25 @@ def _environment_fingerprint() -> str:
     ).hexdigest()
 
 
-def run_probe(model_id: str, mfa_bin: str) -> dict[str, Any]:
-    mfa_version: str | None = None
+def run_probe(model_id: str, aligner_bin: str) -> dict[str, Any]:
+    aligner_version: str | None = None
     praatio_version: str | None = None
     try:
-        mfa_version = importlib.metadata.version("montreal-forced-aligner")
+        aligner_version = importlib.metadata.version("montreal-forced-aligner")
     except importlib.metadata.PackageNotFoundError:
-        mfa_version = None
+        aligner_version = None
     try:
         praatio_version = importlib.metadata.version("praatio")
     except importlib.metadata.PackageNotFoundError:
         praatio_version = None
 
     cache = _hf_model_cache_info(model_id)
-    bin_exists = bool(mfa_bin and Path(mfa_bin).is_file())
-    ok = bool(mfa_version and praatio_version and bin_exists and cache["ready"])
+    bin_exists = bool(aligner_bin and Path(aligner_bin).is_file())
+    ok = bool(aligner_version and praatio_version and bin_exists and cache["ready"])
     detail = None
     if not bin_exists:
-        detail = f"MFA 可执行文件不存在: {mfa_bin}"
-    elif not mfa_version:
+        detail = f"MFA 可执行文件不存在: {aligner_bin}"
+    elif not aligner_version:
         detail = "环境中未安装 montreal-forced-aligner"
     elif not praatio_version:
         detail = "环境中未安装 praatio"
@@ -87,9 +87,9 @@ def run_probe(model_id: str, mfa_bin: str) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "ok": ok,
-        "mfa_version": mfa_version or "",
+        "mfa_version": aligner_version or "",
         "praatio_version": praatio_version or "",
-        "mfa_bin": mfa_bin,
+        "mfa_bin": aligner_bin,
         "model": cache,
         "environment_sha256": _environment_fingerprint() if ok else "",
         "detail": detail,
@@ -127,14 +127,14 @@ def run_align(
     *,
     manifest_path: Path,
     output_path: Path,
-    mfa_bin: str,
+    aligner_bin: str,
     model_id: str,
     dialect: str,
     num_jobs: int,
     use_g2p: bool,
     single_speaker: bool,
 ) -> int:
-    probe = run_probe(model_id, mfa_bin)
+    probe = run_probe(model_id, aligner_bin)
     if not probe["ok"]:
         print(f"Error: {probe['detail']}", file=sys.stderr)
         return 2
@@ -173,7 +173,7 @@ def run_align(
             (corpus_dir / f"{item_id}.lab").write_text(lab_text + "\n", encoding="utf-8", newline="\n")
 
         cmd = [
-            mfa_bin,
+            aligner_bin,
             "align_hf",
             str(corpus_dir),
             effective_model,
@@ -190,9 +190,9 @@ def run_align(
             cmd.append("--single_speaker")
 
         env = dict(os.environ)
-        mfa_bin_dir = str(Path(mfa_bin).resolve().parent)
+        aligner_bin_dir = str(Path(aligner_bin).resolve().parent)
         existing_path = env.get("PATH", "")
-        env["PATH"] = f"{mfa_bin_dir}:{existing_path}" if existing_path else mfa_bin_dir
+        env["PATH"] = f"{aligner_bin_dir}:{existing_path}" if existing_path else aligner_bin_dir
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
         env["MFA_ROOT_DIR"] = str(root / "mfa_root")
@@ -234,7 +234,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--manifest", default="")
     parser.add_argument("--output", default="")
-    parser.add_argument("--mfa-bin", default="mfa")
+    parser.add_argument("--mfa-bin", dest="aligner_bin", default="mfa")
     parser.add_argument("--model", default=DEFAULT_HF_MODEL)
     parser.add_argument("--dialect", default=DEFAULT_DIALECT)
     parser.add_argument("--num-jobs", type=int, default=4)
@@ -246,7 +246,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.probe:
-        payload = run_probe(args.model, args.mfa_bin)
+        payload = run_probe(args.model, args.aligner_bin)
         if args.output:
             _atomic_write_json(Path(args.output), payload)
         else:
@@ -258,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     return run_align(
         manifest_path=Path(args.manifest),
         output_path=Path(args.output),
-        mfa_bin=args.mfa_bin,
+        aligner_bin=args.aligner_bin,
         model_id=args.model,
         dialect=args.dialect,
         num_jobs=args.num_jobs,

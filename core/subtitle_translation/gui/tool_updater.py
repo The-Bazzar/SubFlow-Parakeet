@@ -280,7 +280,7 @@ def is_update_available(tool_id: str, current_ver: str, latest_ver: str) -> bool
         ct = _version_tuple(cur)
         lt = _version_tuple(lat)
         if not ct or not lt:
-            return cur != lat
+            return True
         if len(ct) != len(lt):
             # Switching between stable and nightly/master counts as update available
             return True
@@ -298,7 +298,7 @@ def is_update_available(tool_id: str, current_ver: str, latest_ver: str) -> bool
     lt = _version_tuple(lat)
     if ct and lt:
         return lt > ct
-    return cur != lat
+    return True
 
 
 def inspect_local_tools(project_dir: Path, workspace_dir: Path) -> list[dict[str, Any]]:

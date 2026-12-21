@@ -39,7 +39,7 @@ def atomic_write_text(path: str | Path, text: str) -> None:
         f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp"
     )
     try:
-        descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)
             file.flush()

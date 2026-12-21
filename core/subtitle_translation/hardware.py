@@ -289,7 +289,7 @@ def recommended_env_defaults(
 ) -> dict[str, str]:
     """Build portable, hardware-adapted initial `.env` key overrides for newly initialized installations."""
     norm_profile = (install_profile or "recommended").strip().lower()
-    use_mfa = "1" if norm_profile == "full" else "0"
+    enable_aligner = "1" if norm_profile == "full" else "0"
     quant = "int8" if (norm_profile == "lite" or profile.onnx_accelerator != "cuda") else ""
     return {
         "ASR_ENGINE": "parakeet",
@@ -297,7 +297,7 @@ def recommended_env_defaults(
         "PARAKEET_OFFLINE": "0",
         "PARAKEET_QUANTIZATION": quant,
         "TORCH_BACKEND": profile.torch_backend,
-        "MFA_ENABLED": use_mfa,
+        "MFA_ENABLED": enable_aligner,
         "MFA_BACKEND": "auto",
     }
 

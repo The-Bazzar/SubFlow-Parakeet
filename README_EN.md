@@ -174,7 +174,7 @@ Installers and `subtitle-translation doctor` inspect hardware via [hardware.py](
 .\SubFlowParakeet.exe --doctor                # Output hardware, toolchain, and ASR/translation diagnostics JSON
 .\SubFlowParakeet.exe --check                 # Run headless self-checks (PySide6 / QML / code health / docs)
 .\SubFlowParakeet.exe --reset-ui              # Reset window geometry, zoom, and theme (keeps .env & workspace)
-.\SubFlowParakeet.exe --export-diag           # Export a redacted diagnostics archive (zero secrets/cookies)
+.\SubFlowParakeet.exe --export-diag           # Export logs & diagnostics ZIP for bug reports (keys redacted)
 .\SubFlowParakeet.exe --workspace "D:\Videos" # Override workspace directory for the current session
 ```
 
@@ -202,16 +202,18 @@ subtitle-translation setup-mfa
 <details>
 <summary><strong>Frequently Asked Questions (FAQ)</strong></summary>
 
-- **Can this run without a discrete NVIDIA GPU?**
-  Yes. Hardware detection selects `cpu` or `mps` and recommends the `lite` profile (~600 MB) with quantized Parakeet ONNX `int8`, skipping the 4 GB CUDA PyTorch download.
-- **When should I choose AI Harness vs. Direct LLM API?**
-  Direct API mode (`SEMANTIC_BACKEND=api`, default) works immediately with any OpenAI-compatible, DeepSeek, or Gemini API key in `providers.json`. AI Harness mode (`SEMANTIC_BACKEND=harness`) delegates glossary research, review, translation, splitting, and frame verification to an authenticated local `agy` / `codex` / `dsh` agent behind deterministic local gates.
-- **Is Montreal Forced Aligner (MFA) required?**
-  No. Enabling `MFA_ENABLED=1` adds post-translation word-level acoustic alignment for English sources; disabling it (`MFA_ENABLED=0`) falls back cleanly to Parakeet's native word timestamps.
-- **Which source languages are supported?**
-  Parakeet TDT routes English to `v2` and 25 European languages to `v3`; CJK and additional languages are supported via `Qwen3-ASR` or `WhisperX`.
-- **How do I export a sanitized open-source release archive?**
-  Run `.\scripts\export_oss_release.ps1 -InitGit` to execute zero-leak auditing and build the clean public repo, `source.zip`, `windows.zip`, and `SHA256SUMS.txt`.
+- **YouTube downloads fail with login required, HTTP 403, or age-gate errors—how do I fix that?**
+  In Desktop **Settings -> Download & Burn**, enable browser cookie import (or place an exported `cookies.txt` in the project directory) and configure a proxy if needed. Switching `yt-dlp` to the `Nightly` channel in **Settings -> Environment & Updates** resolves most upstream extractor breakages.
+- **I only want bilingual subtitle files for Premiere / DaVinci Resolve / CapCut without re-encoding video—how?**
+  Enable **Subtitles Only** in the UI (or set `SKIP_BURN=1` in `.env`). The pipeline outputs `.en-zh.ass`, `.split.zh.srt` / `.split.en.srt`, and `.beautified.json` while skipping hardsub video encoding.
+- **If translation is interrupted by a rate limit, network drop, or reboot, do I have to re-run ASR from scratch?**
+  No. The raw ASR `.json` and completed translation checkpoints remain on disk. Re-running the same URL or local file skips download and transcription automatically and resumes from the unfinished stage—or drop the existing `.json` straight into the workbench.
+- **Will ASR models fill up my system drive? Can I move the cache?**
+  Parakeet, Qwen3-ASR, and WhisperX models are stored in the standard HuggingFace cache; set the `HF_HOME` environment variable (e.g. `D:\HF_Cache`) to store them on another drive. Video and subtitle outputs stay inside the workspace folder selected in the bottom-left sidebar.
+- **Hardsub fonts look wrong, or subtitles look blown out on HDR videos—how do I adjust them?**
+  Pick any locally installed font in **Settings -> Subtitle Styles** with live 16:9 preview. For HDR10 / HLG footage, hardsub encoding automatically caps subtitle peak luminance at 203 nits to prevent eye-straining white captions.
+- **Double-clicking a cue does not start video playback, or the window layout looks off?**
+  Timeline click-to-seek requires `mpv` (verify its path in **Settings -> Environment & Updates** or install it via `.\SubFlowParakeet.exe --setup`). To reset window geometry or zoom without touching your workspace or config, run `.\SubFlowParakeet.exe --reset-ui`.
 
 </details>
 
@@ -227,7 +229,7 @@ SubFlow-Parakeet/
 │   ├── translate_srt.py      # Translation, splitting, alignment, and subtitle export engine
 │   └── whisper_worker.py     # Isolated WhisperX worker process
 ├── docs/                     # CLI/env reference, desktop maintenance, logging & MFA guides
-├── scripts/                  # Cross-platform installers, native launcher source & OSS exporter
+├── scripts/                  # Cross-platform install / update scripts and Windows native launcher source
 └── tests/                    # Cross-platform automated unit test suite
 ```
 
@@ -238,11 +240,8 @@ SubFlow-Parakeet/
 | [docs/logging.md](docs/logging.md) | Structured logging format, stage progress telemetry, and troubleshooting |
 | [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md) | MFA forced alignment installation guide and preferences |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, testing workflow, and contribution guidelines |
-| [SECURITY.md](SECURITY.md) | Secret isolation boundaries and vulnerability reporting policy |
+| [SECURITY.md](SECURITY.md) | Local configuration boundaries and vulnerability reporting policy |
 | [CHANGELOG.md](CHANGELOG.md) | Release history and changelog |
-
-> [!IMPORTANT]
-> Local configuration and secrets (`.env`, `providers.json`, `cookies.txt`, `tavily_domains.json`, `asr_runtime.json`, custom prompts, logs, and media files) are strictly isolated via `.gitignore` and automated zero-leak export checks.
 
 ---
 

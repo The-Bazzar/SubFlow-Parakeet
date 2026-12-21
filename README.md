@@ -174,7 +174,7 @@ subtitle-translation batch "URL1" "URL2" --report "batch-result.json" # 批量�
 .\SubFlowParakeet.exe --doctor                # 输出硬件、工具链与 ASR / 翻译配置体检 JSON
 .\SubFlowParakeet.exe --check                 # 无界面自检（PySide6 / QML / 代码健康 / 文档路径）
 .\SubFlowParakeet.exe --reset-ui              # 重置窗口几何、缩放与主题（保留工作区与 .env）
-.\SubFlowParakeet.exe --export-diag           # 导出脱敏诊断包（严禁包含 .env / cookies / 密钥）
+.\SubFlowParakeet.exe --export-diag           # 导出运行日志与环境诊断包（自动隐藏密钥，方便提 Issue 排查）
 .\SubFlowParakeet.exe --workspace "D:\Videos" # 临时指定本次启动的视频工作区
 ```
 
@@ -202,16 +202,18 @@ subtitle-translation setup-mfa
 <details>
 <summary><strong>常见问题（FAQ）</strong></summary>
 
-- **没有 NVIDIA 独立显卡能运行吗？**
-  可以。安装器自动识别为 `cpu` / `mps` 并推荐 `lite` 档位（约 600 MB），启用 Parakeet ONNX `int8` 量化模型，无需下载 4 GB CUDA PyTorch。
-- **AI Harness 模式与直连 LLM API 模式怎么选？**
-  直连 API 模式（`SEMANTIC_BACKEND=api`，默认）填入任意 OpenAI 兼容 / DeepSeek / Gemini API Key 即可开箱使用；AI Harness 模式（`SEMANTIC_BACKEND=harness`）调用本机已登录的 `agy` / `codex` / `dsh` 在隔离沙盒中自主完成术语查证、审阅、翻译、断句与帧核查。
-- **必须安装 MFA 声学对轴吗？**
-  不是必须。英文源文开启 `MFA_ENABLED=1` 可获得词级强制声学对轴；关闭时（`MFA_ENABLED=0`）直接使用 Parakeet 原生词级时间戳，同样完整输出双语字幕。
-- **支持哪些源语言？**
-  Parakeet TDT 自动对英文路由 `v2`、对 25 种欧洲语言路由 `v3`；中日韩等语种可切换至 `Qwen3-ASR` 或 `WhisperX`。
-- **如何从本地开发仓导出零泄漏的开源发行包？**
-  执行 `.\scripts\export_oss_release.ps1 -InitGit`，自动执行密钥与路径审计并生成干净公开仓、`source.zip`、`windows.zip` 与 `SHA256SUMS.txt`。
+- **下载 YouTube 提示需要登录、403 或年龄限制怎么办？**
+  在桌面端 **「设置 → 下载与压制」** 中开启浏览器 Cookies 读取（或将 `cookies.txt` 放入配置根目录）并配置代理；如遇平台接口变更，可在 **「设置 → 环境与更新」** 将 `yt-dlp` 切至 `Nightly` 通道更新。
+- **只想要双语字幕文件（导入剪映 / Premiere / DaVinci），不想重新压制视频怎么设？**
+  开启 **「仅出字幕」**（或将 `.env` 中 `SKIP_BURN=1`），流水线会直接输出 `.en-zh.ass`、`.split.zh.srt` / `.split.en.srt` 与 `.beautified.json`，跳过视频重编码。
+- **翻译到一半断网、API 限流或手动中止了，需要从头重跑吗？**
+  不需要。原始听录 `.json` 与已完成批次的进度会保存在当前项目目录内，重新提交同一链接或文件会自动跳过已完成的下载与听录阶段继续执行；也可以直接把已有 `.json` 拖入制作台继续翻译。
+- **语音模型会占 C 盘空间吗？怎么改到其他盘？**
+  Parakeet / Qwen3-ASR / WhisperX 模型默认保存在 HuggingFace 缓存目录，设置系统环境变量 `HF_HOME`（如 `D:\HF_Cache`）即可改存到其他盘；视频和字幕产物始终输出在左下角所选的工作区目录内。
+- **硬压字幕字体不生效，或者 HDR 视频字幕过曝发白怎么办？**
+  在 **「设置 → 字幕样式」** 中选择本机已安装字体（如 MiSans、思源黑体、微软雅黑）并在 16:9 画布中实时预览；HDR10 / HLG 片源在硬压时会自动将字幕亮度压制到 203 nit，避免在 HDR 显示器上刺眼。
+- **双击时间轴无法起播视频，或窗口缩放异常怎么办？**
+  双击时间轴定位起播依赖 `mpv`，可在 **「设置 → 环境与更新」** 检查路径或执行 `.\SubFlowParakeet.exe --setup` 补装；若界面缩放或窗口位置异常，运行 `.\SubFlowParakeet.exe --reset-ui` 即可恢复默认布局，不改动已有工作区与配置。
 
 </details>
 
@@ -227,7 +229,7 @@ SubFlow-Parakeet/
 │   ├── translate_srt.py      # 翻译、断句、对轴与字幕导出主引擎
 │   └── whisper_worker.py     # WhisperX 独立隔离工作进程
 ├── docs/                     # CLI/环境变量、桌面维护、日志排查与 MFA 文档
-├── scripts/                  # 跨平台安装/更新脚本、原生启动器源码与零泄漏发行导出器
+├── scripts/                  # 跨平台安装 / 更新脚本与 Windows 原生启动器源码
 └── tests/                    # 跨平台自动化单元测试套件
 ```
 
@@ -238,11 +240,8 @@ SubFlow-Parakeet/
 | [docs/logging.md](docs/logging.md) | 结构化运行日志格式、阶段进度解析与排障方法 |
 | [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md) | MFA 声学对轴安装偏好与常见问题 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境搭建、测试规范与贡献流程 |
-| [SECURITY.md](SECURITY.md) | 隐私隔离边界与安全漏洞报告机制 |
+| [SECURITY.md](SECURITY.md) | 本地配置与安全漏洞反馈说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本发布与演进记录 |
-
-> [!IMPORTANT]
-> 本仓库通过 `.gitignore` 与自动化审计门禁隔离全部敏感文件（`.env`、`providers.json`、`cookies.txt`、`tavily_domains.json`、`asr_runtime.json`、自定义提示词、日志与媒体文件），公开代码与脱敏诊断包均严禁包含任何密钥或本机路径。
 
 ---
 

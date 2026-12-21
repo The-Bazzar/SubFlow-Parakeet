@@ -541,6 +541,150 @@ class NativeOnnxAndTwoStageWindowingTests(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def test_normalize_dedupes_cross_window_boundary_echo_without_touching_normal_restarts(self):
+        from subtitle_translation.asr.normalize import normalize_source_results_to_transcript
+        from subtitle_translation.asr.schema import SourceResult, WordTiming
+
+        def _win(wid: str, start: float, end: float, text: str, words: list[tuple[str, float, float]]) -> SourceResult:
+            return SourceResult(
+                source_id=f"parakeet:{wid}",
+                provider="parakeet",
+                backend="onnx_asr",
+                model="nemo-parakeet-tdt-0.6b-v2",
+                runtime_version="0.10.2",
+                input_id=wid,
+                input_range={"start": start, "end": end},
+                requested_language="en",
+                native_language="en",
+                text=text,
+                native_segments=(),
+                native_words=tuple(WordTiming(w, s, e) for w, s, e in words),
+                timing_basis="native_words",
+                status="ok",
+            )
+
+        results = [
+            _win(
+                "win_0001",
+                0.0,
+                5.0,
+                "All of these kids were six years old.",
+                [
+                    ("All", 0.2, 0.5), ("of", 0.5, 0.7), ("these", 0.7, 1.0), ("kids", 1.0, 1.5),
+                    ("were", 1.5, 2.0), ("six", 2.0, 2.6), ("years", 2.6, 3.3), ("old.", 3.3, 4.92),
+                ],
+            ),
+            # Cross-window lowercase duplicate ("old") should be stripped and "and" capitalized.
+            _win(
+                "win_0002",
+                5.0,
+                10.0,
+                "old and they were left wondering. He loaned it to an employee.",
+                [
+                    ("old", 5.02, 5.18), ("and", 5.18, 5.4), ("they", 5.4, 5.7), ("were", 5.7, 6.0),
+                    ("left", 6.0, 6.4), ("wondering.", 6.4, 7.2),
+                    ("He", 7.4, 7.7), ("loaned", 7.7, 8.2), ("it", 8.2, 8.4), ("to", 8.4, 8.7),
+                    ("an", 8.7, 9.0), ("employee.", 9.0, 9.9),
+                ],
+            ),
+            # Cross-window comma-followed duplicate ("Employee, and...") should be stripped.
+            _win(
+                "win_0003",
+                10.0,
+                15.0,
+                "Employee, and this guy picked favorite topics.",
+                [
+                    ("Employee,", 10.05, 10.3), ("and", 10.3, 10.5), ("this", 10.5, 10.8), ("guy", 10.8, 11.2),
+                    ("picked", 11.2, 12.0), ("favorite", 12.0, 13.2), ("topics.", 13.2, 14.9),
+                ],
+            ),
+            # Legitimate capitalized sentence restart ("Topics include...") must NOT be stripped.
+            _win(
+                "win_0004",
+                15.0,
+                19.0,
+                "Topics include ocean creatures.",
+                [
+                    ("Topics", 15.05, 15.8), ("include", 15.8, 16.6),
+                    ("ocean", 16.6, 17.5), ("creatures.", 17.5, 18.8),
+                ],
+            ),
+        ]
+
+        tr = normalize_source_results_to_transcript(
+            results,
+            language="en",
+            provider="parakeet",
+            backend="onnx_asr",
+            model="nemo-parakeet-tdt-0.6b-v2",
+        )
+        texts = [seg["text"] for seg in tr["segments"]]
+        self.assertEqual(
+            texts,
+            [
+                "All of these kids were six years old.",
+                "And they were left wondering.",
+                "He loaned it to an employee.",
+                "And this guy picked favorite topics.",
+                "Topics include ocean creatures.",
+            ],
+        )
+        # Word-level alignment must stay consistent after stripping leading echo words.
+        self.assertEqual(tr["segments"][1]["words"][0]["word"], "And")
+        self.assertAlmostEqual(tr["segments"][1]["start"], 5.18, places=2)
+        self.assertEqual(tr["segments"][3]["words"][0]["word"], "And")
+        self.assertAlmostEqual(tr["segments"][3]["start"], 10.3, places=2)
+
+    def test_wsl_hf_worker_writes_beam_config_and_passes_config_path(self):
+        from subtitle_translation import mfa_wsl_hf_worker as worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav_path = root / "w.wav"
+            wav_path.write_bytes(b"RIFF")
+            item_id = "a" * 64
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(
+                json.dumps({"entries": [{"id": item_id, "audio": str(wav_path), "lab_text": "hello world"}]}),
+                encoding="utf-8",
+            )
+            output_path = root / "out.json"
+            captured: dict[str, object] = {}
+
+            def fake_run(cmd, env=None, check=False):
+                captured["cmd"] = list(cmd)
+                cfg_idx = cmd.index("--config_path") + 1
+                captured["config_yaml"] = Path(cmd[cfg_idx]).read_text(encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            fake_probe = {
+                "ok": True,
+                "mfa_version": "3.4.0",
+                "praatio_version": "6.2.0",
+                "mfa_bin": "/usr/bin/mfa",
+                "model": {"model_id": "MontrealCorpusTools/english_mfa", "revision": "abc123", "ready": True},
+                "environment_sha256": "e" * 64,
+                "detail": None,
+            }
+            with patch.object(worker, "run_probe", return_value=fake_probe), \
+                 patch.object(worker.subprocess, "run", side_effect=fake_run):
+                rc = worker.run_align(
+                    manifest_path=manifest_path,
+                    output_path=output_path,
+                    aligner_bin="/usr/bin/mfa",
+                    model_id="MontrealCorpusTools/english_mfa",
+                    dialect="english_us_mfa",
+                    num_jobs=2,
+                    use_g2p=True,
+                    single_speaker=True,
+                    beam=25,
+                    retry_beam=100,
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("--config_path", captured["cmd"])
+            self.assertIn("beam: 25", str(captured["config_yaml"]))
+            self.assertIn("retry_beam: 100", str(captured["config_yaml"]))
+
 
 if __name__ == "__main__":
     unittest.main()

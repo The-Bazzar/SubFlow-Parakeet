@@ -22,6 +22,12 @@ _PAUSE_SPLIT_MIN_SIDE_WORDS = 4
 _PAUSE_SPLIT_MIN_SIDE_SECONDS = 2.0
 _CLAUSE_PUNCT = (",", ";", ":", "\u2014", "\uff0c", "\uff1b", "\uff1a", "\u3001")
 _FALLBACK_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+")
+_BOUNDARY_WORD_CLEAN_RE = re.compile(r"^[^\w']+|[^\w']+$")
+_BOUNDARY_CONJ_FOLLOWERS = frozenset(
+    {"and", "but", "or", "so", "which", "that", "who", "where", "when", "while", "because", "then"}
+)
+_WINDOW_DEDUP_MAX_GAP_SECONDS = 0.50
+_WINDOW_DEDUP_MAX_WORDS = 4
 
 
 def _finite_time(value: Any, label: str) -> float:
@@ -361,6 +367,106 @@ def split_window_into_sentence_segments(
     return segments
 
 
+def _clean_boundary_token(token: str) -> str:
+    return _BOUNDARY_WORD_CLEAN_RE.sub("", token.strip()).casefold()
+
+
+def _dedupe_cross_window_segments(
+    prev_segments: Sequence[dict[str, Any]],
+    next_segments: list[dict[str, Any]],
+    *,
+    prev_win_end: float,
+    next_win_start: float,
+) -> list[dict[str, Any]]:
+    """Strip duplicate echo word(s) at adjacent ASR window boundaries without altering intra-window speech."""
+    if not prev_segments or not next_segments:
+        return next_segments
+    if next_win_start - prev_win_end > _WINDOW_DEDUP_MAX_GAP_SECONDS:
+        return next_segments
+
+    prev_seg = prev_segments[-1]
+    next_seg = next_segments[0]
+    prev_words = prev_seg.get("words") or []
+    next_words = next_seg.get("words") or []
+    if prev_words and next_words:
+        word_gap = float(next_words[0]["start"]) - float(prev_words[-1]["end"])
+        if word_gap > _WINDOW_DEDUP_MAX_GAP_SECONDS:
+            return next_segments
+
+    prev_raw = [w["word"] for w in prev_words] if prev_words else prev_seg["text"].split()
+    next_raw = [w["word"] for w in next_words] if next_words else next_seg["text"].split()
+    if not prev_raw or not next_raw:
+        return next_segments
+
+    prev_norm = [_clean_boundary_token(w) for w in prev_raw]
+    next_norm = [_clean_boundary_token(w) for w in next_raw]
+    max_k = min(_WINDOW_DEDUP_MAX_WORDS, len(prev_norm), len(next_norm))
+    overlap_k = 0
+    for k in range(max_k, 0, -1):
+        tail = prev_norm[-k:]
+        head = next_norm[:k]
+        if all(tail) and tail == head:
+            overlap_k = k
+            break
+    if overlap_k == 0:
+        return next_segments
+
+    if overlap_k == 1:
+        windows_overlap = next_win_start < prev_win_end - 0.01
+        first_raw = next_raw[0].strip()
+        prev_ended_sentence = prev_seg["text"].rstrip().endswith((".", "!", "?", "。", "！", "？"))
+        starts_lower = bool(first_raw) and first_raw[0].islower()
+        comma_before_clause = (
+            first_raw.endswith(",")
+            and len(next_raw) >= 2
+            and (
+                _clean_boundary_token(next_raw[1]) in _BOUNDARY_CONJ_FOLLOWERS
+                or next_raw[1][0].islower()
+            )
+        )
+        single_ghost_word = len(next_raw) == 1
+        if not (
+            windows_overlap
+            or starts_lower
+            or comma_before_clause
+            or single_ghost_word
+            or not prev_ended_sentence
+        ):
+            return next_segments
+
+    if overlap_k >= len(next_raw):
+        return next_segments[1:]
+
+    updated = dict(next_seg)
+    prev_ended_sentence = prev_seg["text"].rstrip().endswith((".", "!", "?", "。", "！", "？"))
+    if next_words:
+        spans = _locate_word_char_spans(next_seg["text"], next_words)
+        if spans is None:
+            return next_segments
+        trimmed_words = [dict(w) for w in next_words[overlap_k:]]
+        trimmed_text = next_seg["text"][spans[overlap_k][0] :].lstrip(" \t,;:—–-")
+        if not trimmed_text or not trimmed_words:
+            return next_segments[1:]
+        if prev_ended_sentence and trimmed_text[0].islower() and not trimmed_text.startswith("r/"):
+            trimmed_text = trimmed_text[0].upper() + trimmed_text[1:]
+            first_word = trimmed_words[0]["word"]
+            if first_word and first_word[0].islower():
+                trimmed_words[0]["word"] = first_word[0].upper() + first_word[1:]
+        updated["text"] = trimmed_text
+        updated["words"] = trimmed_words
+        updated["start"] = round(float(trimmed_words[0]["start"]), 4)
+        updated["end"] = round(max(float(trimmed_words[0]["start"]), float(trimmed_words[-1]["end"])), 4)
+    else:
+        trimmed_text = " ".join(next_raw[overlap_k:]).lstrip(" \t,;:—–-")
+        if not trimmed_text:
+            return next_segments[1:]
+        if prev_ended_sentence and trimmed_text[0].islower() and not trimmed_text.startswith("r/"):
+            trimmed_text = trimmed_text[0].upper() + trimmed_text[1:]
+        updated["text"] = trimmed_text
+
+    return [updated, *next_segments[1:]]
+
+
 def normalize_source_results_to_transcript(
     results: Sequence[SourceResult],
     *,
@@ -376,6 +482,7 @@ def normalize_source_results_to_transcript(
     lang_code = language.strip().lower()
     segments: list[dict[str, Any]] = []
     timing_bases: list[str] = []
+    prev_win_end: float | None = None
 
     for item in results:
         if item.status == "failed":
@@ -388,6 +495,7 @@ def normalize_source_results_to_transcript(
         if win_start < 0 or win_end < win_start:
             raise ValueError(f"invalid input_range for {item.input_id}: [{win_start}, {win_end}]")
 
+        window_segments: list[dict[str, Any]] = []
         if item.native_segments:
             for seg in item.native_segments:
                 seg_text = seg.text.strip()
@@ -400,9 +508,9 @@ def normalize_source_results_to_transcript(
                     words = []
                 split_segs = split_window_into_sentence_segments(seg_text, words, lang_code) if words else []
                 if split_segs:
-                    segments.extend(split_segs)
+                    window_segments.extend(split_segs)
                 else:
-                    segments.append(
+                    window_segments.append(
                         {
                             "start": round(seg_start, 4),
                             "end": round(seg_end, 4),
@@ -417,14 +525,14 @@ def normalize_source_results_to_transcript(
                 words = []
             split_segs = split_window_into_sentence_segments(seg_text, words, lang_code) if words else []
             if split_segs:
-                segments.extend(split_segs)
+                window_segments.extend(split_segs)
             else:
                 if words:
                     seg_start = min(win_end, max(win_start, words[0]["start"]))
                     seg_end = max(seg_start, min(win_end, words[-1]["end"]))
                 else:
                     seg_start, seg_end = win_start, win_end
-                segments.append(
+                window_segments.append(
                     {
                         "start": round(seg_start, 4),
                         "end": round(seg_end, 4),
@@ -432,6 +540,16 @@ def normalize_source_results_to_transcript(
                         "words": words,
                     }
                 )
+
+        if segments and window_segments and prev_win_end is not None:
+            window_segments = _dedupe_cross_window_segments(
+                segments,
+                window_segments,
+                prev_win_end=prev_win_end,
+                next_win_start=win_start,
+            )
+        segments.extend(window_segments)
+        prev_win_end = win_end
 
     segments.sort(key=lambda seg: (seg["start"], seg["end"]))
 

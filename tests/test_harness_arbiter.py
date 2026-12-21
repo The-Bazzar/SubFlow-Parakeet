@@ -508,6 +508,105 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertIn("He posted on r/antiwork", source_ass)
             self.assertIn("He posted on r/antiwork", source_srt)
 
+    def test_verify_bundle_emits_non_blocking_quality_warnings_and_clears_when_fixed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "clip.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "segments": [
+                            {
+                                "start": 0.0,
+                                "end": 5.0,
+                                "text": 'Well, Most people posted on r slash anti-work about the the "quote.',
+                                "words": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            units = [
+                SourceUnit(
+                    id=1,
+                    text='Well, Most people posted on r slash anti-work about the the "quote.',
+                    start=0.0,
+                    end=5.0,
+                    source_id="parakeet:1",
+                )
+            ]
+            job_dir = prepare_job_bundle(
+                project_dir=root,
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=True,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                metadata={"title": "Demo", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            (job_dir / "out" / "glossary.md").write_text("# Glossary\n- r/antiwork: r/antiwork\n", encoding="utf-8")
+            (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+            self.assertTrue(run_commit_review(job_dir)["ok"])
+
+            # Uncleaned display + unbalanced Chinese brackets + very long Chinese event -> ok=True with warnings
+            (job_dir / "out" / "subtitles_part_001.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "id": 1,
+                                "zh": "「大多数人在 r/antiwork 发了关于那句引语的超级长而且没有闭合括号的一整句话用来测试超长分屏告警",
+                                "source_parts": ['Well, Most people posted on r slash anti-work about the the "quote.'],
+                                "target_parts": ["「大多数人在 r/antiwork 发了关于那句引语的超级长而且没有闭合括号的一整句话用来测试超长分屏告警"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            warned = run_verify_bundle(job_dir)
+            self.assertTrue(warned["ok"])
+            codes = {w["code"] for w in warned.get("quality_warnings", [])}
+            self.assertIn("spoken_symbol_in_display", codes)
+            self.assertIn("duplicate_word_in_display", codes)
+            self.assertIn("mid_sentence_cap_in_display", codes)
+            self.assertIn("unbalanced_quotes_in_display", codes)
+            self.assertIn("unbalanced_zh_brackets", codes)
+            self.assertIn("overlong_target_event", codes)
+
+            # Fix via display_source_parts + balanced concise Chinese -> zero quality_warnings
+            (job_dir / "out" / "subtitles_part_001.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "id": 1,
+                                "zh": "「大多数人在 r/antiwork 发了那句引语」",
+                                "source_parts": ['Well, Most people posted on r slash anti-work about the the "quote.'],
+                                "display_source_parts": ['Well, most people posted on r/antiwork about the "quote."'],
+                                "target_parts": ["「大多数人在 r/antiwork 发了那句引语」"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            clean = run_verify_bundle(job_dir)
+            self.assertTrue(clean["ok"])
+            self.assertNotIn("quality_warnings", clean)
+
 
 if __name__ == "__main__":
     unittest.main()

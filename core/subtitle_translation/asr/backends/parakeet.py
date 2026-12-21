@@ -12,6 +12,7 @@ from ..audio import crop_wav_window, plan_audio_windows, plan_vad_rms_windows, r
 from ..normalize import aggregate_subword_tokens_to_words, normalize_source_results_to_transcript
 from ..runtime import load_managed_provider_runtime
 from ..schema import AsrCapabilities, AsrSettings, AudioWindow, SourceResult
+from ..subprocess_worker import _detect_vad_regions, _try_load_onnx_vad
 from . import SubprocessAsrClient
 
 
@@ -133,6 +134,7 @@ class ParakeetBackend:
         self._settings = settings
         self._alignment_only = bool(alignment_language)
         self._model: Any = None
+        self._vad: Any = None
         self._client: SubprocessAsrClient | None = None
         self._runtime_version = ""
         if not self._alignment_only:
@@ -225,6 +227,7 @@ class ParakeetBackend:
             self._runtime_version = importlib.metadata.version("onnx-asr")
         except importlib.metadata.PackageNotFoundError:
             self._runtime_version = ""
+        self._vad = _try_load_onnx_vad(allow_download=False)
 
     def _recognize_window(self, window_wav: Path) -> Any:
         if self._client is not None:
@@ -252,8 +255,15 @@ class ParakeetBackend:
                 data = response.get("data") or {}
                 raw_regions = data.get("regions") or []
                 return [(int(pair[0]), int(pair[1])) for pair in raw_regions if len(pair) == 2]
-            except Exception:
+            except (OSError, ValueError, RuntimeError, TypeError):
                 return []
+        if self._vad is not None:
+            data = _detect_vad_regions(
+                {"vad": self._vad},
+                {"audio_path": str(wav_path), "sample_rate": sample_rate},
+            )
+            raw_regions = data.get("regions") or []
+            return [(int(pair[0]), int(pair[1])) for pair in raw_regions if len(pair) == 2]
         return []
 
     def transcribe(self, wav_path: str, source_language: str) -> dict[str, Any]:
@@ -328,6 +338,7 @@ class ParakeetBackend:
                 pass
             self._client.close()
             self._client = None
-        if self._model is not None:
+        if self._model is not None or self._vad is not None:
             self._model = None
+            self._vad = None
             gc.collect()

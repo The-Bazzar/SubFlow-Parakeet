@@ -4594,6 +4594,11 @@ def main(argv: Sequence[str] | None = None, *, admission_guard=None, stage_overr
     parser.add_argument("--only-output-path", dest="print_output_path", action="store_true", help="Print computed bilingual ASS path and exit")
     parser.add_argument("--only-scenes", action="store_true")
     parser.add_argument("--only-glossary", action="store_true")
+    parser.add_argument(
+        "--export-only",
+        action="store_true",
+        help="Re-export ASS/SRT directly from existing .beautified.json without re-running translation or MFA",
+    )
     parser.add_argument("--beautified-json", help=argparse.SUPPRESS)
     parser.add_argument("--glossary", metavar="PATH")
     args = parser.parse_args(argv)
@@ -4630,7 +4635,9 @@ def main(argv: Sequence[str] | None = None, *, admission_guard=None, stage_overr
         args.force = settings.flag("FORCE_REBUILD")
     except ValueError as error:
         parser.error(str(error))
-    args.rerun_translation = rerun_translation and not (args.only_scenes or args.only_glossary or args.print_output_path)
+    args.rerun_translation = rerun_translation and not (
+        args.only_scenes or args.only_glossary or args.print_output_path or args.export_only
+    )
     if args.print_output_path or not os.path.isfile(args.json):
         return _run_translate_command(args, env, script_dir, admission_guard)
     log_directory = Path(args.video or args.json).resolve().parent
@@ -4706,6 +4713,29 @@ def _run_translate_command(args, env, script_dir, admission_guard):
         ffmpeg_path=ffmpeg_path,
         ffprobe_path=_ffprobe_path(ffmpeg_path),
     )
+    if args.export_only:
+        if not os.path.isfile(ctx.beautified_json):
+            log("ERROR", f"Error: --export-only requires an existing beautified JSON: {ctx.beautified_json}")
+            return 2
+        if not os.path.isfile(template_path):
+            log("ERROR", f"Error: template.ass not found: {template_path}")
+            return 1
+        transcript = load_transcript(ctx.beautified_json)
+        export_video = str(original_chapter_media(ctx.dir, ctx.base) or video_path or "")
+        export_subtitles(
+            transcript,
+            ctx,
+            template_path,
+            env=env,
+            video_path=export_video,
+            ffprobe_path=scene_options.ffprobe_path,
+        )
+        log("INFO", f"SRT:      {ctx.split_source_srt}")
+        log("INFO", f"          {ctx.split_target_srt}")
+        log("INFO", f"ASS:      {ctx.source_ass}")
+        log("INFO", f"          {ctx.target_ass}")
+        log("INFO", f"          {ctx.bilingual_ass}")
+        return 0
     if getattr(args, "semantic_backend", "api") == "harness" and not args.only_scenes and not args.only_glossary:
         return _run_harness_translate_command(
             args, env, source, ctx, scene_config, video_path, scene_options,

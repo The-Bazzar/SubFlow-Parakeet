@@ -57,6 +57,97 @@ _DUPLICATE_FUNC_WORD_RE = re.compile(
 _SPOKEN_SUBREDDIT_RE = re.compile(r"\br(?:\s+slash\s+|/slash\s*)[A-Za-z0-9_-]+", re.IGNORECASE)
 _CAMEL_LOWER_PREFIX_RE = re.compile(r"^[a-z][A-Z]")
 _WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
+_ZH_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("「", "」"), ("《", "》"), ("（", "）"))
+_MAX_ZH_EVENT_CHARS = 36
+
+
+def lint_bundle_deliverables(
+    parsed_rows: dict[int, dict[str, Any]],
+    segments_by_id: dict[int, Any],
+    *,
+    source_lang_code: str,
+    target_lang_code: str,
+) -> list[dict[str, Any]]:
+    """Return non-blocking display quality warnings on verified subtitle deliverables."""
+    warnings: list[dict[str, Any]] = []
+    check_en = (source_lang_code or "").strip().lower().startswith("en")
+    check_zh = (target_lang_code or "").strip().lower().startswith("zh")
+    total_en_quotes = 0
+
+    for sid in sorted(parsed_rows):
+        row = parsed_rows[sid]
+        if check_en:
+            if "source_parts" in row:
+                en_parts = row.get("display_source_parts") or row["source_parts"]
+                en_joined = " ".join(en_parts)
+            else:
+                seg = segments_by_id.get(sid)
+                en_joined = row.get("display_source") or (seg.text if seg is not None else "")
+            total_en_quotes += en_joined.count('"')
+            snippet = en_joined[:90] + ("..." if len(en_joined) > 90 else "")
+            spoken = _SPOKEN_SUBREDDIT_RE.search(en_joined)
+            if spoken:
+                warnings.append(
+                    {
+                        "code": "spoken_symbol_in_display",
+                        "sentence_id": sid,
+                        "message": f"Sentence #{sid} display English still has spoken symbol {spoken.group(0)!r}: {snippet!r}",
+                    }
+                )
+            dup = _DUPLICATE_FUNC_WORD_RE.search(en_joined)
+            if dup:
+                warnings.append(
+                    {
+                        "code": "duplicate_word_in_display",
+                        "sentence_id": sid,
+                        "message": f"Sentence #{sid} display English still has duplicate word {dup.group(0)!r}: {snippet!r}",
+                    }
+                )
+            for match in _MID_COMMA_CAP_RE.finditer(en_joined):
+                if match.group(1) in _COMMON_NON_PROPER_CAPS:
+                    warnings.append(
+                        {
+                            "code": "mid_sentence_cap_in_display",
+                            "sentence_id": sid,
+                            "message": f"Sentence #{sid} display English has stray cap after comma (', {match.group(1)}'): {snippet!r}",
+                        }
+                    )
+                    break
+
+        if check_zh:
+            whole = str(row.get("whole") or "")
+            for left, right in _ZH_BRACKET_PAIRS:
+                if whole.count(left) != whole.count(right):
+                    warnings.append(
+                        {
+                            "code": "unbalanced_zh_brackets",
+                            "sentence_id": sid,
+                            "message": f"Sentence #{sid} Chinese text has unbalanced {left}{right} brackets",
+                        }
+                    )
+                    break
+            target_parts = row.get("target_parts") or []
+            for idx, part in enumerate(target_parts):
+                compact_len = len(re.sub(r"\s+", "", str(part)))
+                if compact_len > _MAX_ZH_EVENT_CHARS:
+                    warnings.append(
+                        {
+                            "code": "overlong_target_event",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle is long ({compact_len} chars > {_MAX_ZH_EVENT_CHARS})",
+                        }
+                    )
+                    break
+
+    if check_en and total_en_quotes % 2 == 1:
+        warnings.append(
+            {
+                "code": "unbalanced_quotes_in_display",
+                "message": f"Rendered English display track has an odd number of double quotes ({total_en_quotes})",
+            }
+        )
+    return warnings[:MAX_REPORTED_ERRORS]
 
 
 def lint_english_source(transcript: Any, review_payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -543,6 +634,237 @@ def _validate_metadata_output(job_dir: Path, manifest: dict[str, Any]) -> tuple[
     }, []
 
 
+def _validate_part_output(
+    job_dir: Path,
+    part_info: dict[str, Any],
+    segments_by_id: dict[int, Any],
+    ctx: Any,
+    *,
+    split_enabled: bool,
+    mfa_enabled: bool,
+) -> tuple[dict[int, dict[str, Any]], int, list[dict[str, Any]]]:
+    import translate_srt as t
+
+    errors: list[dict[str, Any]] = []
+    parsed_rows: dict[int, dict[str, Any]] = {}
+    total_events = 0
+
+    input_path = job_dir / part_info["input_file"]
+    output_path = job_dir / part_info["output_file"]
+    if not input_path.is_file() or file_sha256(input_path) != part_info["input_sha256"]:
+        errors.append({"code": "work_file_tampered", "message": f"{part_info['input_file']} was modified"})
+        return parsed_rows, total_events, errors
+    if not output_path.is_file():
+        errors.append({"code": "missing_part_output", "message": f"{part_info['output_file']} is missing"})
+        return parsed_rows, total_events, errors
+    try:
+        part_data = read_json_object(output_path)
+    except (OSError, ValueError) as error:
+        errors.append({"code": "invalid_part_json", "message": f"{part_info['output_file']}: {error}"})
+        return parsed_rows, total_events, errors
+    raw_items = part_data.get("items")
+    if not isinstance(raw_items, list):
+        errors.append({"code": "invalid_part_schema", "message": f"{part_info['output_file']} must contain an 'items' list"})
+        return parsed_rows, total_events, errors
+
+    expected_ids = list(part_info["sentence_ids"])
+    expected_set = set(expected_ids)
+    part_seen: set[int] = set()
+    for row in raw_items:
+        if not isinstance(row, dict):
+            errors.append({"code": "invalid_item", "file": part_info["output_file"], "message": "each item must be a JSON object"})
+            continue
+        sid = row.get("id")
+        if type(sid) is not int or sid not in expected_set:
+            errors.append({"id": sid, "file": part_info["output_file"], "code": "unexpected_id", "message": f"unexpected sentence id {sid!r}"})
+            continue
+        if sid in part_seen:
+            errors.append({"id": sid, "file": part_info["output_file"], "code": "duplicate_id", "message": f"duplicate sentence id {sid}"})
+            continue
+        part_seen.add(sid)
+
+        segment = segments_by_id[sid]
+        try:
+            whole = translation_row_text(row, ctx)
+        except ValueError as error:
+            errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
+            continue
+        if _looks_like_placeholder(whole):
+            errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
+            continue
+
+        if split_enabled:
+            source_parts = row.get("source_parts")
+            target_parts = row.get("target_parts")
+            if not isinstance(source_parts, list) or not isinstance(target_parts, list) or not source_parts or len(source_parts) != len(target_parts):
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response needs equal nonempty source_parts and target_parts"})
+                continue
+            if any(not isinstance(p, str) or not p.strip() for p in [*source_parts, *target_parts]):
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split parts must be nonempty strings"})
+                continue
+            cleaned_targets = [t._strip_speaker_labels(p) for p in target_parts]
+            if any(not p or _looks_like_placeholder(p) for p in cleaned_targets):
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split target parts must be actual nonempty translations"})
+                continue
+            try:
+                ranges = source_ranges(segment.text, source_parts, ctx.source_lang_code)
+            except ValueError as error:
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "source_range_error", "message": str(error)})
+                continue
+            if not mfa_enabled and len(ranges) > 1:
+                try:
+                    boundaries = t.source_word_boundaries(segment)
+                    by_offset = {item["offset"]: item["id"] for item in boundaries}
+                    cuts = [0, *[b for _a, b in ranges]]
+                    if any(cut not in by_offset for cut in cuts):
+                        raise ValueError("source excerpts have no reliable ASR word timing boundary")
+                except ValueError as error:
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "word_boundary_error", "message": str(error)})
+                    continue
+            cleaned_display_parts: list[str] | None = None
+            if "display_source_parts" in row and row["display_source_parts"] is not None:
+                raw_disp = row["display_source_parts"]
+                if not isinstance(raw_disp, list) or len(raw_disp) != len(source_parts):
+                    errors.append(
+                        {
+                            "id": sid,
+                            "file": part_info["output_file"],
+                            "code": "invalid_display_source",
+                            "message": "display_source_parts must be a list matching the length of source_parts",
+                        }
+                    )
+                    continue
+                if any(not isinstance(p, str) or not p.strip() or _looks_like_placeholder(p) for p in raw_disp):
+                    errors.append(
+                        {
+                            "id": sid,
+                            "file": part_info["output_file"],
+                            "code": "invalid_display_source",
+                            "message": "display_source_parts entries must be non-empty non-placeholder strings",
+                        }
+                    )
+                    continue
+                cleaned_display_parts = [p.strip() for p in raw_disp]
+            total_events += len(ranges)
+            parsed_entry: dict[str, Any] = {
+                "id": sid,
+                "whole": whole,
+                "source_parts": source_parts,
+                "target_parts": cleaned_targets,
+            }
+            if cleaned_display_parts is not None:
+                parsed_entry["display_source_parts"] = cleaned_display_parts
+            parsed_rows[sid] = parsed_entry
+        else:
+            cleaned_display_source = ""
+            if "display_source" in row and row["display_source"] is not None:
+                raw_disp_src = row["display_source"]
+                if not isinstance(raw_disp_src, str) or not raw_disp_src.strip() or _looks_like_placeholder(raw_disp_src):
+                    errors.append(
+                        {
+                            "id": sid,
+                            "file": part_info["output_file"],
+                            "code": "invalid_display_source",
+                            "message": "display_source must be a non-empty non-placeholder string",
+                        }
+                    )
+                    continue
+                cleaned_display_source = raw_disp_src.strip()
+            total_events += 1
+            parsed_entry = {"id": sid, "whole": whole}
+            if cleaned_display_source:
+                parsed_entry["display_source"] = cleaned_display_source
+            parsed_rows[sid] = parsed_entry
+
+    missing = [sid for sid in expected_ids if sid not in part_seen]
+    if missing:
+        errors.append({"file": part_info["output_file"], "code": "missing_ids", "message": f"missing sentence ids: {missing[:20]}"})
+    return parsed_rows, total_events, errors
+
+
+def inspect_partial_bundle(job_dir: Path) -> dict[str, Any]:
+    """Inspect a harness job directory and report which committed phases/parts can be safely resumed."""
+    import translate_srt as t
+
+    empty = {
+        "resumable": False,
+        "review_committed": False,
+        "total_parts": 0,
+        "completed_parts": [],
+        "pending_parts": [],
+        "metadata_ok": False,
+    }
+    try:
+        manifest = verify_input_integrity(job_dir)
+        state = read_json_object(job_dir / "work" / "review_state.json")
+    except (OSError, ValueError):
+        return empty
+
+    if state.get("job_identity") != manifest["job_identity"]:
+        return empty
+
+    skip_knowledge = bool(manifest["skip_knowledge"])
+    if not skip_knowledge:
+        glossary_path = job_dir / "out" / "glossary.md"
+        review_path = job_dir / "out" / "source_review.json"
+        try:
+            if (
+                not glossary_path.is_file()
+                or file_sha256(glossary_path) != state.get("glossary_sha256")
+                or not review_path.is_file()
+                or file_sha256(review_path) != state.get("source_review_sha256")
+            ):
+                return empty
+        except OSError:
+            return empty
+
+    try:
+        transcript = _build_frozen_transcript(manifest, state["review"])
+    except (OSError, ValueError):
+        return empty
+
+    ctx = t.TranscriptContext.from_json(
+        manifest["source_json_path"],
+        "",
+        manifest["source_lang_code"],
+        manifest["target_lang_code"],
+    )
+    segments_by_id = {seg.index: seg for seg in transcript.segments}
+    split_enabled = bool(manifest["split_enabled"])
+    mfa_enabled = bool(manifest["mfa_enabled"])
+    parts = list(state.get("parts") or [])
+
+    completed_parts: list[str] = []
+    pending_parts: list[str] = []
+    for part_info in parts:
+        _, _, part_errors = _validate_part_output(
+            job_dir,
+            part_info,
+            segments_by_id,
+            ctx,
+            split_enabled=split_enabled,
+            mfa_enabled=mfa_enabled,
+        )
+        if not part_errors:
+            completed_parts.append(str(part_info["output_file"]))
+        else:
+            pending_parts.append(str(part_info["output_file"]))
+
+    _, meta_errors = _validate_metadata_output(job_dir, manifest)
+    metadata_ok = len(meta_errors) == 0
+    has_metadata = bool(manifest.get("has_metadata"))
+    review_committed = not skip_knowledge
+    resumable = review_committed or bool(completed_parts) or (has_metadata and metadata_ok)
+    return {
+        "resumable": resumable,
+        "review_committed": review_committed,
+        "total_parts": len(parts),
+        "completed_parts": completed_parts,
+        "pending_parts": pending_parts,
+        "metadata_ok": metadata_ok,
+    }
+
+
 def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
     import translate_srt as t
 
@@ -618,136 +940,17 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
     total_events = 0
 
     for part_info in state.get("parts", []):
-        input_path = job_dir / part_info["input_file"]
-        output_path = job_dir / part_info["output_file"]
-        if not input_path.is_file() or file_sha256(input_path) != part_info["input_sha256"]:
-            errors.append({"code": "work_file_tampered", "message": f"{part_info['input_file']} was modified"})
-            continue
-        if not output_path.is_file():
-            errors.append({"code": "missing_part_output", "message": f"{part_info['output_file']} is missing"})
-            continue
-        try:
-            part_data = read_json_object(output_path)
-        except (OSError, ValueError) as error:
-            errors.append({"code": "invalid_part_json", "message": f"{part_info['output_file']}: {error}"})
-            continue
-        raw_items = part_data.get("items")
-        if not isinstance(raw_items, list):
-            errors.append({"code": "invalid_part_schema", "message": f"{part_info['output_file']} must contain an 'items' list"})
-            continue
-
-        expected_ids = list(part_info["sentence_ids"])
-        expected_set = set(expected_ids)
-        part_seen: set[int] = set()
-        for row in raw_items:
-            if not isinstance(row, dict):
-                errors.append({"code": "invalid_item", "file": part_info["output_file"], "message": "each item must be a JSON object"})
-                continue
-            sid = row.get("id")
-            if type(sid) is not int or sid not in expected_set:
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "unexpected_id", "message": f"unexpected sentence id {sid!r}"})
-                continue
-            if sid in part_seen:
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "duplicate_id", "message": f"duplicate sentence id {sid}"})
-                continue
-            part_seen.add(sid)
-
-            segment = segments_by_id[sid]
-            try:
-                whole = translation_row_text(row, ctx)
-            except ValueError as error:
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
-                continue
-            if _looks_like_placeholder(whole):
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
-                continue
-
-            if split_enabled:
-                source_parts = row.get("source_parts")
-                target_parts = row.get("target_parts")
-                if not isinstance(source_parts, list) or not isinstance(target_parts, list) or not source_parts or len(source_parts) != len(target_parts):
-                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response needs equal nonempty source_parts and target_parts"})
-                    continue
-                if any(not isinstance(p, str) or not p.strip() for p in [*source_parts, *target_parts]):
-                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split parts must be nonempty strings"})
-                    continue
-                cleaned_targets = [t._strip_speaker_labels(p) for p in target_parts]
-                if any(not p or _looks_like_placeholder(p) for p in cleaned_targets):
-                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split target parts must be actual nonempty translations"})
-                    continue
-                try:
-                    ranges = source_ranges(segment.text, source_parts, ctx.source_lang_code)
-                except ValueError as error:
-                    errors.append({"id": sid, "file": part_info["output_file"], "code": "source_range_error", "message": str(error)})
-                    continue
-                if not mfa_enabled and len(ranges) > 1:
-                    try:
-                        boundaries = t.source_word_boundaries(segment)
-                        by_offset = {item["offset"]: item["id"] for item in boundaries}
-                        cuts = [0, *[b for _a, b in ranges]]
-                        if any(cut not in by_offset for cut in cuts):
-                            raise ValueError("source excerpts have no reliable ASR word timing boundary")
-                    except ValueError as error:
-                        errors.append({"id": sid, "file": part_info["output_file"], "code": "word_boundary_error", "message": str(error)})
-                        continue
-                cleaned_display_parts: list[str] | None = None
-                if "display_source_parts" in row and row["display_source_parts"] is not None:
-                    raw_disp = row["display_source_parts"]
-                    if not isinstance(raw_disp, list) or len(raw_disp) != len(source_parts):
-                        errors.append(
-                            {
-                                "id": sid,
-                                "file": part_info["output_file"],
-                                "code": "invalid_display_source",
-                                "message": "display_source_parts must be a list matching the length of source_parts",
-                            }
-                        )
-                        continue
-                    if any(not isinstance(p, str) or not p.strip() or _looks_like_placeholder(p) for p in raw_disp):
-                        errors.append(
-                            {
-                                "id": sid,
-                                "file": part_info["output_file"],
-                                "code": "invalid_display_source",
-                                "message": "display_source_parts entries must be non-empty non-placeholder strings",
-                            }
-                        )
-                        continue
-                    cleaned_display_parts = [p.strip() for p in raw_disp]
-                total_events += len(ranges)
-                parsed_entry: dict[str, Any] = {
-                    "id": sid,
-                    "whole": whole,
-                    "source_parts": source_parts,
-                    "target_parts": cleaned_targets,
-                }
-                if cleaned_display_parts is not None:
-                    parsed_entry["display_source_parts"] = cleaned_display_parts
-                parsed_rows[sid] = parsed_entry
-            else:
-                cleaned_display_source = ""
-                if "display_source" in row and row["display_source"] is not None:
-                    raw_disp_src = row["display_source"]
-                    if not isinstance(raw_disp_src, str) or not raw_disp_src.strip() or _looks_like_placeholder(raw_disp_src):
-                        errors.append(
-                            {
-                                "id": sid,
-                                "file": part_info["output_file"],
-                                "code": "invalid_display_source",
-                                "message": "display_source must be a non-empty non-placeholder string",
-                            }
-                        )
-                        continue
-                    cleaned_display_source = raw_disp_src.strip()
-                total_events += 1
-                parsed_entry = {"id": sid, "whole": whole}
-                if cleaned_display_source:
-                    parsed_entry["display_source"] = cleaned_display_source
-                parsed_rows[sid] = parsed_entry
-
-        missing = [sid for sid in expected_ids if sid not in part_seen]
-        if missing:
-            errors.append({"file": part_info["output_file"], "code": "missing_ids", "message": f"missing sentence ids: {missing[:20]}"})
+        part_rows, part_events, part_errors = _validate_part_output(
+            job_dir,
+            part_info,
+            segments_by_id,
+            ctx,
+            split_enabled=split_enabled,
+            mfa_enabled=mfa_enabled,
+        )
+        parsed_rows.update(part_rows)
+        total_events += part_events
+        errors.extend(part_errors)
 
     metadata_obj, meta_errors = _validate_metadata_output(job_dir, manifest)
     errors.extend(meta_errors)
@@ -760,14 +963,24 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
             "errors": errors[:MAX_REPORTED_ERRORS],
         }, None
 
+    quality_warnings = lint_bundle_deliverables(
+        parsed_rows,
+        segments_by_id,
+        source_lang_code=manifest["source_lang_code"],
+        target_lang_code=manifest["target_lang_code"],
+    )
+    report: dict[str, Any] = {
+        "ok": True,
+        "stage": "verify-bundle",
+        "sentence_count": len(parsed_rows),
+        "event_count": total_events,
+        "part_count": len(state.get("parts", [])),
+    }
+    if quality_warnings:
+        report["quality_warnings"] = quality_warnings
+
     return (
-        {
-            "ok": True,
-            "stage": "verify-bundle",
-            "sentence_count": len(parsed_rows),
-            "event_count": total_events,
-            "part_count": len(state.get("parts", [])),
-        },
+        report,
         {
             "manifest": manifest,
             "state": state,

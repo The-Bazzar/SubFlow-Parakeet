@@ -22,6 +22,7 @@ from .deepseek import DeepSeekHarnessAdapter
 from .arbiter import (
     ImportedHarnessBundle,
     import_verified_bundle,
+    inspect_partial_bundle,
     prepare_skipped_knowledge_sentences,
     run_verify_bundle,
 )
@@ -87,7 +88,7 @@ def _candidate_mtime(job_dir: Path) -> float:
         return 0.0
 
 
-def find_verified_job_bundle(
+def _matching_job_candidates(
     *,
     project_dir: Path,
     source_json_path: Path,
@@ -107,8 +108,8 @@ def find_verified_job_bundle(
     existing_glossary_path: Path | None = None,
     reuse_glossary: bool = False,
     admission_guard: Callable[[], None] | None = None,
-) -> tuple[Path, dict[str, Any]] | None:
-    """Return the newest existing harness job bundle matching these exact inputs and passing verify-bundle."""
+) -> list[Path]:
+    """Return newest-first job directories matching exact input identity and source snapshots."""
     source_resolved = source_json_path.resolve()
     source_sha256 = file_sha256(source_resolved)
     identity = compute_job_identity(
@@ -125,12 +126,12 @@ def find_verified_job_bundle(
     )
     identity_root = project_dir / ".asr_work" / "harness_jobs" / identity
     if not identity_root.is_dir():
-        return None
+        return []
 
     try:
         candidates = [entry for entry in identity_root.iterdir() if entry.is_dir()]
     except OSError:
-        return None
+        return []
     candidates.sort(key=lambda path: (_candidate_mtime(path), path.name), reverse=True)
 
     expected_units = [asdict(unit) for unit in source_units]
@@ -142,6 +143,7 @@ def find_verified_job_bundle(
         else None
     )
 
+    matched: list[Path] = []
     for candidate in candidates:
         if admission_guard:
             admission_guard()
@@ -175,11 +177,135 @@ def find_verified_job_bundle(
             except OSError:
                 continue
 
+        matched.append(candidate.resolve())
+    return matched
+
+
+def find_verified_job_bundle(
+    *,
+    project_dir: Path,
+    source_json_path: Path,
+    source_units: list[SourceUnit],
+    source_lang_code: str,
+    target_lang_code: str,
+    mfa_enabled: bool,
+    split_enabled: bool,
+    skip_knowledge: bool,
+    glossary_prompt: str,
+    translate_prompt: str,
+    split_prompt: str,
+    proofread_prompt: str,
+    metadata: dict[str, Any],
+    chapters: list[Chapter],
+    has_metadata: bool,
+    existing_glossary_path: Path | None = None,
+    reuse_glossary: bool = False,
+    admission_guard: Callable[[], None] | None = None,
+) -> tuple[Path, dict[str, Any]] | None:
+    """Return the newest existing harness job bundle matching these exact inputs and passing verify-bundle."""
+    for candidate in _matching_job_candidates(
+        project_dir=project_dir,
+        source_json_path=source_json_path,
+        source_units=source_units,
+        source_lang_code=source_lang_code,
+        target_lang_code=target_lang_code,
+        mfa_enabled=mfa_enabled,
+        split_enabled=split_enabled,
+        skip_knowledge=skip_knowledge,
+        glossary_prompt=glossary_prompt,
+        translate_prompt=translate_prompt,
+        split_prompt=split_prompt,
+        proofread_prompt=proofread_prompt,
+        metadata=metadata,
+        chapters=chapters,
+        has_metadata=has_metadata,
+        existing_glossary_path=existing_glossary_path,
+        reuse_glossary=reuse_glossary,
+        admission_guard=admission_guard,
+    ):
         report = run_verify_bundle(candidate)
         if report.get("ok"):
-            return candidate.resolve(), report
-
+            return candidate, report
     return None
+
+
+def find_resumable_job_bundle(
+    *,
+    project_dir: Path,
+    source_json_path: Path,
+    source_units: list[SourceUnit],
+    source_lang_code: str,
+    target_lang_code: str,
+    mfa_enabled: bool,
+    split_enabled: bool,
+    skip_knowledge: bool,
+    glossary_prompt: str,
+    translate_prompt: str,
+    split_prompt: str,
+    proofread_prompt: str,
+    metadata: dict[str, Any],
+    chapters: list[Chapter],
+    has_metadata: bool,
+    existing_glossary_path: Path | None = None,
+    reuse_glossary: bool = False,
+    admission_guard: Callable[[], None] | None = None,
+) -> tuple[Path, dict[str, Any]] | None:
+    """Return the newest incomplete harness job bundle with committed review or validated parts."""
+    best: tuple[int, int, Path, dict[str, Any]] | None = None
+    for rank, candidate in enumerate(
+        _matching_job_candidates(
+            project_dir=project_dir,
+            source_json_path=source_json_path,
+            source_units=source_units,
+            source_lang_code=source_lang_code,
+            target_lang_code=target_lang_code,
+            mfa_enabled=mfa_enabled,
+            split_enabled=split_enabled,
+            skip_knowledge=skip_knowledge,
+            glossary_prompt=glossary_prompt,
+            translate_prompt=translate_prompt,
+            split_prompt=split_prompt,
+            proofread_prompt=proofread_prompt,
+            metadata=metadata,
+            chapters=chapters,
+            has_metadata=has_metadata,
+            existing_glossary_path=existing_glossary_path,
+            reuse_glossary=reuse_glossary,
+            admission_guard=admission_guard,
+        )
+    ):
+        info = inspect_partial_bundle(candidate)
+        if not info.get("resumable"):
+            continue
+        score = len(info.get("completed_parts") or []) * 10 + (1 if info.get("review_committed") else 0) + (1 if info.get("metadata_ok") else 0)
+        if best is None or score > best[0] or (score == best[0] and rank < best[1]):
+            best = (score, rank, candidate, info)
+    if best is None:
+        return None
+    return best[2], best[3]
+
+
+def _resume_prompt(job_dir: Path, resume_info: dict[str, Any]) -> str:
+    completed = resume_info.get("completed_parts") or []
+    pending = resume_info.get("pending_parts") or []
+    lines = [
+        f"Read TASK.md in the current workspace ({job_dir.name}) and RESUME this partially completed subtitle translation job.",
+        "Do NOT redo already completed deliverables:",
+    ]
+    if resume_info.get("review_committed"):
+        lines.append("- Phase 1 (out/glossary.md, out/source_review.json, commit-review) is already committed and verified; keep it intact.")
+    if completed:
+        lines.append(f"- Already verified subtitle part files ({len(completed)}/{resume_info.get('total_parts', len(completed) + len(pending))}): {', '.join(completed)} — do NOT re-translate them.")
+    if pending:
+        lines.append(f"- Complete the remaining missing/incomplete subtitle part files: {', '.join(pending)}.")
+    if not resume_info.get("metadata_ok"):
+        lines.append("- Write/fix out/metadata.json as required by TASK.md.")
+    lines.append(
+        "After completing the remaining parts, run a Phase 2.5 read-through polish pass on the newly completed parts "
+        "(keeping glossary terms and style consistent with completed parts, fixing any English display issues via display_source_parts), "
+        "run verify-bundle until it returns ok:true, and immediately finish with a concise one-sentence summary."
+    )
+    return "\n".join(lines)
 
 
 def _repair_prompt(report: dict[str, Any]) -> str:
@@ -307,33 +433,67 @@ def run_harness_semantic_workflow(
                 runtime=runtime,
             )
 
-    job_dir = prepare_job_bundle(
-        project_dir=Path(ctx.dir),
-        source_json_path=Path(source.path),
-        source_units=units,
-        source_lang_code=ctx.source_lang_code,
-        target_lang_code=ctx.target_lang_code,
-        source_lang_name=ctx.source_lang,
-        target_lang_name=ctx.target_lang,
-        mfa_enabled=mfa_enabled,
-        split_enabled=split_enabled,
-        skip_knowledge=skip_knowledge,
-        glossary_prompt=glossary_prompt,
-        translate_prompt=translate_prompt,
-        split_prompt=split_prompt,
-        proofread_prompt=proofread_prompt,
-        metadata=metadata_dict,
-        chapters=chapters,
-        has_metadata=has_metadata,
-        sentence_part_size=part_size,
-        existing_glossary_path=existing_glossary_path,
-        reuse_glossary=reuse_glossary,
-        video_path=bound_video if (bound_video and bound_video.is_file()) else None,
-        ffmpeg_executable=ffmpeg_path or "ffmpeg",
-        max_inspect_frames=max_inspect_frames,
-    )
-    if skip_knowledge:
-        prepare_skipped_knowledge_sentences(job_dir)
+    resumed_info: dict[str, Any] | None = None
+    job_dir: Path | None = None
+    if reuse_verified_bundle:
+        resumed = find_resumable_job_bundle(
+            project_dir=Path(ctx.dir),
+            source_json_path=Path(source.path),
+            source_units=units,
+            source_lang_code=ctx.source_lang_code,
+            target_lang_code=ctx.target_lang_code,
+            mfa_enabled=mfa_enabled,
+            split_enabled=split_enabled,
+            skip_knowledge=skip_knowledge,
+            glossary_prompt=glossary_prompt,
+            translate_prompt=translate_prompt,
+            split_prompt=split_prompt,
+            proofread_prompt=proofread_prompt,
+            metadata=metadata_dict,
+            chapters=chapters,
+            has_metadata=has_metadata,
+            existing_glossary_path=existing_glossary_path,
+            reuse_glossary=reuse_glossary,
+            admission_guard=admission_guard,
+        )
+        if resumed is not None:
+            job_dir, resumed_info = resumed
+            log(
+                "INFO",
+                f"Resuming partial harness bundle job={job_dir.name} "
+                f"(review_committed={resumed_info.get('review_committed', False)}, "
+                f"completed_parts={len(resumed_info.get('completed_parts') or [])}/{resumed_info.get('total_parts', 0)}, "
+                f"metadata_ok={resumed_info.get('metadata_ok', False)})",
+            )
+
+    if job_dir is None:
+        job_dir = prepare_job_bundle(
+            project_dir=Path(ctx.dir),
+            source_json_path=Path(source.path),
+            source_units=units,
+            source_lang_code=ctx.source_lang_code,
+            target_lang_code=ctx.target_lang_code,
+            source_lang_name=ctx.source_lang,
+            target_lang_name=ctx.target_lang,
+            mfa_enabled=mfa_enabled,
+            split_enabled=split_enabled,
+            skip_knowledge=skip_knowledge,
+            glossary_prompt=glossary_prompt,
+            translate_prompt=translate_prompt,
+            split_prompt=split_prompt,
+            proofread_prompt=proofread_prompt,
+            metadata=metadata_dict,
+            chapters=chapters,
+            has_metadata=has_metadata,
+            sentence_part_size=part_size,
+            existing_glossary_path=existing_glossary_path,
+            reuse_glossary=reuse_glossary,
+            video_path=bound_video if (bound_video and bound_video.is_file()) else None,
+            ffmpeg_executable=ffmpeg_path or "ffmpeg",
+            max_inspect_frames=max_inspect_frames,
+        )
+        if skip_knowledge:
+            prepare_skipped_knowledge_sentences(job_dir)
 
     log(
         "INFO",
@@ -343,7 +503,7 @@ def run_harness_semantic_workflow(
 
     deadline = time.monotonic() + timeout_seconds
     conversation_id: str | None = None
-    prompt = _initial_prompt(job_dir)
+    prompt = _resume_prompt(job_dir, resumed_info) if resumed_info is not None else _initial_prompt(job_dir)
     last_report: dict[str, Any] = {}
 
     for attempt in range(1 + MAX_REPAIR_ROUNDS):

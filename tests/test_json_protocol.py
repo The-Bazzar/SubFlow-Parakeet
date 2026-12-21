@@ -469,7 +469,8 @@ class JsonProtocolTests(unittest.TestCase):
                 segments=[t.TranscriptSegment(1, 0.0, 1.0, "alpha topic")],
             )
 
-            with patch.object(t, "llm_json_once", side_effect=fake_llm_json_once):
+            with patch.dict(os.environ, {"SUBTITLE_TRANSLATION_PROJECT_DIR": tmp}), \
+                 patch.object(t, "llm_json_once", side_effect=fake_llm_json_once):
                 t.build_glossary(transcript, ctx, FakeProviderLLM(), t.GlossaryBuildOptions())
 
         self.assertIn("MANDATORY JSON PROTOCOL", captured["system_prompt"])

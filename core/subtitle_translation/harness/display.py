@@ -216,6 +216,9 @@ class HarnessStreamDisplay:
                             f"sentences={gate_report.get('sentence_count', 0)}, "
                             f"events={gate_report.get('event_count', 0)}"
                         )
+                        qw_count = len(gate_report.get("quality_warnings") or [])
+                        if qw_count:
+                            detail += f", quality_warnings={qw_count}"
                     self._emit("INFO", f"[Gate] {gate} -> OK ({detail}, {duration_seconds:.1f}s)")
                     self._trace_lines.append(f"- **Gate `{gate}`**: OK ({detail}, {duration_seconds:.1f}s)\n")
                 elif gate_report is not None:

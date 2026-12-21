@@ -418,6 +418,148 @@ class HarnessIntegrationTests(unittest.TestCase):
             t.main(["missing.json"], stage_overrides={"SEMANTIC_BACKEND": "bogus"})
         self.assertEqual(bad_backend.exception.code, 2)
 
+    def test_runner_resumes_partial_bundle_preserving_completed_parts(self):
+        class _TwoPartPartialAdapter:
+            def __init__(self):
+                self.calls = []
+
+            def preflight(self, config):
+                return HarnessRuntimeInfo(provider="antigravity", executable="agy", version="1.0.0", model="fake")
+
+            def identity(self, config, runtime):
+                return {"backend": "harness", "provider": "antigravity", "model": "fake"}
+
+            def run_job(self, job_dir, prompt, config, *, resume_conversation_id=None, timeout_seconds=1800.0, admission_guard=None):
+                self.calls.append((job_dir.name, prompt))
+                if len(self.calls) == 1:
+                    (job_dir / "out" / "glossary.md").write_text("# Glossary\n- test: 测试\n", encoding="utf-8")
+                    (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+                    assert run_commit_review(job_dir)["ok"]
+                    (job_dir / "out" / "subtitles_part_001.json").write_text(
+                        json.dumps(
+                            {
+                                "items": [
+                                    {
+                                        "id": 1,
+                                        "zh": "你好世界",
+                                        "source_parts": ["Hello world."],
+                                        "target_parts": ["你好世界"],
+                                    }
+                                ]
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                    # Simulate timeout / quota failure before part 2 is written.
+                    return HarnessRunResult(
+                        exit_code=124,
+                        conversation_id="conv-part-1",
+                        stderr_tail="timed out",
+                        timed_out=True,
+                    )
+                # Second run resumes inside the same job_dir and only writes missing part 2.
+                (job_dir / "out" / "subtitles_part_002.json").write_text(
+                    json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "id": 2,
+                                    "zh": "这是一个测试",
+                                    "source_parts": ["This is", "a test."],
+                                    "target_parts": ["这是", "一个测试"],
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                return HarnessRunResult(exit_code=0, conversation_id="conv-part-2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _TwoPartPartialAdapter()
+            config = ProjectConfig(
+                root,
+                {
+                    "SEMANTIC_BACKEND": "harness",
+                    "HARNESS_PROVIDER": "antigravity",
+                    "HARNESS_SENTENCE_PART_SIZE": "1",
+                },
+            )
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                with self.assertRaises(TimeoutError):
+                    run_harness_semantic_workflow(
+                        source,
+                        ctx,
+                        config,
+                        mfa_enabled=True,
+                        split_enabled=True,
+                        skip_knowledge=False,
+                        reuse_verified_bundle=True,
+                    )
+                outcome = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=True,
+                )
+
+            self.assertEqual(len(adapter.calls), 2)
+            # Resumed in the exact same job directory without re-doing Phase 1 or part 1.
+            self.assertEqual(adapter.calls[0][0], adapter.calls[1][0])
+            self.assertIn("RESUME", adapter.calls[1][1])
+            self.assertIn("out/subtitles_part_001.json", adapter.calls[1][1])
+            self.assertIn("out/subtitles_part_002.json", adapter.calls[1][1])
+            self.assertEqual(outcome.job_dir.name, adapter.calls[0][0])
+            self.assertEqual(len(outcome.imported.transcript.segments), 2)
+
+    def test_translate_main_export_only_reexports_from_beautified_json_without_invoking_harness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, video_path, template_path = _make_project(root)
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            overrides = {
+                "SEMANTIC_BACKEND": "harness",
+                "HARNESS_PROVIDER": "antigravity",
+                "MFA_ENABLED": "0",
+                "PIPELINE_SKIP_SCENE_DETECTION": "1",
+                "PROOFREAD": "0",
+            }
+            with patch.object(t, "load_env", return_value={}), \
+                 patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                code1 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=False,
+                )
+                self.assertEqual(code1, 0)
+                self.assertEqual(len(adapter.calls), 1)
+
+                # Manually edit display_en inside .beautified.json, then run --export-only.
+                beaut_path = root / "video.beautified.json"
+                beaut = json.loads(beaut_path.read_text(encoding="utf-8"))
+                beaut["segments"][0]["split_events"][0]["display_en"] = "Hello, world!"
+                beaut_path.write_text(json.dumps(beaut, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                code2 = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path), "--export-only"],
+                    stage_overrides=overrides,
+                    rerun_translation=True,
+                )
+                self.assertEqual(code2, 0)
+                # Harness must NOT be invoked again.
+                self.assertEqual(len(adapter.calls), 1)
+                bilingual = (root / "video.en-zh.ass").read_text(encoding="utf-8")
+                self.assertIn("Hello, world!", bilingual)
+
         with patch.object(t, "load_env", return_value={}), patch("sys.stderr", io.StringIO()), \
              self.assertRaises(SystemExit) as bad_timeout:
             t.main(["missing.json"], stage_overrides={"SEMANTIC_BACKEND": "harness", "HARNESS_TIMEOUT": "0"})

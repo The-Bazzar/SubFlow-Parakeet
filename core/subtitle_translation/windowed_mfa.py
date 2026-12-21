@@ -675,8 +675,11 @@ def align_events(
             if valid:
                 coarse_bounds = [segment.start, segment.end]
                 for event, (start, end) in zip(segment.split_events, event_times):
-                    event.start, event.end = start, end
-                segment.start, segment.end = event_times[0][0], event_times[-1][1]
+                    r_start = round(float(start), 3)
+                    r_end = max(r_start, round(float(end), 3))
+                    event.start, event.end = r_start, r_end
+                segment.start = segment.split_events[0].start
+                segment.end = segment.split_events[-1].end
                 segment.words = [t.TranscriptWord.from_json(w) for w in words]
                 segment.word_timing = {"status": "available", "aligner": aligner_tag}
                 segment.segment_timing = {"quality": "aligned", "basis": "mfa_words", "text_planned": True,
@@ -689,8 +692,11 @@ def align_events(
                 fb_words, fb_event_times = asr_projection
                 coarse_bounds = [segment.start, segment.end]
                 for event, (start, end) in zip(segment.split_events, fb_event_times):
-                    event.start, event.end = start, end
-                segment.start, segment.end = fb_event_times[0][0], fb_event_times[-1][1]
+                    r_start = round(float(start), 3)
+                    r_end = max(r_start, round(float(end), 3))
+                    event.start, event.end = r_start, r_end
+                segment.start = segment.split_events[0].start
+                segment.end = segment.split_events[-1].end
                 segment.words = [t.TranscriptWord.from_json(w) for w in fb_words]
                 segment.word_timing = {"status": "available", "aligner": "asr-word-fallback"}
                 segment.segment_timing = {

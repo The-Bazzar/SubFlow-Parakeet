@@ -23,6 +23,8 @@ from typing import Any
 
 DEFAULT_HF_MODEL = "MontrealCorpusTools/english_mfa"
 DEFAULT_DIALECT = "english_us_mfa"
+DEFAULT_BEAM = 20
+DEFAULT_RETRY_BEAM = 80
 
 
 def _hf_model_cache_info(model_id: str) -> dict[str, Any]:
@@ -133,6 +135,8 @@ def run_align(
     num_jobs: int,
     use_g2p: bool,
     single_speaker: bool,
+    beam: int = DEFAULT_BEAM,
+    retry_beam: int = DEFAULT_RETRY_BEAM,
 ) -> int:
     probe = run_probe(model_id, aligner_bin)
     if not probe["ok"]:
@@ -172,12 +176,22 @@ def run_align(
                 raise ValueError(f"empty lab text for window {item_id}")
             (corpus_dir / f"{item_id}.lab").write_text(lab_text + "\n", encoding="utf-8", newline="\n")
 
+        align_config_path = root / "align_config.yaml"
+        safe_beam = max(10, int(beam))
+        safe_retry_beam = max(safe_beam * 2, int(retry_beam))
+        align_config_path.write_text(
+            f"beam: {safe_beam}\nretry_beam: {safe_retry_beam}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
         cmd = [
             aligner_bin,
             "align_hf",
             str(corpus_dir),
             effective_model,
             str(aligned_dir),
+            "--config_path", str(align_config_path),
             "--dialect", dialect,
             "--num_jobs", str(effective_jobs),
             "--temporary_directory", str(mfa_temp),
@@ -238,6 +252,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", default=DEFAULT_HF_MODEL)
     parser.add_argument("--dialect", default=DEFAULT_DIALECT)
     parser.add_argument("--num-jobs", type=int, default=4)
+    parser.add_argument("--beam", type=int, default=DEFAULT_BEAM)
+    parser.add_argument("--retry-beam", type=int, default=DEFAULT_RETRY_BEAM)
     parser.add_argument("--no-g2p", action="store_true")
     parser.add_argument("--no-single-speaker", action="store_true")
     return parser.parse_args(argv)
@@ -264,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
         num_jobs=args.num_jobs,
         use_g2p=not args.no_g2p,
         single_speaker=not args.no_single_speaker,
+        beam=args.beam,
+        retry_beam=args.retry_beam,
     )
 
 

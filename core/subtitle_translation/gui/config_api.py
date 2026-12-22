@@ -816,6 +816,18 @@ def inspect_environment(
         except (OSError, ValueError):
             providers_data = {}
 
+    api_providers: list[dict[str, Any]] = []
+    for pname, pcfg in providers_data.items():
+        if not isinstance(pcfg, dict):
+            continue
+        env_key = str(pcfg.get("env_key") or "").strip()
+        has_key = bool(env_key and config.get(env_key, "").strip()) or bool(str(pcfg.get("api_key") or "").strip())
+        api_providers.append({
+            "provider": str(pname),
+            "default_model": str(pcfg.get("default_model") or "").strip(),
+            "configured": has_key,
+        })
+
     mfa_manifest_path = project_root / "asr_runtime.json"
 
     result: dict[str, Any] = {
@@ -869,6 +881,7 @@ def inspect_environment(
         "config_files": list_config_files(project_root, workspace_root),
         "env_exists": (project_root / ".env").is_file(),
         "providers_exists": providers_path.is_file(),
+        "api_providers": api_providers,
         "active_models": _resolve_active_model_summary(config, providers_data),
         "flags": {
             "asr_engine": asr_engine,

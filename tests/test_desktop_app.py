@@ -582,6 +582,72 @@ class WinTaskbarAndWindowPolishTests(unittest.TestCase):
                     del controller
                     app.processEvents()
 
+    def test_switch_semantic_engine_and_api_provider_persists_env_and_updates_health(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+            from subtitle_translation.desktop_app.qml_launcher import create_qml_runtime
+            from subtitle_translation.desktop_app.state import AppController
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            proj_dir = tmp_path / "proj"
+            proj_dir.mkdir()
+            ws_dir = tmp_path / "ws"
+            ws_dir.mkdir()
+            cfg_file = tmp_path / "settings.json"
+            (proj_dir / ".env").write_text(
+                "SEMANTIC_BACKEND=harness\nHARNESS_PROVIDER=antigravity\nTRANSLATE_PROVIDER=gemini\nTRANSLATE_MODEL=gemini-3.5-flash\n",
+                encoding="utf-8",
+            )
+            (proj_dir / "providers.json").write_text(
+                '{"gemini":{"default_model":"gemini-3.5-flash","env_key":"GEMINI_API_KEY"},'
+                '"deepseek":{"default_model":"deepseek-chat","env_key":"DEEPSEEK_API_KEY"}}\n',
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}),
+                mock.patch.object(desktop_settings, "desktop_settings_file", return_value=cfg_file),
+            ):
+                app = QApplication.instance() or QApplication([])
+                controller = AppController(project_dir=proj_dir, workspace_dir=ws_dir)
+                qml_warnings: list[str] = []
+                engine, win, theme_bridge, wb = create_qml_runtime(controller, app=app)
+                engine.warnings.connect(lambda ws: qml_warnings.extend(w.toString() for w in ws))
+                try:
+                    with mock.patch.object(controller, "refresh_health"):
+                        self.assertFalse(wb.switchSemanticEngine("invalid:engine"))
+                        self.assertTrue(wb.switchSemanticEngine("harness:codex"))
+                        env_after_codex = (proj_dir / ".env").read_text(encoding="utf-8")
+                        self.assertIn("SEMANTIC_BACKEND=harness", env_after_codex)
+                        self.assertIn("HARNESS_PROVIDER=codex", env_after_codex)
+                        self.assertEqual(wb.healthInfo["harness"]["engineKey"], "harness:codex")
+
+                        self.assertTrue(wb.switchSemanticEngine("api"))
+                        env_after_api = (proj_dir / ".env").read_text(encoding="utf-8")
+                        self.assertIn("SEMANTIC_BACKEND=api", env_after_api)
+                        self.assertEqual(wb.healthInfo["harness"]["engineKey"], "api")
+
+                        self.assertTrue(wb.switchApiProvider("deepseek"))
+                        env_after_prov = (proj_dir / ".env").read_text(encoding="utf-8")
+                        self.assertIn("TRANSLATE_PROVIDER=deepseek", env_after_prov)
+                        self.assertIn("TRANSLATE_MODEL=", env_after_prov)
+                        self.assertNotIn("TRANSLATE_MODEL=gemini-3.5-flash", env_after_prov)
+                        self.assertEqual(wb.healthInfo["harness"]["apiProvider"], "deepseek")
+
+                    win.openSettingsSection("env")
+                    app.processEvents()
+                    self.assertEqual(qml_warnings, [])
+                finally:
+                    wb.shutdownAndQuit()
+                    del engine
+                    del win
+                    del wb
+                    del theme_bridge
+                    del controller
+                    app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -395,6 +395,43 @@ Item {
                                     tone: (workbench.healthInfo.harness && workbench.healthInfo.harness.tone) || "neutral"
                                     showDot: true
                                 }
+                                M3ComboBox {
+                                    comboHeight: 32
+                                    Layout.preferredWidth: 184
+                                    enabled: !workbench.healthLoading
+                                    model: [
+                                        { value: "harness:antigravity", label: "Antigravity (agy)" },
+                                        { value: "harness:codex", label: "OpenAI Codex" },
+                                        { value: "harness:deepseek", label: "DeepSeek (dsh)" },
+                                        { value: "api", label: "LLM API 直连" }
+                                    ]
+                                    currentValue: (workbench.healthInfo.harness && workbench.healthInfo.harness.engineKey) || "harness:antigravity"
+                                    onActivated: function(v) {
+                                        if (workbench.switchSemanticEngine(v)) {
+                                            page.commonLoaded = false
+                                            page.envLoaded = false
+                                        }
+                                    }
+                                }
+                                M3ComboBox {
+                                    visible: Boolean(
+                                        workbench.healthInfo.harness
+                                        && workbench.healthInfo.harness.backend === "api"
+                                        && workbench.healthInfo.harness.apiProviders
+                                        && workbench.healthInfo.harness.apiProviders.length > 0
+                                    )
+                                    comboHeight: 32
+                                    Layout.preferredWidth: 196
+                                    enabled: !workbench.healthLoading
+                                    model: (workbench.healthInfo.harness && workbench.healthInfo.harness.apiProviders) || []
+                                    currentValue: (workbench.healthInfo.harness && workbench.healthInfo.harness.apiProvider) || ""
+                                    onActivated: function(v) {
+                                        if (workbench.switchApiProvider(v)) {
+                                            page.commonLoaded = false
+                                            page.envLoaded = false
+                                        }
+                                    }
+                                }
                             }
                             M3SettingRow {
                                 iconGlyph: Icons.video; title: "GPU 与视频编码"; showDivider: false

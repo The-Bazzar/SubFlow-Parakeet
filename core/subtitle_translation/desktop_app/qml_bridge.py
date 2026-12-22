@@ -1038,18 +1038,72 @@ class WorkbenchBridge(QObject):
 
         sem = str(harness.get("backend") or "api")
         prov = str(harness.get("provider") or "antigravity")
+        if prov == "openai":
+            prov = "codex"
+        elif prov == "dsh":
+            prov = "deepseek"
         cli = harness.get("active_cli") or {}
         tr_m = models.get("translate") or {}
+        api_prov = str(tr_m.get("provider") or "")
+        api_model = str(tr_m.get("model") or "")
+        raw_api_providers = health.get("api_providers") if isinstance(health.get("api_providers"), list) else []
+        api_provider_choices: list[dict[str, str]] = []
+        active_api_configured = True
+        for item in raw_api_providers:
+            if not isinstance(item, dict):
+                continue
+            pname = str(item.get("provider") or "").strip()
+            if not pname:
+                continue
+            pmodel = str(item.get("default_model") or "").strip()
+            pconf = bool(item.get("configured"))
+            if pname == api_prov:
+                active_api_configured = pconf
+            lbl = f"{pname} · {pmodel}" if pmodel else pname
+            api_provider_choices.append({"value": pname, "label": lbl})
+        if api_prov and all(c["value"] != api_prov for c in api_provider_choices):
+            api_provider_choices.insert(0, {"value": api_prov, "label": f"{api_prov} · {api_model}" if api_model else api_prov})
+        engine_key = f"harness:{prov}" if sem == "harness" else "api"
+
         if harness.get("probing"):
-            h_info = {"status": "探测中", "tone": "neutral", "dot": "neutral", "short": "Harness …", "detail": f"模式 {sem} ({prov}) 正在检查 CLI…"}
+            h_info = {
+                "status": "探测中",
+                "tone": "neutral",
+                "dot": "neutral",
+                "short": "Harness …",
+                "detail": f"模式：{sem} ({prov}) 正在检查 CLI…",
+                "backend": sem,
+                "provider": prov,
+                "engineKey": engine_key,
+                "apiProvider": api_prov,
+                "apiModel": api_model,
+                "apiProviders": api_provider_choices,
+            }
         else:
             cli_ok = bool(cli.get("ok"))
+            if sem == "harness":
+                h_status = f"{prov.upper()} OK" if cli_ok else "CLI 异常"
+                h_tone = "ok" if cli_ok else "danger"
+                h_short = f"{prov.upper()} 就绪" if cli_ok else f"{prov.upper()} 异常"
+                h_detail = f"模式：harness ({prov}) · CLI {str(cli.get('version') or '可用') if cli_ok else '不可用'} · API 备选 {api_prov or '-'}/{api_model or '-'}"
+            else:
+                h_status = f"{api_prov.upper()} API" if api_prov else "API 模式"
+                h_tone = "ok" if (api_prov and active_api_configured) else "warn"
+                h_short = f"API · {api_prov}" if api_prov else "API 模式"
+                key_hint = "" if (not raw_api_providers or active_api_configured) else "（未检测到 API Key）"
+                h_detail = f"模式：LLM API 直连 · 当前 {api_prov or '-'}/{api_model or '-'}{key_hint} · Harness 备选 {prov}"
             h_info = {
-                "status": f"{prov.upper()} OK" if (sem == "harness" and cli_ok) else ("API 模式" if sem != "harness" else "CLI 异常"),
-                "tone": "ok" if (cli_ok or sem != "harness") else "danger",
-                "dot": "ok" if (cli_ok or sem != "harness") else "danger",
-                "short": f"{prov.upper()} 就绪" if (sem == "harness" and cli_ok) else ("API 模式" if sem != "harness" else f"{prov.upper()} 异常"),
-                "detail": f"模式：{sem} ({prov}) · CLI {str(cli.get('version') or '可用') if cli_ok else '不可用'} · API 备选 {tr_m.get('provider') or '-'}/{tr_m.get('model') or '-'}",
+                "status": h_status,
+                "tone": h_tone,
+                "dot": h_tone,
+                "short": h_short,
+                "detail": h_detail,
+                "backend": sem,
+                "provider": prov,
+                "engineKey": engine_key,
+                "apiProvider": api_prov,
+                "apiModel": api_model,
+                "apiProviders": api_provider_choices,
             }
 
         gpu_name = _clean_gpu_name(gpu.get("version"))
@@ -2241,6 +2295,82 @@ class WorkbenchBridge(QObject):
                 self.toastEmitted.emit(f"已切换配置目录：{chosen}", "ok")
             except ValueError as err:
                 self.toastEmitted.emit(str(err), "danger")
+
+    @Slot(str, result=bool)
+    def switchSemanticEngine(self, engine_key: str) -> bool:  # noqa: N802
+        key = (engine_key or "").strip().lower()
+        labels = {
+            "harness:antigravity": "Antigravity (agy)",
+            "harness:codex": "OpenAI Codex",
+            "harness:deepseek": "DeepSeek (dsh)",
+            "api": "LLM API 直连",
+        }
+        if key not in labels:
+            self.toastEmitted.emit(f"未知翻译引擎选项：{engine_key}", "danger")
+            return False
+        if key == "api":
+            updates = {"SEMANTIC_BACKEND": "api"}
+            next_backend = "api"
+            next_provider = str((self._health_info.get("harness") or {}).get("provider") or "antigravity")
+        else:
+            next_backend = "harness"
+            next_provider = key.split(":", 1)[1]
+            updates = {"SEMANTIC_BACKEND": "harness", "HARNESS_PROVIDER": next_provider}
+        try:
+            errs = config_api.validate_env_updates(updates)
+            if errs:
+                self.toastEmitted.emit("切换失败：" + "；".join(f"{e['key']}: {e['message']}" for e in errs[:3]), "danger")
+                return False
+            config_api.save_env_values(self.controller.project_dir, updates=updates)
+        except (OSError, ValueError, KeyError) as exc:
+            self.toastEmitted.emit(f"切换翻译引擎失败：{exc}", "danger")
+            return False
+
+        cur_h = dict(self._health_info.get("harness") or {})
+        cur_h.update({
+            "backend": next_backend,
+            "provider": next_provider,
+            "engineKey": key,
+            "status": "探测中",
+            "tone": "neutral",
+            "dot": "neutral",
+            "detail": f"已切换到 {labels[key]}，正在重新探测环境…",
+        })
+        self._health_info = {**self._health_info, "harness": cur_h}
+        self.healthChanged.emit()
+        self.toastEmitted.emit(f"已切换翻译引擎：{labels[key]}", "ok")
+        self.controller.refresh_health()
+        return True
+
+    @Slot(str, result=bool)
+    def switchApiProvider(self, provider_name: str) -> bool:  # noqa: N802
+        provider = (provider_name or "").strip()
+        if not provider:
+            self.toastEmitted.emit("请选择有效的 API 厂商", "danger")
+            return False
+        updates = {"TRANSLATE_PROVIDER": provider, "TRANSLATE_MODEL": ""}
+        try:
+            errs = config_api.validate_env_updates(updates)
+            if errs:
+                self.toastEmitted.emit("切换失败：" + "；".join(f"{e['key']}: {e['message']}" for e in errs[:3]), "danger")
+                return False
+            config_api.save_env_values(self.controller.project_dir, updates=updates)
+        except (OSError, ValueError, KeyError) as exc:
+            self.toastEmitted.emit(f"切换 API 厂商失败：{exc}", "danger")
+            return False
+
+        cur_h = dict(self._health_info.get("harness") or {})
+        cur_h.update({
+            "apiProvider": provider,
+            "status": "探测中",
+            "tone": "neutral",
+            "dot": "neutral",
+        })
+        self._health_info = {**self._health_info, "harness": cur_h}
+        self.healthChanged.emit()
+        self.toastEmitted.emit(f"已切换直连 API 厂商：{provider}", "ok")
+        self.controller.refresh_health()
+        return True
 
     @Slot(result="QVariantMap")
     def loadCommonEnv(self) -> dict[str, Any]:  # noqa: N802

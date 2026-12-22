@@ -4,11 +4,13 @@ import QtWebEngine
 Item {
     id: root
     property color surfaceBg: themeBridge.surfaceContainer
+    readonly property real uiScale: Math.max(0.5, themeBridge.uiZoom)
     property bool _shellReady: false
     property bool _shellLoading: false
     property bool _needsPatchAfterLoad: false
     property var _queuedPayload: null
     property bool _queuedReset: false
+    clip: true
 
     function setPayload(payload, resetScroll) {
         if (!payload || !payload.full_html) return
@@ -48,11 +50,17 @@ Item {
         wv.runJavaScript("if(window.__subflowSetScrollRatio)window.__subflowSetScrollRatio(" + clamped.toFixed(4) + ");")
     }
 
+    // Counter-scale parent zoomRoot.scale so Chromium blits 1:1 physical pixels
+    // and renders native DirectWrite vector glyphs via zoomFactor (zero bitmap blur).
     WebEngineView {
         id: wv
-        anchors.fill: parent
+        x: 0; y: 0
+        width: Math.max(1, Math.round(root.width * root.uiScale))
+        height: Math.max(1, Math.round(root.height * root.uiScale))
+        transformOrigin: Item.TopLeft
+        scale: 1.0 / root.uiScale
         backgroundColor: root.surfaceBg
-        zoomFactor: Math.max(0.75, Math.min(1.5, themeBridge.uiZoom))
+        zoomFactor: Math.max(0.75, Math.min(1.5, root.uiScale))
         settings.localContentCanAccessRemoteUrls: false
         settings.localContentCanAccessFileUrls: false
         settings.javascriptCanOpenWindows: false

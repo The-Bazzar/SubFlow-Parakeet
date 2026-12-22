@@ -7,9 +7,8 @@ html, body {
   font-family: var(--ui-font), "MiSans", "Alibaba PuHuiTi 2.0", "Microsoft YaHei UI", "Segoe UI", sans-serif;
   font-size: 14.5px;
   line-height: 1.78;
-  letter-spacing: 0.01em;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  letter-spacing: 0.005em;
+  text-rendering: auto;
   overflow-x: hidden;
   scroll-behavior: smooth;
 }

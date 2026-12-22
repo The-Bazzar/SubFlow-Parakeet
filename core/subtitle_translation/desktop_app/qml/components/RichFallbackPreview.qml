@@ -64,7 +64,6 @@ Item {
             selectByMouse: true
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.RichText
-            renderType: Text.QtRendering
             selectionColor: themeBridge.primaryContainer
             selectedTextColor: themeBridge.onPrimaryContainer
             text: root.htmlText

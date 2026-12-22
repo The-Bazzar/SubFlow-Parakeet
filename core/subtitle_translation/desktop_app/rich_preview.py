@@ -491,6 +491,11 @@ def _render_tags_web_body(text: str) -> tuple[str, list[dict[str, Any]]]:
     ), []
 
 
+def _css_font_token(name: str, fallback: str) -> str:
+    clean = (name or fallback).strip().replace("\\", "").replace("'", "").replace('"', "").replace(";", "")
+    return f"'{clean or fallback}'"
+
+
 def _build_css_vars(palette: Mapping[str, Any]) -> dict[str, str]:
     dark = _is_dark_palette(palette)
     return {
@@ -513,8 +518,8 @@ def _build_css_vars(palette: Mapping[str, Any]) -> dict[str, str]:
         "--scroll-thumb-hover": "rgba(230,237,243,0.48)" if dark else "rgba(31,35,40,0.44)",
         "--shadow-sm": "0 2px 10px rgba(0,0,0,0.28)" if dark else "0 1px 3px rgba(15,23,42,0.06)",
         "--shadow-pop": "0 12px 32px rgba(0,0,0,0.48)" if dark else "0 10px 28px rgba(15,23,42,0.12)",
-        "--ui-font": _pal(palette, "uiFont", "MiSans"),
-        "--mono-font": _pal(palette, "monoFont", "JetBrains Maple Mono"),
+        "--ui-font": _css_font_token(_pal(palette, "uiFont", "MiSans"), "MiSans"),
+        "--mono-font": _css_font_token(_pal(palette, "monoFont", "JetBrains Maple Mono"), "JetBrains Maple Mono"),
     }
 
 
@@ -537,9 +542,9 @@ def render_artifact_web_payload(text: str, filename: str, palette: Mapping[str, 
 
     full_html = (
         "<!doctype html>"
-        f'<html lang="zh-CN" style="{html.escape(var_decls, quote=True)}">'
+        '<html lang="zh-CN">'
         '<head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>'
-        f"<style>{_load_asset('editorial.css')}</style></head>"
+        f"<style>:root{{{var_decls}}}\n{_load_asset('editorial.css')}</style></head>"
         f"<body{body_cls}>"
         '<div id="toc-anchor" class="toc-anchor">'
         '<button id="toc-btn" type="button" class="toc-toggle">目录</button>'

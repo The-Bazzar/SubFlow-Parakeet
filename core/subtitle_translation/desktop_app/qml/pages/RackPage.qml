@@ -8,34 +8,35 @@ Item {
 
     property string currentSection: "env" // env | download | common | styles | appearance | advanced
     property int secDir: 1
-    property string advSubTab: "all_env" // all_env | prompts
     readonly property var sectionOrder: ["env", "download", "common", "styles", "appearance", "advanced"]
+    property string pendingAdvAction: ""
+    property string pendingAdvArg: ""
 
-    // Common settings model state
-    property var commonVals: ({})
-    property bool commonLoaded: false
+    function invalidateAdvancedEnv() {
+        if (advancedLoader.item) advancedLoader.item.invalidateEnv()
+    }
 
-    // Full .env model state
-    property var envGroups: []
-    property var envValues: ({})
-    property string envRawText: ""
-    property bool envRawMode: false
-    property bool envLoaded: false
-    property string envSearchText: ""
-    property var expandedGroups: ({ "0": true })
-
-    // Config files state
-    property var cfgFiles: []
-    property string currentCfgKey: ""
-    property var currentCfgMeta: ({})
-    property string currentCfgText: ""
-    property string currentCfgExampleText: ""
-    property bool showExampleDiff: false
-    property bool cfgLoaded: false
+    function applyPendingAdvAction() {
+        if (!advancedLoader.item) return
+        var act = pendingAdvAction
+        var arg = pendingAdvArg
+        pendingAdvAction = ""
+        pendingAdvArg = ""
+        if (act === "config" && arg) {
+            advancedLoader.item.openConfigKey(arg)
+        } else if (act === "env_search") {
+            advancedLoader.item.openEnvKeySearch(arg)
+        } else if (act === "prompts") {
+            advancedLoader.item.openPromptsTab()
+        } else {
+            advancedLoader.item.ensureLoaded()
+        }
+    }
 
     function selectSection(key) {
         if (key === "prompts") {
-            advSubTab = "prompts"
+            pendingAdvAction = "prompts"
+            pendingAdvArg = ""
             key = "advanced"
         }
         if (sectionOrder.indexOf(key) < 0) return
@@ -54,12 +55,9 @@ Item {
         }
         Qt.callLater(function() {
             if (key === "download" && downloadLoader.item) downloadLoader.item.ensureLoaded()
-            if (key === "common" && !commonLoaded) loadCommon()
+            if (key === "common" && commonLoader.item) commonLoader.item.ensureLoaded()
             if (key === "styles" && stylesLoader.item) stylesLoader.item.ensureLoaded()
-            if (key === "advanced") {
-                if (advSubTab === "all_env" && !envLoaded) loadAllEnv()
-                if (advSubTab === "prompts" && !cfgLoaded) loadCfgFiles()
-            }
+            if (key === "advanced") applyPendingAdvAction()
         })
     }
 
@@ -88,142 +86,38 @@ Item {
     }
 
     function openCookiesEditor() {
-        currentCfgKey = "cookies"
-        advSubTab = "prompts"
+        pendingAdvAction = "config"
+        pendingAdvArg = "cookies"
         selectSection("advanced")
-        if (cfgLoaded) openCfgFile("cookies")
     }
 
     function openProvidersEditor() {
-        currentCfgKey = "providers"
-        advSubTab = "prompts"
+        pendingAdvAction = "config"
+        pendingAdvArg = "providers"
         selectSection("advanced")
-        if (cfgLoaded) openCfgFile("providers")
     }
 
     function openEnvKeySearch(keyword) {
-        advSubTab = "all_env"
-        envRawMode = false
-        envSearchText = keyword || ""
+        pendingAdvAction = "env_search"
+        pendingAdvArg = keyword || ""
         selectSection("advanced")
     }
 
     function triggerSave() {
         if (currentSection === "download") {
-            if (downloadLoader.item && downloadLoader.item.saveAll()) envLoaded = false
-        } else if (currentSection === "common") saveCommon()
-        else if (currentSection === "styles") {
+            if (downloadLoader.item && downloadLoader.item.saveAll()) invalidateAdvancedEnv()
+        } else if (currentSection === "common") {
+            if (commonLoader.item) commonLoader.item.saveCommon()
+        } else if (currentSection === "styles") {
             if (stylesLoader.item) stylesLoader.item.saveTemplate()
         } else if (currentSection === "advanced") {
-            if (advSubTab === "all_env") saveAllEnv()
-            else saveCurrentCfg()
+            if (advancedLoader.item) advancedLoader.item.triggerSave()
         }
     }
 
     function focusSearch() {
         if (currentSection === "advanced" && advancedLoader.item && advancedLoader.item.focusSearch) {
             advancedLoader.item.focusSearch()
-        }
-    }
-
-    function loadCommon() {
-        commonVals = workbench.loadCommonEnv()
-        commonLoaded = true
-    }
-
-    function setCommonVal(k, v) {
-        var copy = Object.assign({}, commonVals)
-        copy[k] = v
-        commonVals = copy
-    }
-
-    function saveCommon() {
-        var keys = ["ASR_ENGINE", "PARAKEET_BACKEND", "PARAKEET_MODEL", "MFA_ENABLED", "PARAKEET_MAX_CHUNK_SECONDS",
-                    "SEMANTIC_BACKEND", "HARNESS_PROVIDER", "HARNESS_SENTENCE_PART_SIZE", "PIPELINE_SKIP_BURN",
-                    "PROOFREAD", "ZH_PUNCTUATION_NORMALIZE"]
-        var out = {}
-        for (var i = 0; i < keys.length; ++i) {
-            var k = keys[i]
-            if (commonVals[k] !== undefined) out[k] = String(commonVals[k])
-        }
-        if (workbench.saveCommonEnv(JSON.stringify(out))) {
-            envLoaded = false
-        }
-    }
-
-    function loadAllEnv() {
-        var data = workbench.loadFullEnv()
-        envGroups = data.groups || []
-        envValues = data.values || {}
-        envRawText = data.raw_text || ""
-        envLoaded = true
-    }
-
-    function setEnvVal(k, v) {
-        var copy = Object.assign({}, envValues)
-        copy[k] = v
-        envValues = copy
-    }
-
-    function saveAllEnv() {
-        var rawTxt = (advancedLoader.item && advancedLoader.item.getRawEnvText) ? advancedLoader.item.getRawEnvText() : envRawText
-        var ok = envRawMode ? workbench.saveRawEnv(rawTxt) : workbench.saveFullEnv(JSON.stringify(envValues))
-        if (ok) {
-            commonLoaded = false
-            if (downloadLoader.item) downloadLoader.item.loaded = false
-            loadAllEnv()
-        }
-    }
-
-    function toggleGroupExpanded(idx) {
-        var copy = Object.assign({}, expandedGroups)
-        var key = String(idx)
-        copy[key] = !copy[key]
-        expandedGroups = copy
-    }
-
-    function isGroupExpanded(idx) {
-        if (envSearchText.trim().length > 0) return true
-        return !!expandedGroups[String(idx)]
-    }
-
-    function filteredFields(fields) {
-        var q = envSearchText.trim().toLowerCase()
-        if (!q) return fields
-        var res = []
-        for (var i = 0; i < fields.length; ++i) {
-            var f = fields[i]
-            var hay = (String(f.key || "") + " " + String(f.label || "") + " " + String(f.description || "")).toLowerCase()
-            if (hay.indexOf(q) >= 0) res.push(f)
-        }
-        return res
-    }
-
-    function loadCfgFiles() {
-        cfgFiles = workbench.listConfigFiles()
-        cfgLoaded = true
-        if (cfgFiles.length > 0) {
-            var target = currentCfgKey || cfgFiles[0].key
-            openCfgFile(target)
-        }
-    }
-
-    function openCfgFile(key) {
-        currentCfgKey = key
-        var meta = workbench.readConfigFile(key)
-        currentCfgMeta = meta || {}
-        currentCfgText = String(currentCfgMeta.content || "")
-        currentCfgExampleText = String(currentCfgMeta.example_content || "")
-        if (advancedLoader.item && advancedLoader.item.setCfgTexts) {
-            advancedLoader.item.setCfgTexts(currentCfgText, currentCfgExampleText)
-        }
-        if (!currentCfgMeta.example_content) showExampleDiff = false
-    }
-
-    function saveCurrentCfg() {
-        if (!currentCfgKey || !advancedLoader.item || !advancedLoader.item.getCfgText) return
-        if (workbench.saveConfigFile(currentCfgKey, advancedLoader.item.getCfgText())) {
-            cfgFiles = workbench.listConfigFiles()
         }
     }
 
@@ -252,13 +146,13 @@ Item {
                 visible: page.currentSection === "download"
                 text: "保存下载与压制"
                 iconGlyph: Icons.save; variant: "primary"; buttonHeight: 34
-                onClicked: { if (downloadLoader.item && downloadLoader.item.saveAll()) page.envLoaded = false }
+                onClicked: { if (downloadLoader.item && downloadLoader.item.saveAll()) page.invalidateAdvancedEnv() }
             }
             M3Button {
                 visible: page.currentSection === "common"
                 text: "保存常用设置"
                 iconGlyph: Icons.save; variant: "primary"; buttonHeight: 34
-                onClicked: page.saveCommon()
+                onClicked: { if (commonLoader.item) commonLoader.item.saveCommon() }
             }
             M3Button {
                 visible: page.currentSection === "styles"
@@ -321,9 +215,7 @@ Item {
                 anchors.fill: parent
                 x: secStage.sOffsetX
 
-                // ═══════════════════════════════════════════════
-                // SECTION 0: 环境与更新 (CONCURRENT TELEMETRY + TOOL UPDATER)
-                // ═══════════════════════════════════════════════
+                // SECTION 0: 环境与更新
                 M3ScrollView {
                     id: envSec
                     visible: page.currentSection === "env"
@@ -404,8 +296,8 @@ Item {
                             HarnessEngineSection {
                                 width: parent.width
                                 onEnvInvalidated: {
-                                    page.commonLoaded = false
-                                    page.envLoaded = false
+                                    if (commonLoader.item) commonLoader.item.loaded = false
+                                    page.invalidateAdvancedEnv()
                                 }
                                 onOpenProvidersRequested: page.openProvidersEditor()
                                 onOpenEnvSearchRequested: function(kw) { page.openEnvKeySearch(kw) }
@@ -428,9 +320,7 @@ Item {
                     }
                 }
 
-                // ═══════════════════════════════════════════════
-                // SECTION 1: 下载与压制 (LAZY LOADER — ZERO STARTUP OVERHEAD)
-                // ═══════════════════════════════════════════════
+                // SECTION 1: 下载与压制 (LAZY LOADER)
                 Loader {
                     id: downloadLoader
                     active: false
@@ -454,9 +344,7 @@ Item {
                     }
                 }
 
-                // ═══════════════════════════════════════════════
                 // SECTION 2: 外观与桌面 (LAZY LOADER)
-                // ═══════════════════════════════════════════════
                 Loader {
                     id: appearanceLoader
                     active: false
@@ -464,320 +352,13 @@ Item {
                     width: 1000; height: 600
                     Binding on width { when: appearanceLoader.visible && secStage.width > 0; value: secStage.width; restoreMode: Binding.RestoreNone }
                     Binding on height { when: appearanceLoader.visible && secStage.height > 0; value: secStage.height; restoreMode: Binding.RestoreNone }
-                    sourceComponent: M3ScrollView {
-                    maxContentWidth: 1060
-                    centerContent: false
-                    paddingTop: 6; paddingHorizontal: 0
-
-                    Text { text: "主题模式"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-
-                    RowLayout {
-                        width: parent.width
-                        spacing: 14
-
-                        Repeater {
-                            model: [
-                                { key: "auto", title: "跟随系统", split: true, dark: false },
-                                { key: "light", title: "浅色外观", split: false, dark: false },
-                                { key: "dark", title: "深色外观", split: false, dark: true }
-                            ]
-                            delegate: M3Card {
-                                required property var modelData
-                                property bool selected: themeBridge.themeMode === modelData.key
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 126
-                                cardRadius: 14
-                                border.width: selected ? 2 : 1
-                                border.color: selected ? themeBridge.primary : (tmMa.containsMouse ? themeBridge.outline : themeBridge.outlineVariant)
-                                scale: tmMa.pressed ? 0.98 : 1.0
-                                Behavior on scale { SpringAnimation { spring: 6.0; damping: 0.48 } }
-
-                                ColumnLayout {
-                                    anchors.fill: parent; anchors.margins: 12; spacing: 10
-
-                                    // Mini visual theme preview window
-                                    Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 8; clip: true
-                                        color: modelData.dark ? "#16191e" : "#f3f5f8"
-                                        border.width: 1; border.color: modelData.dark ? "#2f3540" : "#dce0e8"
-
-                                        // Split right half dark for "auto"
-                                        Rectangle {
-                                            visible: modelData.split
-                                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                            width: parent.width / 2
-                                            color: "#16191e"
-                                        }
-
-                                        // Fake mini sidebar + card lines
-                                        Rectangle {
-                                            x: 8; y: 10; width: 26; height: parent.height - 20; radius: 4
-                                            color: modelData.dark ? "#232830" : "#e5eaf2"
-                                        }
-                                        Rectangle {
-                                            x: 42; y: 10; width: parent.width - 52; height: 18; radius: 4
-                                            color: themeBridge.primary
-                                            opacity: 0.85
-                                        }
-                                        Rectangle {
-                                            x: 42; y: 34; width: parent.width - 78; height: 12; radius: 3
-                                            color: modelData.dark ? "#2b313b" : "#dce2ec"
-                                        }
-                                        Rectangle {
-                                            x: 42; y: 52; width: parent.width - 102; height: 10; radius: 3
-                                            color: modelData.dark ? "#232830" : "#e5eaf2"
-                                        }
-
-                                        // Active checkmark badge
-                                        Rectangle {
-                                            visible: parent.parent.parent.selected
-                                            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 6
-                                            width: 22; height: 22; radius: 11
-                                            color: themeBridge.primary
-                                            Text { anchors.centerIn: parent; text: Icons.check; font.family: Icons.iconFont; font.pixelSize: 11; color: themeBridge.onPrimary }
-                                        }
-                                    }
-
-                                    Text { text: modelData.title; font.family: Icons.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold; color: parent.parent.selected ? themeBridge.primary : themeBridge.onSurface }
-                                }
-
-                                MouseArea {
-                                    id: tmMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: themeBridge.applyAppearance(modelData.key, themeBridge.accentPreset)
-                                }
-                            }
-                        }
-                    }
-
-                    Text { text: "主题色"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width
-                        implicitHeight: swCol.implicitHeight + 32
-
-                        ColumnLayout {
-                            id: swCol
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            anchors.margins: 16
-                            spacing: 10
-
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 12
-
-                                Repeater {
-                                    model: themeBridge.accentPresets
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        property bool active: themeBridge.accentPreset === modelData.key
-                                        width: swRow.implicitWidth + 24
-                                        height: 42
-                                        radius: 21
-                                        color: active ? themeBridge.primaryContainer : (sMa.containsMouse ? themeBridge.surfaceHigh : themeBridge.surfaceLow)
-                                        border.width: active ? 2 : 1
-                                        border.color: active ? themeBridge.primary : themeBridge.outlineVariant
-                                        scale: sMa.pressed ? 0.96 : 1.0
-                                        Behavior on scale { SpringAnimation { spring: 6.0; damping: 0.45 } }
-                                        Behavior on color { ColorAnimation { duration: 150 } }
-
-                                        RowLayout {
-                                            id: swRow
-                                            anchors.centerIn: parent
-                                            spacing: 9
-
-                                            Rectangle {
-                                                width: 22; height: 22; radius: 11
-                                                color: modelData.hex
-                                                Text {
-                                                    visible: parent.parent.parent.active
-                                                    anchors.centerIn: parent
-                                                    text: Icons.check; font.family: Icons.iconFont; font.pixelSize: 11; color: "#ffffff"
-                                                }
-                                            }
-                                            Text {
-                                                text: modelData.label
-                                                font.family: Icons.uiFont; font.pixelSize: 13
-                                                font.weight: parent.parent.active ? Font.DemiBold : Font.Normal
-                                                color: parent.parent.active ? themeBridge.onPrimaryContainer : themeBridge.onSurface
-                                            }
-                                        }
-
-                                        MouseArea {
-                                            id: sMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: themeBridge.applyAppearance(themeBridge.themeMode, modelData.key)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Text { text: "界面缩放"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width
-                        implicitHeight: zoomCol.implicitHeight + 8
-                        Column {
-                            id: zoomCol; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            M3SettingRow {
-                                iconGlyph: Icons.search; title: "缩放比例"
-                                description: "快捷键：Ctrl + = / - / 0"
-                                M3Button {
-                                    text: "−"
-                                    variant: "outlined"
-                                    buttonHeight: 34
-                                    enabled: themeBridge.canZoomOut
-                                    onClicked: themeBridge.zoomOut()
-                                }
-                                M3ComboBox {
-                                    Layout.preferredWidth: page.width < 880 ? 156 : 186
-                                    comboHeight: 34
-                                    model: themeBridge.uiZoomChoices
-                                    currentValue: themeBridge.uiZoomSetting
-                                    onActivated: function(v) { themeBridge.setUiZoomFromStr(v) }
-                                }
-                                M3Button {
-                                    text: "+"
-                                    variant: "outlined"
-                                    buttonHeight: 34
-                                    enabled: themeBridge.canZoomIn
-                                    onClicked: themeBridge.zoomIn()
-                                }
-                                M3Button {
-                                    text: "恢复 100%"
-                                    variant: "subtle"
-                                    buttonHeight: 34
-                                    enabled: themeBridge.uiZoomPercent !== 100
-                                    onClicked: themeBridge.resetZoom()
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.apps; title: "当前显示"; showDivider: false
-                                description: themeBridge.displaySummary
-                                M3Pill { text: "窗口 " + Math.round(win.width) + "×" + Math.round(win.height); tone: "neutral"; mono: true }
-                            }
-                        }
-                    }
-
-                    Text { text: "字体"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width
-                        implicitHeight: fontCol.implicitHeight + 8
-                        Column {
-                            id: fontCol; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            M3SettingRow {
-                                iconGlyph: Icons.edit; title: "界面主字体"
-                                M3ComboBox {
-                                    Layout.preferredWidth: page.width < 880 ? 220 : 310
-                                    model: themeBridge.uiFontChoices
-                                    currentValue: themeBridge.uiFontSetting
-                                    onActivated: function(v) { themeBridge.applyFonts(v, themeBridge.monoFontSetting) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.code; title: "等宽字体"; showDivider: false
-                                M3ComboBox {
-                                    Layout.preferredWidth: page.width < 880 ? 220 : 310
-                                    model: themeBridge.monoFontChoices
-                                    currentValue: themeBridge.monoFontSetting
-                                    onActivated: function(v) { themeBridge.applyFonts(themeBridge.uiFontSetting, v) }
-                                }
-                            }
-                        }
-                    }
-
-                    Text { text: "桌面行为"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width
-                        implicitHeight: dskCol.implicitHeight + 8
-                        Column {
-                            id: dskCol; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            M3SettingRow {
-                                iconGlyph: Icons.minimize; title: "关闭窗口时最小化到托盘"
-                                M3Switch {
-                                    checked: workbench.minimizeToTray; onText: "开"; offText: "关"
-                                    onToggled: function(c) { workbench.setMinimizeToTray(c) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.document; title: "实时日志自动滚屏"; showDivider: false
-                                M3Switch {
-                                    checked: workbench.autoScrollLogs; onText: "开"; offText: "关"
-                                    onToggled: function(c) { workbench.setAutoScrollLogs(c) }
-                                }
-                            }
-                        }
-                    }
-
-                    Text { text: "维护与关于"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width
-                        implicitHeight: maintCol.implicitHeight + 18
-                        Column {
-                            id: maintCol; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            spacing: 0
-                            M3SettingRow {
-                                iconGlyph: Icons.info
-                                title: "烤肉工作台 · SubFlow Parakeet"
-                                description: String((workbench.appBuildInfo && workbench.appBuildInfo.build_summary) || ("v" + workbench.appVersion))
-                                M3Button {
-                                    text: "复制版本"
-                                    iconGlyph: Icons.copy
-                                    variant: "subtle"
-                                    buttonHeight: 32
-                                    onClicked: workbench.copyText(String((workbench.appBuildInfo && workbench.appBuildInfo.build_summary) || ("v" + workbench.appVersion)))
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.sparkle
-                                title: "硬件加速与设备画像"
-                                description: workbench.hardwareSummary
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.tools
-                                title: "诊断与维护操作"
-                                description: "诊断包仅含脱敏日志与环境报告，不含 .env 和 cookies"
-                                showDivider: false
-                            }
-                            Flow {
-                                width: parent.width - 36
-                                x: 18
-                                spacing: 8
-                                M3Button {
-                                    text: "导出诊断包"
-                                    iconGlyph: Icons.download
-                                    variant: "tonal"
-                                    buttonHeight: 32
-                                    onClicked: workbench.exportDiagnostics()
-                                }
-                                M3Button {
-                                    text: "数据与日志目录"
-                                    iconGlyph: Icons.folder
-                                    variant: "outlined"
-                                    buttonHeight: 32
-                                    onClicked: workbench.openDesktopDataDir()
-                                }
-                                M3Button {
-                                    text: "重置窗口与缩放"
-                                    iconGlyph: Icons.undo
-                                    variant: "outlined"
-                                    buttonHeight: 32
-                                    onClicked: workbench.resetWindowUi()
-                                }
-                                M3Button {
-                                    text: "全量刷新"
-                                    iconGlyph: Icons.sync
-                                    variant: "subtle"
-                                    buttonHeight: 32
-                                    onClicked: workbench.reloadAllConfig()
-                                }
-                            }
-                        }
+                    sourceComponent: AppearanceSection {
+                        windowWidth: Math.round(win.width)
+                        windowHeight: Math.round(win.height)
                     }
                 }
-                }
 
-                // ═══════════════════════════════════════════════
                 // SECTION 3: 常用设置 (LAZY LOADER)
-                // ═══════════════════════════════════════════════
                 Loader {
                     id: commonLoader
                     active: false
@@ -785,128 +366,12 @@ Item {
                     width: 1000; height: 600
                     Binding on width { when: commonLoader.visible && secStage.width > 0; value: secStage.width; restoreMode: Binding.RestoreNone }
                     Binding on height { when: commonLoader.visible && secStage.height > 0; value: secStage.height; restoreMode: Binding.RestoreNone }
-                    sourceComponent: M3ScrollView {
-                    maxContentWidth: 1060
-                    centerContent: false
-                    paddingTop: 6; paddingHorizontal: 0
-
-                    Text { text: "语音识别与声学对轴"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width; implicitHeight: c1Col.implicitHeight + 8
-                        Column {
-                            id: c1Col; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            M3SettingRow {
-                                iconGlyph: Icons.mic; title: "默认语音识别引擎"
-                                M3ComboBox {
-                                    Layout.preferredWidth: 220
-                                    model: [
-                                        { value: "parakeet", label: "Parakeet TDT（推荐）" },
-                                        { value: "auto", label: "Auto 智能回退" },
-                                        { value: "qwen_asr", label: "Qwen3-ASR（多语种）" },
-                                        { value: "whisperx", label: "WhisperX" }
-                                    ]
-                                    currentValue: String(page.commonVals["ASR_ENGINE"] || "parakeet")
-                                    onActivated: function(v) { page.setCommonVal("ASR_ENGINE", v) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.tools; title: "Parakeet 运行后端"
-                                M3ComboBox {
-                                    Layout.preferredWidth: 220
-                                    model: [
-                                        { value: "onnx", label: "ONNX 原生 GPU（推荐）" },
-                                        { value: "wsl", label: "WSL NeMo 后端" },
-                                        { value: "auto", label: "自动选择" }
-                                    ]
-                                    currentValue: String(page.commonVals["PARAKEET_BACKEND"] || "onnx")
-                                    onActivated: function(v) { page.setCommonVal("PARAKEET_BACKEND", v) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.globe; title: "Parakeet 模型路由"
-                                M3ComboBox {
-                                    Layout.preferredWidth: 220
-                                    model: [
-                                        { value: "auto", label: "自动路由（英 v2 / 欧 v3）" },
-                                        { value: "v2", label: "Parakeet v2（英语专精）" },
-                                        { value: "v3", label: "Parakeet v3（25 语种）" }
-                                    ]
-                                    currentValue: String(page.commonVals["PARAKEET_MODEL"] || "auto")
-                                    onActivated: function(v) { page.setCommonVal("PARAKEET_MODEL", v) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.align; title: "启用 MFA 声学对轴"
-                                M3Switch { checked: ["1","true","yes","on"].indexOf(String(page.commonVals["MFA_ENABLED"] || "0").toLowerCase()) >= 0; onText: "开"; offText: "关"; onToggled: function(c) { page.setCommonVal("MFA_ENABLED", c ? "1" : "0") } }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.edit; title: "最大切窗时长（秒）"; description: "推荐 42，上限 55"; showDivider: false
-                                M3TextField { Layout.preferredWidth: 110; fieldHeight: 34; mono: true; clearable: false; text: String(page.commonVals["PARAKEET_MAX_CHUNK_SECONDS"] || "42"); onTextEdited: function(t) { page.setCommonVal("PARAKEET_MAX_CHUNK_SECONDS", t) } }
-                            }
-                        }
-                    }
-
-                    Text { text: "AI 翻译与成片输出"; font.family: Icons.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                    M3Card {
-                        width: parent.width; implicitHeight: c2Col.implicitHeight + 8
-                        Column {
-                            id: c2Col; anchors.left: parent.left; anchors.right: parent.right; y: 4
-                            M3SettingRow {
-                                iconGlyph: Icons.code; title: "语义翻译模式"
-                                M3ComboBox {
-                                    Layout.preferredWidth: 220
-                                    model: [
-                                        { value: "harness", label: "AI Harness 代理（推荐）" },
-                                        { value: "api", label: "LLM API 直连" }
-                                    ]
-                                    currentValue: String(page.commonVals["SEMANTIC_BACKEND"] || "harness")
-                                    onActivated: function(v) { page.setCommonVal("SEMANTIC_BACKEND", v) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.apps; title: "Harness CLI 厂商"
-                                M3ComboBox {
-                                    Layout.preferredWidth: 220
-                                    model: [
-                                        { value: "antigravity", label: "Antigravity (agy)" },
-                                        { value: "codex", label: "OpenAI Codex" },
-                                        { value: "deepseek", label: "DeepSeek (dsh)" }
-                                    ]
-                                    currentValue: String(page.commonVals["HARNESS_PROVIDER"] || "antigravity")
-                                    onActivated: function(v) { page.setCommonVal("HARNESS_PROVIDER", v) }
-                                }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.document; title: "Harness 单批句数"; description: "推荐 40"
-                                M3TextField { Layout.preferredWidth: 110; fieldHeight: 34; mono: true; clearable: false; text: String(page.commonVals["HARNESS_SENTENCE_PART_SIZE"] || "40"); onTextEdited: function(t) { page.setCommonVal("HARNESS_SENTENCE_PART_SIZE", t) } }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.video; title: "跳过视频硬压（仅出字幕）"
-                                M3Switch { checked: ["1","true","yes","on"].indexOf(String(page.commonVals["PIPELINE_SKIP_BURN"] || "0").toLowerCase()) >= 0; onText: "开"; offText: "关"; onToggled: function(c) { page.setCommonVal("PIPELINE_SKIP_BURN", c ? "1" : "0") } }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.sparkle; title: "自动执行独立校对"
-                                M3Switch { checked: ["1","true","yes","on"].indexOf(String(page.commonVals["PROOFREAD"] || "0").toLowerCase()) >= 0; onText: "开"; offText: "关"; onToggled: function(c) { page.setCommonVal("PROOFREAD", c ? "1" : "0") } }
-                            }
-                            M3SettingRow {
-                                iconGlyph: Icons.edit; title: "导出中文字幕标点清洗"; description: "自动去句末句号并将停顿逗号转空格（保留数字/网址）"; showDivider: false
-                                M3Switch { checked: ["1","true","yes","on"].indexOf(String(page.commonVals["ZH_PUNCTUATION_NORMALIZE"] || "0").toLowerCase()) >= 0; onText: "开"; offText: "关"; onToggled: function(c) { page.setCommonVal("ZH_PUNCTUATION_NORMALIZE", c ? "1" : "0") } }
-                            }
-                        }
-                    }
-
-                    RowLayout {
-                        width: parent.width
-                        Item { Layout.fillWidth: true }
-                        M3Button { text: "重新加载"; iconGlyph: Icons.sync; variant: "outlined"; buttonHeight: 36; onClicked: page.loadCommon() }
-                        M3Button { text: "保存常用设置"; iconGlyph: Icons.save; variant: "primary"; buttonHeight: 36; horizontalPadding: 18; onClicked: page.saveCommon() }
+                    sourceComponent: CommonSettingsSection {
+                        onEnvSaved: page.invalidateAdvancedEnv()
                     }
                 }
-                }
 
-                // ═══════════════════════════════════════════════
-                // SECTION 4: 字幕样式 (LAZY LOADER — SIDE-BY-SIDE GPU ASS STUDIO)
-                // ═══════════════════════════════════════════════
+                // SECTION 4: 字幕样式 (LAZY LOADER)
                 Loader {
                     id: stylesLoader
                     active: false
@@ -917,9 +382,7 @@ Item {
                     sourceComponent: AssStudioSection {}
                 }
 
-                // ═══════════════════════════════════════════════
-                // SECTION 5: 高级配置 (LAZY LOADER — .env GROUPS + CODE EDITOR)
-                // ═══════════════════════════════════════════════
+                // SECTION 5: 高级配置 (LAZY LOADER)
                 Loader {
                     id: advancedLoader
                     active: false
@@ -927,348 +390,13 @@ Item {
                     width: 1000; height: 600
                     Binding on width { when: advancedLoader.visible && secStage.width > 0; value: secStage.width; restoreMode: Binding.RestoreNone }
                     Binding on height { when: advancedLoader.visible && secStage.height > 0; value: secStage.height; restoreMode: Binding.RestoreNone }
-                    sourceComponent: ColumnLayout {
-                    spacing: 12
-
-                    function setCfgTexts(txt, exTxt) {
-                        cfgEditor.text = txt
-                        cfgExampleViewer.text = exTxt
-                    }
-                    function getCfgText() { return cfgEditor.text }
-                    function getRawEnvText() { return envRawEditor.text }
-                    function focusSearch() {
-                        if (page.advSubTab === "all_env") {
-                            if (page.envRawMode) envRawEditor.openFind()
-                            else envSearchField.focusAndSelect()
-                        } else {
-                            cfgEditor.openFind()
+                    sourceComponent: AdvancedSettingsSection {
+                        onEnvSaved: {
+                            if (commonLoader.item) commonLoader.item.loaded = false
+                            if (downloadLoader.item) downloadLoader.item.loaded = false
                         }
                     }
-                    Component.onCompleted: {
-                        if (page.currentCfgText.length > 0 || page.currentCfgExampleText.length > 0) {
-                            setCfgTexts(page.currentCfgText, page.currentCfgExampleText)
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 10
-                        M3SegmentedBar {
-                            barHeight: 32
-                            currentKey: page.advSubTab
-                            items: [{ key: "all_env", label: "全部 .env 参数" }, { key: "prompts", label: "提示词与配置文件" }]
-                            onSelectionChanged: function(k) {
-                                page.advSubTab = k
-                                if (k === "all_env" && !page.envLoaded) page.loadAllEnv()
-                                if (k === "prompts" && !page.cfgLoaded) page.loadCfgFiles()
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    // ── SUB-VIEW A: ALL .env PARAMETERS ──
-                    ColumnLayout {
-                        visible: page.advSubTab === "all_env"
-                        Layout.fillWidth: true; Layout.fillHeight: true
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: 8
-                            M3TextField {
-                                id: envSearchField
-                                Layout.fillWidth: true; fieldHeight: 34; leadingIcon: Icons.search
-                                placeholderText: "搜索 .env 配置键或说明…"
-                                enabled: !page.envRawMode
-                                onTextEdited: function(t) { page.envSearchText = t }
-                            }
-                            M3Button {
-                                text: page.envRawMode ? "返回表单视图" : "原始文本"; iconGlyph: Icons.code; buttonHeight: 34
-                                onClicked: page.envRawMode = !page.envRawMode
-                            }
-                            M3Button {
-                                text: "补齐缺失键"; iconGlyph: Icons.sync; buttonHeight: 34
-                                onClicked: { if (workbench.syncMissingEnv()) page.loadAllEnv() }
-                            }
-                            M3Button {
-                                text: "保存 .env"; iconGlyph: Icons.save; variant: "primary"; buttonHeight: 34
-                                onClicked: page.saveAllEnv()
-                            }
-                        }
-
-                        M3ScrollView {
-                            visible: !page.envRawMode
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            maxContentWidth: 99999; centerContent: false; paddingTop: 4; paddingHorizontal: 0; paddingBottom: 16
-
-                            Repeater {
-                                model: page.envGroups
-                                delegate: M3Card {
-                                    id: gCard
-                                    required property var modelData
-                                    required property int index
-                                    property var visFields: page.filteredFields(modelData.fields || [])
-                                    property bool expanded: page.isGroupExpanded(index)
-
-                                    visible: visFields.length > 0
-                                    width: parent.width
-                                    clip: true
-                                    implicitHeight: 54 + (expanded ? gBody.implicitHeight + 12 : 0)
-                                    Behavior on implicitHeight { NumberAnimation { duration: 240; easing.type: Easing.OutQuint } }
-
-                                    Item {
-                                        id: gHead
-                                        width: parent.width; height: 54
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 6; anchors.rightMargin: 6; anchors.topMargin: 4; anchors.bottomMargin: 4
-                                            radius: 10
-                                            color: themeBridge.surfaceHigh
-                                            opacity: ghMa.containsMouse ? (themeBridge.isDark ? 0.42 : 0.36) : 0.0
-                                            Behavior on opacity { NumberAnimation { duration: 110 } }
-                                        }
-                                        RowLayout {
-                                            anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; spacing: 12
-                                            Text { text: Icons.settings; font.family: Icons.iconFont; font.pixelSize: 14; color: themeBridge.primary }
-                                            Text { Layout.fillWidth: true; text: modelData.title || "配置组"; font.family: Icons.uiFont; font.pixelSize: 14; font.weight: Font.DemiBold; color: themeBridge.onSurface }
-                                            M3Pill { text: gCard.visFields.length + " 项"; tone: "neutral" }
-                                            Text {
-                                                text: Icons.chevronDown; font.family: Icons.iconFont; font.pixelSize: 11; color: themeBridge.onSurfaceVariant
-                                                rotation: gCard.expanded ? 180 : 0
-                                                Behavior on rotation { NumberAnimation { duration: 210; easing.type: Easing.OutQuint } }
-                                            }
-                                        }
-                                        MouseArea {
-                                            id: ghMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: page.toggleGroupExpanded(gCard.index)
-                                        }
-                                    }
-
-                                    Column {
-                                        id: gBody
-                                        anchors.top: gHead.bottom; anchors.left: parent.left; anchors.right: parent.right
-                                        visible: gCard.expanded
-
-                                        Repeater {
-                                            model: gCard.expanded ? gCard.visFields : []
-                                            delegate: Item {
-                                                required property var modelData
-                                                required property int index
-                                                property string fKey: String(modelData.key || "")
-                                                property string fType: String(modelData.type || "text")
-                                                property string curVal: String(page.envValues[fKey] !== undefined ? page.envValues[fKey] : (modelData.default || ""))
-
-                                                width: gBody.width
-                                                height: Math.max(54, fRow.implicitHeight + 16)
-
-                                                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.leftMargin: 18; anchors.rightMargin: 18; height: 1; color: themeBridge.outlineVariant; opacity: 0.45 }
-
-                                                RowLayout {
-                                                    id: fRow
-                                                    anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                                    anchors.leftMargin: 18; anchors.rightMargin: 18; spacing: 14
-
-                                                    ColumnLayout {
-                                                        Layout.fillWidth: true
-                                                        Layout.minimumWidth: 240
-                                                        spacing: 2
-                                                        RowLayout {
-                                                            Layout.fillWidth: true
-                                                            spacing: 8
-                                                            Text {
-                                                                text: modelData.label || fKey
-                                                                font.family: Icons.uiFont; font.pixelSize: 13; font.weight: Font.Medium
-                                                                color: themeBridge.onSurface
-                                                            }
-                                                            Text {
-                                                                visible: Boolean(modelData.label) && String(modelData.label) !== fKey
-                                                                Layout.fillWidth: true
-                                                                elide: Text.ElideRight
-                                                                text: fKey
-                                                                font.family: Icons.monoFont; font.pixelSize: 11
-                                                                color: themeBridge.onSurfaceVariant; opacity: 0.78
-                                                            }
-                                                        }
-                                                        Text {
-                                                            visible: String(modelData.description || "").length > 0
-                                                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                                                            text: String(modelData.description || "")
-                                                            font.family: Icons.uiFont; font.pixelSize: 12; color: themeBridge.onSurfaceVariant
-                                                        }
-                                                    }
-
-                                                    // Crisp fixed-width right control column for razor-sharp alignment
-                                                    Item {
-                                                        Layout.preferredWidth: page.width < 920 ? 230 : 320
-                                                        Layout.preferredHeight: 34
-                                                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-
-                                                        M3Switch {
-                                                            visible: fType === "boolean"
-                                                            anchors.right: parent.right
-                                                            anchors.verticalCenter: parent.verticalCenter
-                                                            checked: ["1","true","yes","on"].indexOf(curVal.toLowerCase()) >= 0
-                                                            onText: "开"; offText: "关"
-                                                            onToggled: function(c) { page.setEnvVal(fKey, c ? "1" : "0") }
-                                                        }
-
-                                                        M3ComboBox {
-                                                            visible: fType === "select"
-                                                            anchors.fill: parent
-                                                            comboHeight: 34
-                                                            model: modelData.options || []
-                                                            currentValue: curVal
-                                                            onActivated: function(v) { page.setEnvVal(fKey, v) }
-                                                        }
-
-                                                        RowLayout {
-                                                            visible: fType !== "boolean" && fType !== "select"
-                                                            anchors.fill: parent
-                                                            spacing: 6
-                                                            M3TextField {
-                                                                id: envTf
-                                                                Layout.fillWidth: true
-                                                                fieldHeight: 34
-                                                                secret: fType === "secret"
-                                                                mono: fType === "number" || fType === "path"
-                                                                text: curVal
-                                                                onTextEdited: function(t) { page.setEnvVal(fKey, t) }
-                                                            }
-                                                            M3Button {
-                                                                visible: fType === "path"
-                                                                buttonHeight: 34; iconGlyph: Icons.folder
-                                                                onClicked: {
-                                                                    var p = workbench.pickFile("选择路径", "所有文件 (*.*)", workbench.projectDir)
-                                                                    if (p) { envTf.text = p; page.setEnvVal(fKey, p) }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        M3CodeEditor {
-                            id: envRawEditor
-                            visible: page.envRawMode
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            text: page.envRawText
-                        }
-                    }
-
-                    // ── SUB-VIEW B: PROMPTS & CONFIG FILES SPLIT EDITOR ──
-                    RowLayout {
-                        visible: page.advSubTab === "prompts"
-                        Layout.fillWidth: true; Layout.fillHeight: true
-                        spacing: 14
-
-                        M3Card {
-                            Layout.fillHeight: true; Layout.preferredWidth: page.width < 920 ? 204 : 256
-                            cardRadius: 14
-
-                            ListView {
-                                id: cfgListView
-                                anchors.fill: parent; anchors.margins: 10
-                                clip: true; spacing: 4
-                                model: page.cfgFiles
-                                boundsBehavior: Flickable.StopAtBounds
-
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    property bool active: modelData.key === page.currentCfgKey
-                                    width: cfgListView.width; height: 50; radius: 9
-                                    color: active ? themeBridge.primaryContainer : (cfMa.containsMouse ? themeBridge.surfaceHigh : Qt.alpha(themeBridge.surfaceHigh, 0.0))
-                                    Behavior on color { ColorAnimation { duration: 110 } }
-
-                                    ColumnLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10; anchors.topMargin: 6; anchors.bottomMargin: 6
-                                        spacing: 2
-                                        Text {
-                                            Layout.fillWidth: true; elide: Text.ElideRight
-                                            text: (modelData.exists ? "● " : "○ ") + modelData.filename
-                                            font.family: Icons.monoFont; font.pixelSize: 12
-                                            font.weight: parent.parent.active ? Font.DemiBold : Font.Normal
-                                            color: parent.parent.active ? themeBridge.onPrimaryContainer : themeBridge.onSurface
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true; elide: Text.ElideRight
-                                            text: modelData.label || ""
-                                            font.family: Icons.uiFont; font.pixelSize: 12
-                                            color: parent.parent.active ? themeBridge.onPrimaryContainer : themeBridge.onSurfaceVariant
-                                        }
-                                    }
-                                    MouseArea {
-                                        id: cfMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: page.openCfgFile(modelData.key)
-                                    }
-                                }
-                            }
-                        }
-
-                        M3Card {
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            cardRadius: 14
-
-                            ColumnLayout {
-                                anchors.fill: parent; anchors.margins: 16; spacing: 10
-
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 8
-                                    ColumnLayout {
-                                        Layout.fillWidth: true; spacing: 2
-                                        Text {
-                                            Layout.fillWidth: true; elide: Text.ElideRight
-                                            text: (page.currentCfgMeta.filename || "选择左侧文件") + (page.currentCfgMeta.label ? (" · " + page.currentCfgMeta.label) : "")
-                                            font.family: Icons.uiFont; font.pixelSize: 14; font.weight: Font.DemiBold; color: themeBridge.onSurface
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true; elide: Text.ElideRight
-                                            text: String(page.currentCfgMeta.path || "")
-                                            font.family: Icons.monoFont; font.pixelSize: 11; color: themeBridge.onSurfaceVariant
-                                        }
-                                    }
-                                    M3Button {
-                                        text: page.width < 920 ? "" : "打开目录"
-                                        iconGlyph: Icons.folder; variant: "subtle"; buttonHeight: 32
-                                        tooltipDelay: 360; tooltipText: "在资源管理器中打开目录"
-                                        onClicked: workbench.openPathInExplorer(String(page.currentCfgMeta.path || ""))
-                                    }
-                                    M3Button {
-                                        text: "对照示例"; variant: "outlined"; buttonHeight: 32
-                                        checked: page.showExampleDiff
-                                        enabled: String(page.currentCfgMeta.example_content || "").length > 0
-                                        onClicked: page.showExampleDiff = !page.showExampleDiff
-                                    }
-                                    M3Button {
-                                        text: "恢复默认"; variant: "outlined"; buttonHeight: 32
-                                        enabled: !!page.currentCfgMeta.can_reset
-                                        onClicked: {
-                                            var r = workbench.resetConfigFile(page.currentCfgKey)
-                                            if (r && r.content !== undefined) cfgEditor.text = String(r.content)
-                                        }
-                                    }
-                                    M3Button {
-                                        text: "保存文件"; iconGlyph: Icons.save; variant: "primary"; buttonHeight: 32
-                                        onClicked: page.saveCurrentCfg()
-                                    }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true; Layout.fillHeight: true; spacing: 10
-                                    M3CodeEditor { id: cfgEditor; Layout.fillWidth: true; Layout.fillHeight: true }
-                                    M3CodeEditor {
-                                        id: cfgExampleViewer
-                                        visible: page.showExampleDiff
-                                        Layout.fillWidth: true; Layout.fillHeight: true
-                                        readOnly: true
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    onLoaded: page.applyPendingAdvAction()
                 }
             }
         }

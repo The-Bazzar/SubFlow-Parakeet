@@ -362,7 +362,6 @@ ColumnLayout {
                             horizontalAlignment: Text.AlignRight
                             font.family: Icons.monoFont
                             font.pixelSize: area.font.pixelSize
-                            renderType: Text.QtRendering
                             lineHeightMode: Text.ProportionalHeight
                             color: themeBridge.onSurfaceVariant
                             opacity: 0.62
@@ -392,7 +391,6 @@ ColumnLayout {
                         bottomPadding: 20
                         font.family: root.proseFont ? Icons.uiFont : Icons.monoFont
                         font.pixelSize: root.proseFont ? 14 : 12
-                        renderType: Text.QtRendering
                         color: themeBridge.consoleFg
                         selectionColor: themeBridge.primaryContainer
                         selectedTextColor: themeBridge.onPrimaryContainer

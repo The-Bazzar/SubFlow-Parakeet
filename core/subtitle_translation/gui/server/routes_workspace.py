@@ -1,0 +1,154 @@
+"""Workspace project scan, subtitle document CRUD, and artifact read/write routes."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from .. import workspace_api
+from ..workspace_api import ConflictError
+from .path_guard import resolve_scoped_existing_path, resolve_scoped_writable_file
+from .state import ServerState
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/workspace", tags=["workspace"])
+_JSON_EXTS = frozenset({".json"})
+
+
+class SaveSubtitlePayload(BaseModel):
+    path: str
+    expected_sha256: str
+    segments_patch: list[dict[str, Any]] = Field(default_factory=list)
+    reexport: bool = True
+
+
+class WriteArtifactPayload(BaseModel):
+    path: str
+    content: str
+    expected_sha256: str | None = None
+
+
+class OpenPathPayload(BaseModel):
+    path: str
+
+
+def _state(request: Request) -> ServerState:
+    return request.app.state.server_state
+
+
+@router.get("/projects")
+def list_projects(
+    request: Request,
+    only_standard: bool = Query(default=True),
+) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        return workspace_api.scan_projects(st.workspace_dir, only_standard=only_standard)
+    except OSError as exc:
+        logger.warning("Failed to scan workspace projects: %s", exc)
+        raise HTTPException(status_code=500, detail="扫描工作区项目失败") from exc
+
+
+@router.get("/subtitles")
+def load_subtitles(request: Request, path: str = Query(...)) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_existing_path(
+            path,
+            (st.workspace_dir, st.project_dir),
+            want_file=True,
+            allowed_exts=_JSON_EXTS,
+        )
+        return workspace_api.load_subtitle_document(scoped, st.project_dir)
+    except PermissionError as exc:
+        logger.warning("Blocked out-of-scope subtitle load: %s", exc)
+        raise HTTPException(status_code=403, detail="字幕文件路径不在工作区允许范围内") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="字幕文件不存在") from exc
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed to load subtitle document: %s", exc)
+        raise HTTPException(status_code=400, detail="无法解析该字幕文件") from exc
+
+
+@router.put("/subtitles")
+def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_existing_path(
+            payload.path,
+            (st.workspace_dir, st.project_dir),
+            want_file=True,
+            allowed_exts=_JSON_EXTS,
+        )
+        return workspace_api.save_subtitle_document(
+            scoped,
+            st.project_dir,
+            payload.expected_sha256,
+            payload.segments_patch,
+            reexport=payload.reexport,
+        )
+    except PermissionError as exc:
+        logger.warning("Blocked out-of-scope subtitle save: %s", exc)
+        raise HTTPException(status_code=403, detail="字幕文件路径不在工作区允许范围内") from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail="字幕文件在编辑期间已被外部修改，请刷新后重试") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="字幕文件不存在") from exc
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed to save subtitle document: %s", exc)
+        raise HTTPException(status_code=400, detail="保存字幕修改失败，请检查内容或时间轴格式") from exc
+
+
+@router.get("/artifact")
+def get_artifact(request: Request, path: str = Query(...)) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_existing_path(path, (st.workspace_dir, st.project_dir), want_file=True)
+        return workspace_api.read_artifact(scoped)
+    except PermissionError as exc:
+        logger.warning("Blocked artifact read: %s", exc)
+        raise HTTPException(status_code=403, detail="不允许访问该文件或路径超出工作区范围") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="文件不存在") from exc
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed to read artifact: %s", exc)
+        raise HTTPException(status_code=400, detail="读取附属文件失败") from exc
+
+
+@router.put("/artifact")
+def put_artifact(payload: WriteArtifactPayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_writable_file(payload.path, (st.workspace_dir, st.project_dir))
+        return workspace_api.write_artifact(
+            scoped,
+            payload.content,
+            expected_sha256=payload.expected_sha256,
+        )
+    except PermissionError as exc:
+        logger.warning("Blocked artifact write: %s", exc)
+        raise HTTPException(status_code=403, detail="该产物为只读或路径超出工作区范围") from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail="文件在编辑期间已被外部修改，请重新加载后再保存") from exc
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed to write artifact: %s", exc)
+        raise HTTPException(status_code=400, detail="保存附属文件失败") from exc
+
+
+@router.post("/open-path")
+def open_in_explorer(payload: OpenPathPayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        target = resolve_scoped_existing_path(payload.path, (st.workspace_dir, st.project_dir))
+    except PermissionError as exc:
+        logger.warning("Blocked out-of-scope open-path request: %s", exc)
+        raise HTTPException(status_code=404, detail="路径不存在或超出工作区允许范围") from exc
+    try:
+        workspace_api.open_in_file_manager(target)
+        return {"ok": True}
+    except OSError as exc:
+        logger.warning("Failed to open path in file manager: %s", exc)
+        raise HTTPException(status_code=500, detail="无法打开文件管理器") from exc

@@ -50,18 +50,53 @@ class SetupAndDocumentationTests(unittest.TestCase):
         self.assertTrue((package_examples / "template.ass.example").is_file())
 
     def test_docs_describe_the_python_cli_and_resource_invariants(self):
-        docs_to_check = ["README.md"]
-        if (ROOT / "AGENTS.md").is_file():
-            docs_to_check.insert(0, "AGENTS.md")
-        for name in docs_to_check:
-            content = (ROOT / name).read_text(encoding="utf-8")
-            with self.subTest(document=name):
-                self.assertIn("subtitle-translation pipeline", content)
-                self.assertIn("max(1, (os.cpu_count() or 1) // 4)", content)
-                self.assertIn("WhisperX", content)
-                self.assertIn(".json", content)
-                self.assertIn("glossary", content)
-                self.assertIn("Ctrl+C", content)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for token in (
+            "subtitle-translation pipeline",
+            "Parakeet",
+            "WhisperX",
+            ".json",
+            "glossary",
+            "llms.txt",
+            "skills/subflow-parakeet/SKILL.md",
+        ):
+            with self.subTest(document="README.md", token=token):
+                self.assertIn(token, readme)
+
+        readme_en_path = ROOT / "README_EN.md"
+        if readme_en_path.is_file():
+            readme_en = readme_en_path.read_text(encoding="utf-8")
+            for token in (
+                "subtitle-translation pipeline",
+                "Parakeet",
+                "WhisperX",
+                ".json",
+                "llms.txt",
+                "skills/subflow-parakeet/SKILL.md",
+            ):
+                with self.subTest(document="README_EN.md", token=token):
+                    self.assertIn(token, readme_en)
+
+        llms_path = ROOT / "llms.txt"
+        if llms_path.is_file():
+            llms_text = llms_path.read_text(encoding="utf-8")
+            self.assertIn("subtitle-translation pipeline", llms_text)
+            self.assertIn("skills/subflow-parakeet/SKILL.md", llms_text)
+
+        agents_path = ROOT / "AGENTS.md"
+        if agents_path.is_file():
+            agents = agents_path.read_text(encoding="utf-8")
+            for token in (
+                "subtitle-translation pipeline",
+                "max(1, (os.cpu_count() or 1) // 4)",
+                "WhisperX",
+                ".json",
+                "glossary",
+                "Ctrl+C",
+            ):
+                with self.subTest(document="AGENTS.md", token=token):
+                    self.assertIn(token, agents)
+
         migration_path = ROOT / "MIGRATION.md"
         if migration_path.is_file():
             migration = migration_path.read_text(encoding="utf-8")

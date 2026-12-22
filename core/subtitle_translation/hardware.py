@@ -380,12 +380,19 @@ def run_doctor(project_dir: Path, workspace_dir: Path | None = None) -> dict[str
         "detail": f"Python {platform.python_version()} ({sys.executable})",
     })
 
-    has_pyside = importlib.util.find_spec("PySide6") is not None
+    has_v4_server = (
+        importlib.util.find_spec("fastapi") is not None
+        and importlib.util.find_spec("uvicorn") is not None
+    )
     checks.append({
         "name": "desktop_ui",
         "ok": True,
-        "status": "ok" if has_pyside else "optional_missing",
-        "detail": "PySide6 (Qt Quick 原生桌面) 已安装" if has_pyside else "未安装 PySide6（可使用 CLI / Web 工作台，或安装 --extra desktop）",
+        "status": "ok" if has_v4_server else "optional_missing",
+        "detail": (
+            "v4 桌面后端 (FastAPI + Uvicorn) 已就绪"
+            if has_v4_server
+            else "未安装 v4 桌面后端依赖（纯 CLI 可正常使用，安装桌面后端请运行 `uv sync --extra desktop`）"
+        ),
     })
 
     checks.append(_check_tool("uv", ["--version"], required=False, hint="https://astral.sh/uv"))

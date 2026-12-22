@@ -1,0 +1,534 @@
+import * as React from "react";
+import {
+  Cpu,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  Mic,
+  RefreshCw,
+  Sliders,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { getPlatform } from "@/lib/platform";
+import type { ModelOption, ToolInfo } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+
+const PROVIDER_LABELS: Record<string, string> = {
+  gemini: "Google Gemini",
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  llama: "Ollama (本地)",
+};
+
+export function EnvironmentSection() {
+  const api = useWorkbenchStore((s) => s.api);
+  const settings = useWorkbenchStore((s) => s.settings);
+  const health = useWorkbenchStore((s) => s.health);
+  const healthLoading = useWorkbenchStore((s) => s.healthLoading);
+  const toolUpdateProgress = useWorkbenchStore((s) => s.toolUpdateProgress);
+  const toolsVersionTick = useWorkbenchStore((s) => s.toolsVersionTick);
+  const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
+  const pickWorkspaceDir = useWorkbenchStore((s) => s.pickWorkspaceDir);
+  const pickProjectDir = useWorkbenchStore((s) => s.pickProjectDir);
+  const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
+  const setTab = useWorkbenchStore((s) => s.setTab);
+
+  const [envVals, setEnvVals] = React.useState<Record<string, string>>({});
+  const [providers, setProviders] = React.useState<Record<string, Record<string, unknown>>>({});
+  const [models, setModels] = React.useState<ModelOption[]>([]);
+  const [modelSource, setModelSource] = React.useState("");
+  const [defaultModelHint, setDefaultModelHint] = React.useState("");
+  const [modelsLoading, setModelsLoading] = React.useState(false);
+  const [customModel, setCustomModel] = React.useState("");
+  const [tools, setTools] = React.useState<ToolInfo[]>([]);
+  const [toolsLoaded, setToolsLoaded] = React.useState(false);
+  const [checkingTools, setCheckingTools] = React.useState(false);
+
+  const loadConfigAndTools = React.useCallback(async () => {
+    if (!api) return;
+    const [envRes, provRes, toolRes] = await Promise.all([
+      api.getEnvConfig().catch(() => ({ values: {} as Record<string, string> })),
+      api.getProviders().catch(() => ({ providers: {}, example: {} })),
+      api.listTools().catch(() => ({ tools: [] as ToolInfo[] })),
+    ]);
+    const vals = envRes.values || {};
+    const mergedProviders: Record<string, Record<string, unknown>> =
+      provRes && Object.keys(provRes.providers || {}).length > 0
+        ? provRes.providers
+        : provRes?.example || {};
+    const provKey = (vals.TRANSLATE_PROVIDER || "gemini").toLowerCase();
+    const provDefault = String(mergedProviders[provKey]?.default_model || "");
+    setEnvVals(vals);
+    setProviders(mergedProviders);
+    setTools(toolRes.tools || []);
+    setToolsLoaded(true);
+    setDefaultModelHint(provDefault);
+    setCustomModel(vals.TRANSLATE_MODEL || provDefault);
+  }, [api]);
+
+  React.useEffect(() => {
+    void loadConfigAndTools();
+  }, [loadConfigAndTools]);
+
+  // Automatically re-read local tool versions when any background tool update finishes
+  React.useEffect(() => {
+    if (!api || toolsVersionTick === 0) return;
+    void api
+      .listTools()
+      .then((res) => {
+        setTools(res.tools || []);
+        setToolsLoaded(true);
+      })
+      .catch(() => {});
+  }, [api, toolsVersionTick]);
+
+  const semanticBackend = (envVals.SEMANTIC_BACKEND || health?.harness?.backend || "harness").toLowerCase();
+  const harnessProvider = (envVals.HARNESS_PROVIDER || health?.harness?.provider || "antigravity").toLowerCase();
+  const engineKey = semanticBackend === "api" ? "api" : `harness:${harnessProvider}`;
+  const activeApiProvider = (envVals.TRANSLATE_PROVIDER || "gemini").toLowerCase();
+
+  const fetchModels = React.useCallback(
+    async (providerName: string, force = false) => {
+      if (!api || !providerName) return;
+      setModelsLoading(true);
+      try {
+        const res = await api.discoverModels(providerName, force);
+        const list = res.models || [];
+        setModels(list);
+        setModelSource(res.source_label || res.source || "");
+        const fallbackDef = res.current_model || res.default_model || list[0]?.id || "";
+        if (fallbackDef) {
+          setDefaultModelHint(res.default_model || fallbackDef);
+          setCustomModel((cur) => cur.trim() || fallbackDef);
+        }
+        if (force) toast.success(`已拉取 ${providerName} 共 ${list.length} 个可用模型`);
+      } catch {
+        // ignore
+      } finally {
+        setModelsLoading(false);
+      }
+    },
+    [api]
+  );
+
+  React.useEffect(() => {
+    if (semanticBackend === "api") {
+      void fetchModels(activeApiProvider, false);
+    }
+  }, [semanticBackend, activeApiProvider, fetchModels]);
+
+  const handleEngineSwitch = async (nextKey: string) => {
+    if (!api) return;
+    const updates: Record<string, string> =
+      nextKey === "api"
+        ? { SEMANTIC_BACKEND: "api" }
+        : { SEMANTIC_BACKEND: "harness", HARNESS_PROVIDER: nextKey.replace("harness:", "") };
+    await api.saveEnvConfig({ updates });
+    setEnvVals((p) => ({ ...p, ...updates }));
+    void refreshHealth();
+    toast.success("翻译引擎配置已更新");
+  };
+
+  const handleProviderChange = async (providerName: string) => {
+    if (!api) return;
+    const defModel = String(providers[providerName]?.default_model || "");
+    const updates: Record<string, string> = { TRANSLATE_PROVIDER: providerName, TRANSLATE_MODEL: defModel };
+    await api.saveEnvConfig({ updates });
+    setEnvVals((p) => ({ ...p, ...updates }));
+    setCustomModel(defModel);
+    void fetchModels(providerName, false);
+    void refreshHealth();
+  };
+
+  const handleModelApply = async (modelId: string) => {
+    if (!api || !modelId.trim()) return;
+    const clean = modelId.trim();
+    await api.saveEnvConfig({ updates: { TRANSLATE_MODEL: clean } });
+    setEnvVals((p) => ({ ...p, TRANSLATE_MODEL: clean }));
+    setCustomModel(clean);
+    toast.success(`当前翻译模型已切换为 ${clean}`);
+  };
+
+  const submitSetup = async (cmd: string, params: Record<string, unknown> = {}) => {
+    if (!api) return;
+    await api.submitJob(cmd, params, {});
+    await refreshJobs();
+    setTab("deck");
+    toast.info(`已启动后台安装任务：${cmd}`);
+  };
+
+  const handleCheckUpdates = async () => {
+    if (!api) return;
+    setCheckingTools(true);
+    try {
+      const res = await api.checkToolUpdates();
+      setTools(res.tools || []);
+      toast.success("工具版本检查完成");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingTools(false);
+    }
+  };
+
+  const pkOk = Boolean(health?.parakeet?.ok);
+  const mfaOk = Boolean(health?.mfa?.ready);
+  const harnessCliOk = Boolean(health?.harness?.active_cli?.ok);
+  const gpuOk = Boolean(health?.gpu?.hevc_nvenc || health?.gpu?.ok);
+  const providerKeys = Object.keys(providers).length > 0 ? Object.keys(providers) : Object.keys(PROVIDER_LABELS);
+
+  return (
+    <div className="flex flex-col gap-5 pb-8">
+      {/* Workspace & Project Dirs */}
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[14px] font-semibold text-ink">工作目录</h3>
+          <Button variant="outline" size="xs" disabled={healthLoading} onClick={() => void refreshHealth()}>
+            <RefreshCw className={cn("size-3.5", healthLoading ? "animate-spin" : "")} />
+            {healthLoading ? "探测中..." : "重新探测环境"}
+          </Button>
+        </div>
+        <Card className="divide-y divide-line">
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-medium text-ink">输出工作区目录</div>
+              <div className="truncate font-mono text-xs text-ink-muted">{settings?.workspace_dir || "-"}</div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                variant="ghost"
+                size="iconSm"
+                onClick={() => settings?.workspace_dir && void getPlatform().openInExplorer(settings.workspace_dir)}
+              >
+                <FolderOpen className="size-3.5" />
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void pickWorkspaceDir()}>
+                更改工作区
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-medium text-ink">配置根目录 (--project-dir)</div>
+              <div className="truncate font-mono text-xs text-ink-muted">{settings?.project_dir || "-"}</div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                variant="ghost"
+                size="iconSm"
+                onClick={() => settings?.project_dir && void getPlatform().openInExplorer(settings.project_dir)}
+              >
+                <FolderOpen className="size-3.5" />
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void pickProjectDir()}>
+                更改配置目录
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </section>
+
+      {/* ASR & MFA & GPU */}
+      <section className="flex flex-col gap-2.5">
+        <h3 className="text-[14px] font-semibold text-ink">语音识别、声学对轴与硬件</h3>
+        <Card className="divide-y divide-line">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent shrink-0">
+                <Mic className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-ink">ASR 语音识别 (Parakeet / Qwen3)</div>
+                <div className="truncate text-xs text-ink-muted">
+                  {String(health?.parakeet?.detail || (pkOk ? `${health?.parakeet?.engine || "parakeet"} (${health?.parakeet?.backend || "onnx"})` : "点击右上角重新探测"))}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge tone={pkOk ? "ok" : "warn"} dot>
+                {pkOk ? "就绪" : "待安装"}
+              </Badge>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => void submitSetup("setup-asr", { provider: "parakeet", device: "cuda" })}
+              >
+                安装 / 修复 Parakeet
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => void submitSetup("setup-asr", { provider: "qwen_asr", device: "cuda" })}
+              >
+                安装 Qwen3-ASR
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
+                <Sliders className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-ink">MFA 声学对轴</div>
+                <div className="truncate text-xs text-ink-muted">
+                  {String(health?.mfa?.detail || "可选：英文词级强制对齐")}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge tone={mfaOk ? "ok" : "warn"} dot>
+                {mfaOk ? "就绪" : "未就绪"}
+              </Badge>
+              <Button variant="outline" size="xs" onClick={() => void submitSetup("setup-mfa")}>
+                安装 / 修复 MFA
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
+                <Cpu className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-ink">GPU 与视频硬编</div>
+                <div className="truncate text-xs text-ink-muted">
+                  {String(health?.gpu?.version || health?.gpu?.detail || "正在探测 GPU...")}
+                </div>
+              </div>
+            </div>
+            <Badge tone={gpuOk ? "ok" : "neutral"} dot>
+              {health?.gpu?.hevc_nvenc ? "HEVC NVENC" : gpuOk ? "GPU 就绪" : "CPU"}
+            </Badge>
+          </div>
+        </Card>
+      </section>
+
+      {/* AI Translation Engine & Live Model Discovery */}
+      <section className="flex flex-col gap-2.5">
+        <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎与模型在线发现</h3>
+        <Card className="p-4 flex flex-col gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                <Sparkles className="size-4" />
+              </div>
+              <div>
+                <div className="text-[13.5px] font-medium text-ink">翻译执行方式</div>
+                <div className="text-xs text-ink-muted">支持本机已登录 AI Harness CLI，或直连任意 OpenAI / Gemini / DeepSeek 接口</div>
+              </div>
+            </div>
+
+            <Select value={engineKey} onValueChange={(v) => void handleEngineSwitch(v)}>
+              <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="harness:antigravity">AI Harness · Antigravity (agy)</SelectItem>
+                  <SelectItem value="harness:codex">AI Harness · OpenAI Codex</SelectItem>
+                  <SelectItem value="harness:deepseek">AI Harness · DeepSeek (dsh)</SelectItem>
+                  <SelectItem value="api">LLM API 直连（Gemini / DeepSeek / OpenAI）</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {semanticBackend === "api" ? (
+            <div className="rounded-xl border border-line bg-canvas/60 p-3.5 flex flex-col gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-ink-muted">API 提供商</label>
+                  <Select value={activeApiProvider} onValueChange={(v) => void handleProviderChange(v)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {providerKeys.map((k) => (
+                          <SelectItem key={k} value={k}>
+                            {PROVIDER_LABELS[k] || k}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs text-ink-muted">
+                      当前翻译模型 {modelSource ? `(${modelSource})` : ""}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void fetchModels(activeApiProvider, true)}
+                      className="inline-flex items-center gap-1 text-[11px] text-accent-ink hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className={cn("size-3", modelsLoading ? "animate-spin" : "")} />
+                      在线刷新模型
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {models.length > 0 ? (
+                      <Select
+                        value={
+                          models.some((m) => m.id === (customModel || defaultModelHint))
+                            ? customModel || defaultModelHint
+                            : "__custom__"
+                        }
+                        onValueChange={(v) => {
+                          if (v !== "__custom__") void handleModelApply(v);
+                        }}
+                      >
+                        <SelectTrigger className="flex-1"><SelectValue placeholder="选择在线模型" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {models.slice(0, 60).map((m) => (
+                              <SelectItem key={m.id} value={m.id}>
+                                {m.label || m.id}
+                              </SelectItem>
+                            ))}
+                            <SelectItem value="__custom__">自定义模型 ID（在下方输入）</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={customModel}
+                  onChange={(e) => setCustomModel(e.target.value)}
+                  placeholder="可直接输入任意最新模型 ID，如 gemini-3.8-flash / deepseek-v4.1-flash"
+                  mono
+                  className="flex-1"
+                />
+                <Button variant="primary" size="sm" onClick={() => void handleModelApply(customModel)}>
+                  应用模型
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openSettingsSection("advanced", { cfgKey: "providers" })}
+                >
+                  编辑 providers.json
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openSettingsSection("advanced", { envSearch: "API_KEY" })}
+                >
+                  配置 API Key
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5 text-xs text-ink-muted">
+              <span>
+                当前 Harness：{harnessProvider.toUpperCase()} ·{" "}
+                {harnessCliOk
+                  ? `CLI 已就绪 (${health?.harness?.active_cli?.version || "OK"})`
+                  : String(health?.harness?.active_cli?.detail || "未检测到 CLI，请在终端安装登录或切换至 LLM API 直连")}
+              </span>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => openSettingsSection("advanced", { envSearch: "HARNESS" })}
+              >
+                <ExternalLink className="size-3" />
+                查看 Harness 参数
+              </Button>
+            </div>
+          )}
+        </Card>
+      </section>
+
+      {/* Media Tools Updater */}
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[14px] font-semibold text-ink">媒体工具版本与在线更新</h3>
+          <Button variant="outline" size="xs" disabled={checkingTools} onClick={() => void handleCheckUpdates()}>
+            <RefreshCw className={cn("size-3.5", checkingTools ? "animate-spin" : "")} />
+            {checkingTools ? "检查更新中..." : "检查最新版本"}
+          </Button>
+        </div>
+        <Card className="divide-y divide-line">
+          {!toolsLoaded ? (
+            <div className="px-4 py-6 text-center text-xs text-ink-subtle">正在读取本地工具信息...</div>
+          ) : tools.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-ink-subtle">暂未获取到本地媒体工具信息，可点击右上角「检查最新版本」重试</div>
+          ) : (
+            tools.map((t) => {
+              const prog = toolUpdateProgress[t.id];
+              return (
+                <div key={t.id} className="flex flex-col gap-2 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
+                        <Wrench className="size-3.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13.5px] font-medium text-ink">{t.name || t.id}</span>
+                          <span className="font-mono text-xs text-ink-muted">{t.currentVersion || (t.installed ? "已安装" : "未安装")}</span>
+                          {t.originLabel && t.installed ? (
+                            <Badge tone="neutral">{t.originLabel}</Badge>
+                          ) : null}
+                          {t.updateAvailable && t.latestVersion ? (
+                            <Badge tone="accent">可更新 → {t.latestVersion}</Badge>
+                          ) : null}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-ink-subtle">
+                          {t.path || t.description || "未检测到路径"}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      variant={t.updateAvailable || !t.installed ? "tonal" : "outline"}
+                      size="xs"
+                      disabled={Boolean(prog?.running)}
+                      onClick={async () => {
+                        if (!api) return;
+                        await api.updateTool(t.id, false);
+                        toast.info(`已开始后台安装/更新 ${t.name || t.id}`);
+                      }}
+                    >
+                      <Download className="size-3" />
+                      {prog?.running ? `更新中 ${prog.percent}%` : t.installed ? "更新" : "一键安装"}
+                    </Button>
+                  </div>
+                  {prog?.running ? (
+                    <div className="flex flex-col gap-1 pl-11">
+                      <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                        <span className="truncate">{prog.message}</span>
+                        <span className="font-mono tabular-nums">{prog.percent}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+                        <div
+                          className="h-full rounded-full bg-accent transition-[width] duration-200"
+                          style={{ width: `${Math.max(4, prog.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </Card>
+      </section>
+    </div>
+  );
+}

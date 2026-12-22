@@ -45,7 +45,9 @@ fi
 
 cd "$PROJECT_ROOT"
 SYNC_ARGS=(sync --inexact)
-"$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1 && SYNC_ARGS+=(--extra desktop)
+if "$PYTHON_BIN" -c "import fastapi" >/dev/null 2>&1; then
+    SYNC_ARGS+=(--extra desktop)
+fi
 "$PYTHON_BIN" -c "import whisperx" >/dev/null 2>&1 && SYNC_ARGS+=(--extra asr)
 uv "${SYNC_ARGS[@]}"
 

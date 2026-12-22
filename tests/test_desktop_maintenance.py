@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from subtitle_translation.desktop_app.maintenance import (
+from subtitle_translation.gui.maintenance import (
     APP_USER_MODEL_ID,
     collect_app_info,
     desktop_crash_log_file,
@@ -21,8 +21,9 @@ from subtitle_translation.desktop_app.maintenance import (
     redact_secrets,
     reset_ui_settings,
     run_desktop_cli,
+    run_self_check,
 )
-from subtitle_translation.desktop_app.settings import (
+from subtitle_translation.gui.settings import (
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
     DesktopSettings,

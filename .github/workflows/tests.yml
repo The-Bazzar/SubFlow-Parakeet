@@ -5,19 +5,21 @@ on:
     branches:
       - main
       - master
-      - 'preview/**'
   pull_request:
     branches:
       - main
       - master
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 env:
   PYTHONUTF8: '1'
-  QT_QPA_PLATFORM: 'offscreen'
 
 jobs:
   unittest:
@@ -44,13 +46,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install project dependencies (Windows/macOS with desktop extra)
-        if: runner.os != 'Linux'
+      - name: Install project dependencies (core + v4 desktop server)
         run: uv sync --inexact --extra desktop
-
-      - name: Install project dependencies (Linux headless)
-        if: runner.os == 'Linux'
-        run: uv sync --inexact
 
       - name: Validate bash wrappers
         if: runner.os != 'Windows'
@@ -79,3 +76,31 @@ jobs:
 
       - name: Run unittest suite
         run: uv run python -m unittest discover -s tests -q
+
+  frontend-v4:
+    name: Desktop v4 Frontend Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: apps/desktop-v4/pnpm-lock.yaml
+
+      - name: Install dependencies & verify v4 UI
+        working-directory: apps/desktop-v4
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run test
+          pnpm run build:renderer

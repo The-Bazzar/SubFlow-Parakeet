@@ -1,0 +1,246 @@
+"""Shared runtime state and WebSocket event fan-out hub for the v4 local daemon."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import queue
+import secrets
+import threading
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .. import config_api
+from ..jobs import JobManager, default_gui_state_dir
+from ..settings import (
+    DesktopSettings,
+    clamp_ui_zoom,
+    load_desktop_settings,
+    resolve_default_workspace,
+    save_desktop_settings,
+)
+from ..theme import normalize_theme_mode, read_windows_system_accent
+from .path_guard import validate_local_directory
+
+logger = logging.getLogger(__name__)
+
+
+class ServerState:
+    """Thread-safe container shared across FastAPI route modules."""
+
+    def __init__(
+        self,
+        *,
+        project_dir: Path,
+        workspace_dir: Path | None = None,
+        token: str | None = None,
+        state_dir: Path | None = None,
+        persist_settings: bool = True,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.token = token or secrets.token_urlsafe(32)
+        self.persist_settings = persist_settings
+        self.settings: DesktopSettings = load_desktop_settings()
+
+        resolved_project = Path(project_dir).expanduser().resolve()
+        self.project_dir: Path = resolved_project
+        self.workspace_dir: Path = resolve_default_workspace(resolved_project, workspace_dir)
+        os.environ["SUBTITLE_TRANSLATION_PROJECT_DIR"] = str(self.project_dir)
+
+        self.settings.project_dir = str(self.project_dir)
+        self.settings.workspace_dir = str(self.workspace_dir)
+
+        effective_state_dir = state_dir or default_gui_state_dir()
+        self.job_manager = JobManager(state_dir=effective_state_dir)
+
+        self.health_snapshot: dict[str, Any] = {}
+        self.health_loading: bool = False
+        self._health_thread: threading.Thread | None = None
+
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ws_clients: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._job_sub: queue.Queue[dict[str, Any]] | None = None
+        self._bridge_stop = threading.Event()
+        self._bridge_thread: threading.Thread | None = None
+        self._shutdown_requested = threading.Event()
+        self._uvicorn_server: Any = None
+
+    def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind the running asyncio loop and start forwarding JobManager events."""
+        with self._lock:
+            self._loop = loop
+            if self._bridge_thread is not None and self._bridge_thread.is_alive():
+                return
+            self._bridge_stop.clear()
+            self._job_sub = self.job_manager.subscribe()
+            self._bridge_thread = threading.Thread(
+                target=self._job_event_pump,
+                name="v4-job-event-pump",
+                daemon=True,
+            )
+            self._bridge_thread.start()
+
+    def detach_and_shutdown(self) -> None:
+        """Stop background pump and gracefully shut down JobManager."""
+        self._shutdown_requested.set()
+        self._bridge_stop.set()
+        with self._lock:
+            sub = self._job_sub
+            self._job_sub = None
+        if sub is not None:
+            try:
+                sub.put_nowait({"type": "_stop"})
+            except queue.Full:
+                logger.debug("Job event stop sentinel queue full")
+            self.job_manager.unsubscribe(sub)
+        self.job_manager.shutdown()
+
+    def request_server_exit(self) -> None:
+        """Ask the running uvicorn server (if attached) to exit cleanly and drop open WS clients."""
+        self._shutdown_requested.set()
+        self.broadcast({"type": "_shutdown"})
+        srv = self._uvicorn_server
+        if srv is not None:
+            srv.should_exit = True
+
+    def register_ws_client(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+        with self._lock:
+            self._ws_clients.add(q)
+        return q
+
+    def unregister_ws_client(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        with self._lock:
+            self._ws_clients.discard(q)
+
+    def broadcast(self, event: dict[str, Any]) -> None:
+        """Thread-safe non-blocking push to every connected WebSocket subscriber."""
+        with self._lock:
+            loop = self._loop
+            clients = list(self._ws_clients)
+        if loop is None or loop.is_closed() or not clients:
+            return
+
+        def _deliver() -> None:
+            for client_q in clients:
+                try:
+                    client_q.put_nowait(event)
+                except asyncio.QueueFull:
+                    try:
+                        client_q.get_nowait()
+                        client_q.put_nowait(event)
+                    except (asyncio.QueueEmpty, asyncio.QueueFull):
+                        logger.debug("Dropped overflow WS event for slow client")
+
+        try:
+            loop.call_soon_threadsafe(_deliver)
+        except RuntimeError:
+            logger.debug("Skipped WS broadcast after event loop closed")
+
+    def _job_event_pump(self) -> None:
+        sub = self._job_sub
+        if sub is None:
+            return
+        while not self._bridge_stop.is_set():
+            try:
+                raw = sub.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if not isinstance(raw, dict) or raw.get("type") == "_stop":
+                break
+            ev_type = str(raw.get("type") or raw.get("event") or "job_event")
+            payload = dict(raw)
+            payload["type"] = ev_type
+            job_id = str(payload.get("job_id") or "")
+            if job_id:
+                prog = self.job_manager.get_job_progress(job_id)
+                if prog is not None:
+                    payload["progress"] = prog
+            self.broadcast(payload)
+
+    def trigger_health_refresh(self) -> bool:
+        """Run inspect_environment on a background thread and broadcast partial/final updates."""
+        with self._lock:
+            if self.health_loading and self._health_thread and self._health_thread.is_alive():
+                return False
+            self.health_loading = True
+            proj = self.project_dir
+            ws = self.workspace_dir
+
+        self.broadcast({"type": "health_loading", "loading": True})
+
+        def _worker() -> None:
+            def _on_partial(partial: dict[str, Any]) -> None:
+                with self._lock:
+                    self.health_snapshot = dict(partial)
+                self.broadcast({"type": "health_updated", "loading": True, "data": partial})
+
+            try:
+                result = config_api.inspect_environment(proj, ws, on_partial=_on_partial)
+                with self._lock:
+                    self.health_snapshot = dict(result)
+                    self.health_loading = False
+                self.broadcast({"type": "health_updated", "loading": False, "data": result})
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning("Environment health refresh failed: %s", exc)
+                with self._lock:
+                    self.health_loading = False
+                self.broadcast({"type": "health_updated", "loading": False, "error": str(exc)})
+
+        t = threading.Thread(target=_worker, name="v4-health-probe", daemon=True)
+        with self._lock:
+            self._health_thread = t
+        t.start()
+        return True
+
+    def settings_dict(self) -> dict[str, Any]:
+        with self._lock:
+            data = asdict(self.settings)
+            data["project_dir"] = str(self.project_dir)
+            data["workspace_dir"] = str(self.workspace_dir)
+            data["windows_accent"] = read_windows_system_accent()
+            return data
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "workspace_dir" in patch and patch["workspace_dir"]:
+                cand = validate_local_directory(str(patch["workspace_dir"]))
+                self.workspace_dir = cand
+                self.settings.workspace_dir = str(cand)
+            if "project_dir" in patch and patch["project_dir"]:
+                cand = validate_local_directory(str(patch["project_dir"]))
+                self.project_dir = cand
+                self.settings.project_dir = str(cand)
+                os.environ["SUBTITLE_TRANSLATION_PROJECT_DIR"] = str(cand)
+            if "theme" in patch:
+                self.settings.theme = normalize_theme_mode(str(patch["theme"]))
+            if "accent_preset" in patch:
+                self.settings.accent_preset = str(patch["accent_preset"] or "google_blue")
+            if "ui_font" in patch:
+                self.settings.ui_font = str(patch["ui_font"] or "auto")
+            if "mono_font" in patch:
+                self.settings.mono_font = str(patch["mono_font"] or "auto")
+            if "ui_zoom" in patch:
+                self.settings.ui_zoom = clamp_ui_zoom(patch["ui_zoom"], self.settings.ui_zoom)
+            if "minimize_to_tray" in patch:
+                self.settings.minimize_to_tray = bool(patch["minimize_to_tray"])
+            if "auto_scroll_logs" in patch:
+                self.settings.auto_scroll_logs = bool(patch["auto_scroll_logs"])
+            if "window_width" in patch and patch["window_width"]:
+                self.settings.window_width = max(860, int(patch["window_width"]))
+            if "window_height" in patch and patch["window_height"]:
+                self.settings.window_height = max(580, int(patch["window_height"]))
+            if "window_x" in patch:
+                self.settings.window_x = None if patch["window_x"] is None else int(patch["window_x"])
+            if "window_y" in patch:
+                self.settings.window_y = None if patch["window_y"] is None else int(patch["window_y"])
+            if "window_maximized" in patch:
+                self.settings.window_maximized = bool(patch["window_maximized"])
+            if self.persist_settings:
+                save_desktop_settings(self.settings)
+            snapshot = self.settings_dict()
+
+        self.broadcast({"type": "settings_updated", "data": snapshot})
+        return snapshot

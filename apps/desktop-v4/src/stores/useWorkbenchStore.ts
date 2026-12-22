@@ -1,0 +1,505 @@
+import { create } from "zustand";
+import { toast } from "sonner";
+import { SubFlowApiClient } from "@/lib/api";
+import { applyFontVariables } from "@/lib/fonts";
+import { getPlatform } from "@/lib/platform";
+import { applyThemeAndAccent } from "@/lib/theme";
+import type {
+  DesktopSettings,
+  JobProgress,
+  JobRecord,
+  LocalFontEntry,
+  LogLine,
+  NavTab,
+  ProjectSummary,
+  SettingsSection,
+} from "@/lib/types";
+
+const ZOOM_STEPS = [0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.35, 1.5];
+
+interface DroppedPayload {
+  kind: "single" | "batch" | "json" | "ass";
+  value: string;
+  ts: number;
+}
+
+export interface ToolUpdateProgress {
+  percent: number;
+  message: string;
+  running: boolean;
+}
+
+export interface UnsavedGuardRequest {
+  title: string;
+  description: string;
+  saveLabel?: string;
+  discardLabel?: string;
+  onSave?: () => Promise<boolean>;
+  onDiscard: () => void;
+}
+
+interface WorkbenchState {
+  api: SubFlowApiClient | null;
+  ready: boolean;
+  bootError: string | null;
+  appVersion: string;
+  wsConnected: boolean;
+
+  activeTab: NavTab;
+  settingsSection: SettingsSection;
+  navExpanded: boolean;
+  commandOpen: boolean;
+  shortcutsOpen: boolean;
+  quitConfirmOpen: boolean;
+  unsavedGuard: UnsavedGuardRequest | null;
+  settingsDirty: boolean;
+
+  settings: DesktopSettings | null;
+  effectiveTheme: "light" | "dark";
+  localFonts: LocalFontEntry[];
+  fontsLoading: boolean;
+
+  health: Record<string, any>;
+  healthLoading: boolean;
+  toolUpdateProgress: Record<string, ToolUpdateProgress>;
+  toolsVersionTick: number;
+
+  jobs: JobRecord[];
+  jobProgress: Record<string, JobProgress>;
+  selectedJobId: string;
+  logsByJob: Record<string, LogLine[]>;
+
+  projects: ProjectSummary[];
+  projectsLoading: boolean;
+  pendingDrop: DroppedPayload | null;
+  pendingAdvSearch: string;
+  pendingCfgFileKey: string;
+
+  bootstrap: () => Promise<void>;
+  setTab: (tab: NavTab) => void;
+  openSettingsSection: (sec: SettingsSection, opts?: { envSearch?: string; cfgKey?: string }) => void;
+  toggleNavExpanded: () => void;
+  setCommandOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  setQuitConfirmOpen: (open: boolean) => void;
+  requestUnsavedGuard: (req: UnsavedGuardRequest) => void;
+  closeUnsavedGuard: () => void;
+  setSettingsDirty: (dirty: boolean) => void;
+
+  updateSettings: (patch: Partial<DesktopSettings>, silent?: boolean) => Promise<void>;
+  cycleTheme: () => Promise<void>;
+  zoomIn: () => Promise<void>;
+  zoomOut: () => Promise<void>;
+  resetZoom: () => Promise<void>;
+  pickWorkspaceDir: () => Promise<void>;
+  pickProjectDir: () => Promise<void>;
+
+  refreshHealth: () => Promise<void>;
+  refreshFonts: (force?: boolean) => Promise<void>;
+  refreshJobs: () => Promise<void>;
+  selectJob: (jobId: string) => Promise<void>;
+  refreshProjects: () => Promise<void>;
+  handleDroppedPaths: (paths: string[]) => void;
+  consumePendingDrop: () => void;
+  clearPendingAdvNav: () => void;
+  hasRunningJobs: () => boolean;
+}
+
+let wsInstance: WebSocket | null = null;
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+function applyVisualPrefs(settings: DesktopSettings, localFonts: LocalFontEntry[]): "light" | "dark" {
+  const eff = applyThemeAndAccent(settings.theme, settings.accent_preset, settings.windows_accent);
+  applyFontVariables(settings.ui_font, settings.mono_font, localFonts);
+  void getPlatform().setZoomFactor(settings.ui_zoom || 1.0);
+  void getPlatform().setMinimizeToTray(Boolean(settings.minimize_to_tray));
+  return eff;
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  api: null,
+  ready: false,
+  bootError: null,
+  appVersion: "4.0.0",
+  wsConnected: false,
+
+  activeTab: "deck",
+  settingsSection: "env",
+  navExpanded: true,
+  commandOpen: false,
+  shortcutsOpen: false,
+  quitConfirmOpen: false,
+  unsavedGuard: null,
+  settingsDirty: false,
+
+  settings: null,
+  effectiveTheme: "light",
+  localFonts: [],
+  fontsLoading: false,
+
+  health: {},
+  healthLoading: false,
+  toolUpdateProgress: {},
+  toolsVersionTick: 0,
+
+  jobs: [],
+  jobProgress: {},
+  selectedJobId: "",
+  logsByJob: {},
+
+  projects: [],
+  projectsLoading: false,
+  pendingDrop: null,
+  pendingAdvSearch: "",
+  pendingCfgFileKey: "",
+
+  async bootstrap() {
+    if (get().api) return;
+    try {
+      const platform = getPlatform();
+      const cfg = await platform.getBackendConfig();
+      const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
+      set({ api, appVersion: cfg.version || "4.0.0" });
+
+      const [settings, fontsRes, jobsRes, healthRes, projRes] = await Promise.all([
+        api.getSettings(),
+        api.getSystemFonts(false).catch(() => ({
+          installed: [],
+          recommended_ui: [],
+          recommended_mono: [],
+          count: 0,
+          windows_accent: null,
+        })),
+        api.listJobs().catch(() => ({ jobs: [], progress: {} })),
+        api.getEnvHealth().catch(() => ({ loading: false, data: {} })),
+        api.listProjects(true).catch(() => ({ projects: [], workspace_dir: "" })),
+      ]);
+
+      const eff = applyVisualPrefs(settings, fontsRes.installed);
+      const firstJobId = jobsRes.jobs[0]?.id || "";
+
+      set({
+        ready: true,
+        bootError: null,
+        settings,
+        effectiveTheme: eff,
+        localFonts: fontsRes.installed,
+        jobs: jobsRes.jobs,
+        jobProgress: jobsRes.progress,
+        selectedJobId: firstJobId,
+        health: healthRes.data || {},
+        healthLoading: Boolean(healthRes.loading),
+        projects: projRes.projects || [],
+      });
+
+      if (firstJobId) {
+        void get().selectJob(firstJobId);
+      }
+
+      // Connect real-time WebSocket event stream with auto-reconnect
+      const connectWs = () => {
+        if (wsInstance && wsInstance.readyState <= WebSocket.OPEN) return;
+        const ws = new WebSocket(api.wsEventsUrl());
+        wsInstance = ws;
+        ws.onopen = () => set({ wsConnected: true });
+        ws.onclose = () => {
+          set({ wsConnected: false });
+          wsInstance = null;
+          if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+          wsReconnectTimer = setTimeout(connectWs, 2000);
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data || "{}"));
+            const t = String(msg.type || "");
+            if (t === "health_loading") {
+              set({ healthLoading: Boolean(msg.loading) });
+            } else if (t === "health_updated") {
+              set({
+                healthLoading: Boolean(msg.loading),
+                ...(msg.data ? { health: msg.data } : {}),
+              });
+            } else if (t === "settings_updated" && msg.data) {
+              const nextSettings = msg.data as DesktopSettings;
+              const nextEff = applyVisualPrefs(nextSettings, get().localFonts);
+              set({ settings: nextSettings, effectiveTheme: nextEff });
+            } else if (t === "log" || t === "job_log") {
+              const jid = String(msg.job_id || "");
+              const line = msg.line as LogLine | undefined;
+              if (jid && line) {
+                set((s) => {
+                  const prev = s.logsByJob[jid] || [];
+                  const next = prev.length > 2500 ? [...prev.slice(-2000), line] : [...prev, line];
+                  return {
+                    logsByJob: { ...s.logsByJob, [jid]: next },
+                    ...(msg.progress ? { jobProgress: { ...s.jobProgress, [jid]: msg.progress } } : {}),
+                  };
+                });
+              }
+            } else if (t.startsWith("job") || msg.job) {
+              const job = msg.job as JobRecord | undefined;
+              const jid = String(msg.job_id || job?.id || "");
+              if (job && jid) {
+                set((s) => {
+                  const exists = s.jobs.some((j) => j.id === jid);
+                  const jobs = exists ? s.jobs.map((j) => (j.id === jid ? job : j)) : [job, ...s.jobs];
+                  const running = jobs.find((j) => j.status === "running" || j.status === "stopping");
+                  const prog = msg.progress ? { ...s.jobProgress, [jid]: msg.progress } : s.jobProgress;
+                  if (running) {
+                    const pct = Number(prog[running.id]?.overall_percent || 0);
+                    void getPlatform().setTaskbarProgress(pct > 0 ? "normal" : "indeterminate", pct / 100);
+                  } else {
+                    void getPlatform().setTaskbarProgress("none");
+                  }
+                  return {
+                    jobs,
+                    jobProgress: prog,
+                    selectedJobId: s.selectedJobId || jid,
+                  };
+                });
+                if (job.status === "succeeded") {
+                  void get().refreshProjects();
+                }
+              } else {
+                void get().refreshJobs();
+              }
+            } else if (t === "tool_update_progress") {
+              const tid = String(msg.tool_id || "");
+              if (tid) {
+                set((s) => ({
+                  toolUpdateProgress: {
+                    ...s.toolUpdateProgress,
+                    [tid]: {
+                      percent: Math.max(0, Math.min(100, Number(msg.percent || 0))),
+                      message: String(msg.message || "更新中..."),
+                      running: true,
+                    },
+                  },
+                }));
+              }
+            } else if (t === "tool_update_done") {
+              const tid = String(msg.tool_id || "");
+              set((s) => {
+                const next = { ...s.toolUpdateProgress };
+                if (tid) delete next[tid];
+                return { toolUpdateProgress: next, toolsVersionTick: s.toolsVersionTick + 1 };
+              });
+              if (msg.ok) toast.success(`工具 ${tid} 更新完成`);
+              else toast.error(`工具 ${tid} 更新失败：${msg.error || "未知错误"}`);
+            }
+          } catch {
+            // ignore malformed frames
+          }
+        };
+      };
+      connectWs();
+
+      // Reactively follow Windows OS light/dark theme switches when theme === "auto"
+      if (typeof window !== "undefined" && window.matchMedia) {
+        const mq = window.matchMedia("(prefers-color-scheme: dark)");
+        mq.addEventListener("change", () => {
+          const curSettings = get().settings;
+          if (curSettings && curSettings.theme === "auto") {
+            const nextEff = applyThemeAndAccent("auto", curSettings.accent_preset, curSettings.windows_accent);
+            set({ effectiveTheme: nextEff });
+          }
+        });
+      }
+    } catch (err) {
+      set({ bootError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setTab(tab) {
+    set({ activeTab: tab });
+    if (tab === "monitor" && get().projects.length === 0) {
+      void get().refreshProjects();
+    }
+  },
+
+  openSettingsSection(sec, opts) {
+    const normalized: SettingsSection =
+      sec === "advanced" ? (opts?.cfgKey ? "config_files" : "env_all") : sec;
+    set({
+      activeTab: "settings",
+      settingsSection: normalized,
+      pendingAdvSearch: opts?.envSearch || "",
+      pendingCfgFileKey: opts?.cfgKey || "",
+    });
+  },
+
+  toggleNavExpanded() {
+    set((s) => ({ navExpanded: !s.navExpanded }));
+  },
+
+  setCommandOpen(open) {
+    set({ commandOpen: open });
+  },
+
+  setShortcutsOpen(open) {
+    set({ shortcutsOpen: open });
+  },
+
+  setQuitConfirmOpen(open) {
+    set({ quitConfirmOpen: open });
+  },
+
+  requestUnsavedGuard(req) {
+    set({ unsavedGuard: req });
+  },
+
+  closeUnsavedGuard() {
+    set({ unsavedGuard: null });
+  },
+
+  setSettingsDirty(dirty) {
+    set({ settingsDirty: dirty });
+  },
+
+  async updateSettings(patch, silent = false) {
+    const api = get().api;
+    if (!api) return;
+    const prevWs = get().settings?.workspace_dir;
+    const prevProj = get().settings?.project_dir;
+    const updated = await api.updateSettings(patch);
+    const eff = applyVisualPrefs(updated, get().localFonts);
+    set({ settings: updated, effectiveTheme: eff });
+    if (updated.workspace_dir !== prevWs) {
+      void get().refreshProjects();
+      if (!silent) toast.success(`工作区已切换至 ${updated.workspace_dir}`);
+    }
+    if (updated.project_dir !== prevProj) {
+      void get().refreshHealth();
+      if (!silent) toast.success(`配置目录已切换至 ${updated.project_dir}`);
+    }
+  },
+
+  async cycleTheme() {
+    const cur = get().settings?.theme || "auto";
+    const order: ("auto" | "light" | "dark")[] = ["auto", "light", "dark"];
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    await get().updateSettings({ theme: next }, true);
+    const names = { auto: "跟随系统", light: "浅色外观", dark: "深色外观" };
+    toast.info(`外观已切换为：${names[next]}`, { id: "sf-theme" });
+  },
+
+  async zoomIn() {
+    const cur = get().settings?.ui_zoom ?? 1.0;
+    const next = ZOOM_STEPS.find((z) => z > cur + 0.005) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    await get().updateSettings({ ui_zoom: next }, true);
+    toast.info(`界面缩放：${Math.round(next * 100)}%`, { id: "sf-zoom" });
+  },
+
+  async zoomOut() {
+    const cur = get().settings?.ui_zoom ?? 1.0;
+    const rev = [...ZOOM_STEPS].reverse();
+    const next = rev.find((z) => z < cur - 0.005) ?? ZOOM_STEPS[0];
+    await get().updateSettings({ ui_zoom: next }, true);
+    toast.info(`界面缩放：${Math.round(next * 100)}%`, { id: "sf-zoom" });
+  },
+
+  async resetZoom() {
+    await get().updateSettings({ ui_zoom: 1.0 }, true);
+    toast.info("界面缩放已恢复 100%", { id: "sf-zoom" });
+  },
+
+  async pickWorkspaceDir() {
+    const dir = await getPlatform().pickDirectory("选择输出工作区目录", get().settings?.workspace_dir);
+    if (dir) await get().updateSettings({ workspace_dir: dir });
+  },
+
+  async pickProjectDir() {
+    const dir = await getPlatform().pickDirectory("选择配置根目录 (--project-dir)", get().settings?.project_dir);
+    if (dir) await get().updateSettings({ project_dir: dir });
+  },
+
+  async refreshHealth() {
+    const api = get().api;
+    if (!api) return;
+    set({ healthLoading: true });
+    await api.refreshEnvHealth();
+  },
+
+  async refreshFonts(force = false) {
+    const api = get().api;
+    if (!api) return;
+    set({ fontsLoading: true });
+    try {
+      const res = await api.getSystemFonts(force);
+      const settings = get().settings;
+      if (settings) applyFontVariables(settings.ui_font, settings.mono_font, res.installed);
+      set({ localFonts: res.installed, fontsLoading: false });
+      if (force) toast.success(`已扫描到本机 ${res.count} 个字体家族`);
+    } catch {
+      set({ fontsLoading: false });
+    }
+  },
+
+  async refreshJobs() {
+    const api = get().api;
+    if (!api) return;
+    const res = await api.listJobs();
+    set((s) => ({
+      jobs: res.jobs,
+      jobProgress: { ...s.jobProgress, ...res.progress },
+      selectedJobId: s.selectedJobId || res.jobs[0]?.id || "",
+    }));
+  },
+
+  async selectJob(jobId) {
+    set({ selectedJobId: jobId });
+    const api = get().api;
+    if (!api || !jobId) return;
+    try {
+      const logs = await api.getJobLogs(jobId, 0, 1200);
+      set((s) => ({ logsByJob: { ...s.logsByJob, [jobId]: logs.lines || [] } }));
+    } catch {
+      // ignore
+    }
+  },
+
+  async refreshProjects() {
+    const api = get().api;
+    if (!api) return;
+    set({ projectsLoading: true });
+    try {
+      const res = await api.listProjects(true);
+      set({ projects: res.projects || [], projectsLoading: false });
+    } catch {
+      set({ projectsLoading: false });
+    }
+  },
+
+  handleDroppedPaths(paths) {
+    const cleaned = paths.map((p) => p.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    if (cleaned.length > 1) {
+      set({
+        activeTab: "deck",
+        pendingDrop: { kind: "batch", value: cleaned.join("\n"), ts: Date.now() },
+      });
+      toast.info(`已导入 ${cleaned.length} 个文件至批量队列`);
+      return;
+    }
+    const one = cleaned[0];
+    const low = one.toLowerCase();
+    const kind = low.endsWith(".json") ? "json" : low.endsWith(".ass") ? "ass" : "single";
+    set({
+      activeTab: "deck",
+      pendingDrop: { kind, value: one, ts: Date.now() },
+    });
+    toast.info(`已导入至「开始制作」`);
+  },
+
+  consumePendingDrop() {
+    set({ pendingDrop: null });
+  },
+
+  clearPendingAdvNav() {
+    set({ pendingAdvSearch: "", pendingCfgFileKey: "" });
+  },
+
+  hasRunningJobs() {
+    return get().jobs.some((j) => j.status === "running" || j.status === "stopping" || j.status === "queued");
+  },
+}));

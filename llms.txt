@@ -1,0 +1,84 @@
+# SubFlow Parakeet
+
+> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v4 Tauri 2 + React 19 + FastAPI). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, NLE waveform review, and HDR-safe hardsub burning.
+
+## For AI Agents
+
+Start with [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) for the complete operational workflow. If the user asks you to install, configure, or run SubFlow Parakeet:
+
+1. Detect the user's OS and GPU, then install via the official setup script (`scripts/setup.ps1` on Windows PowerShell 7, `scripts/setup.sh` on Linux/macOS).
+2. Choose the install profile based on hardware:
+   - `recommended`: desktop workbench + Parakeet TDT ONNX (CUDA on NVIDIA, CPU `int8` otherwise) + MFA. Default for most workstations.
+   - `lite`: desktop workbench + quantized Parakeet ONNX CPU `int8` (~600 MB, ideal for CPU-only laptops).
+   - `full`: `recommended` + WhisperX / PyTorch (for languages or workflows requiring WhisperX).
+   - `headless`: CLI + FastAPI backend only (for Linux servers and WSL).
+3. Run `subtitle-translation doctor` to verify GPU backend, FFmpeg, yt-dlp, ASR, MFA, and configuration status.
+4. Guide the user to fill `.env` and `providers.json` (Direct LLM API) or set `SEMANTIC_BACKEND=harness` with `HARNESS_PROVIDER=antigravity|codex|deepseek`. Never print or commit user API keys or `cookies.txt`.
+
+## Installation Commands
+
+Windows (PowerShell 7):
+
+```powershell
+git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
+cd SubFlow-Parakeet
+.\scripts\setup.ps1 -Profile recommended
+```
+
+Linux / macOS:
+
+```bash
+git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
+cd SubFlow-Parakeet
+chmod +x scripts/setup.sh scripts/update.sh
+./scripts/setup.sh --profile recommended
+```
+
+Add `-Mirror cn` (PowerShell) or `--mirror cn` (Bash) when the user is in mainland China (uses Tsinghua PyPI + hf-mirror).
+
+## Core CLI Reference
+
+```bash
+subtitle-translation doctor                                           # Inspect hardware, tools, and config readiness
+subtitle-translation pipeline "https://example.com/watch?v=demo"      # Single-video end-to-end pipeline
+subtitle-translation batch "URL1" "URL2" --report "batch-result.json" # Concurrent batch queue with report
+subtitle-translation translate "video.json" --video "video.mkv" --lang en --target-lang zh
+subtitle-translation translate "video.json" --only-glossary           # Build glossary and source review only
+subtitle-translation translate "video.json" --video "video.mkv" --only-scenes
+subtitle-translation proofread "video.beautified.json"                # Standalone target-language proofread
+subtitle-translation merge-ass "video.zh.ass" "video.en.ass"          # Merge separate ASS tracks
+subtitle-translation setup-asr parakeet --device auto                 # Install/repair ASR backend
+subtitle-translation setup-mfa                                        # Install managed MFA runtime
+```
+
+## Desktop Workbench (v4 Tauri 2)
+
+- Windows releases publish three assets: `SubFlow-Parakeet-v4.0.0-windows.zip` (run `install.bat` once to initialize `.venv`), `SubFlow-Parakeet-4.0.0-x64-setup.exe` (NSIS per-user installer), and `SubFlowParakeet-v4.exe` (single-file portable binary).
+- Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Tauri 2 + Vite HMR) or `.\scripts\dev_v4.ps1 -Shell electron`.
+- Build release binaries: `.\scripts\build_v4_tauri.ps1` (outputs `dist/SubFlowParakeet-v4.exe` and `dist/SubFlow-Parakeet-4.0.0-x64-setup.exe`).
+- Maintenance CLI flags on `SubFlowParakeet-v4.exe`: `--info`, `--project-dir <DIR>`, `--workspace <DIR>`.
+
+## Configuration Templates
+
+- [core/subtitle_translation/examples/.env.example](core/subtitle_translation/examples/.env.example): All environment variables and defaults
+- [core/subtitle_translation/examples/providers.example.json](core/subtitle_translation/examples/providers.example.json): LLM provider endpoints and default models
+- [core/subtitle_translation/examples/template.ass.example](core/subtitle_translation/examples/template.ass.example): Bilingual ASS subtitle style template
+
+## Documentation
+
+- [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md): Agent Skill instructions for installation, configuration, pipeline execution, and troubleshooting
+- [README.md](README.md): Project overview (Chinese)
+- [README_EN.md](README_EN.md): Project overview (English)
+- [docs/cli-and-env.md](docs/cli-and-env.md): Full CLI subcommand and `.env` reference
+- [docs/desktop-maintenance.md](docs/desktop-maintenance.md): Desktop packaging, maintenance flags, and extension hooks
+- [docs/logging.md](docs/logging.md): Structured log format, stage telemetry, and debugging
+- [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md): MFA forced alignment setup guide
+- [apps/desktop-v4/README.md](apps/desktop-v4/README.md): v4 Tauri 2 + React 19 architecture and IPC extension guide
+- [CHANGELOG.md](CHANGELOG.md): Release history
+
+## Common Tasks
+
+- **Subtitles only (skip hardsub video burn)**: Set `PIPELINE_SKIP_BURN=1` in `.env`. Outputs `.en-zh.ass`, `.split.zh.srt`, `.split.en.srt`, and `.beautified.json`.
+- **YouTube 403 / login / age gate**: Place `cookies.txt` in the working/workspace directory (or configure browser cookie import in Desktop Settings -> Download & Burn), configure proxy in `.env`, and update `yt-dlp` to the `Nightly` channel.
+- **Move ASR model cache off system drive**: Set the `HF_HOME` environment variable (e.g. `D:\HF_Cache`).
+- **Switch between Direct API and AI Harness**: Set `SEMANTIC_BACKEND=api` (with `providers.json` + `*_API_KEY` in `.env`) or `SEMANTIC_BACKEND=harness` with `HARNESS_PROVIDER=antigravity|codex|deepseek`.

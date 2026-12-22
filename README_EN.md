@@ -9,12 +9,12 @@
   <br />
 
   <p>
-    <strong>Cross-platform, hardware-adaptive subtitle automation pipeline and native Qt Quick workbench.</strong><br />
-    Structured <code>.json</code> as the single source of truth from media ingest and multi-engine ASR to dual semantic translation, MFA forced alignment, bilingual review, and HDR-safe hardsub burning.
+    <strong>Cross-platform video subtitle automation pipeline and modern desktop workbench (Tauri 2 + React 19 + FastAPI).</strong><br />
+    Structured <code>.json</code> as the single source of truth from media ingest and multi-engine ASR to semantic translation, MFA alignment, NLE waveform review, and HDR hardsub burning.
   </p>
 
   <p>
-    <a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong>
+    <a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong> &nbsp;|&nbsp; <a href="llms.txt">llms.txt</a>
   </p>
 
   <p>
@@ -23,15 +23,15 @@
     <a href="https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/The-Bazzar/SubFlow-Parakeet?style=flat-square&color=1a73e8&label=Release" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-1f6feb?style=flat-square" /></a>
     <a href="pyproject.toml"><img alt="Python 3.10-3.13" src="https://img.shields.io/badge/Python-3.10--3.13-3776ab?style=flat-square" /></a>
-    <a href="#hardware-and-os-matrix"><img alt="Platforms" src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-475569?style=flat-square" /></a>
+    <a href="#hardware-support"><img alt="Platforms" src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-475569?style=flat-square" /></a>
   </p>
 
   <p>
-    <a href="https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest"><strong>Download Windows Release</strong></a> &nbsp;&middot;&nbsp;
+    <a href="https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest"><strong>Download Release</strong></a> &nbsp;&middot;&nbsp;
     <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
+    <a href="#install-with-ai-agents">For AI Agents</a> &nbsp;&middot;&nbsp;
     <a href="#desktop-workbench">Workbench</a> &nbsp;&middot;&nbsp;
-    <a href="#architecture-and-design">Architecture</a> &nbsp;&middot;&nbsp;
-    <a href="#hardware-and-os-matrix">Hardware Matrix</a> &nbsp;&middot;&nbsp;
+    <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
     <a href="#reference-and-faq">Reference &amp; FAQ</a>
   </p>
 </div>
@@ -40,39 +40,63 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-deck-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-deck-light.png" />
-    <img alt="SubFlow Parakeet Native Desktop Workbench" src="docs/images/workbench-deck-light.png" width="100%" />
+    <img alt="SubFlow Parakeet Desktop Workbench" src="docs/images/workbench-deck-light.png" width="100%" />
   </picture>
-  <sub>Built natively on PySide6 (Qt Quick Direct3D 11) &mdash; 7-stage live progress telemetry, job queue orchestration, engine diagnostics, and adaptive Light / Dark themes.</sub>
+  <sub>Tauri 2 (WebView2) + React 19 + FastAPI workbench &mdash; live stage telemetry, batch queueing, NLE waveform review, and adaptive Light / Dark themes.</sub>
 </p>
 
 ---
 
-## Highlights
+## Features
 
-- **JSON-first single source of truth**: Raw transcription `.json` is immutable; translation, cue splitting, acoustic alignment, review, and ASS export evolve atomically via `.beautified.json`.
-- **Word-safe multi-engine ASR**: Driven by **Parakeet TDT ONNX** (Silero VAD + 100ms RMS energy-valley chunking, automatic `v2` English / `v3` 25-language routing, CPU `int8` fallback), with **Qwen3-ASR** and **WhisperX** support.
-- **Dual semantic backends behind deterministic gates**: Run an isolated **AI Harness sandbox** (`antigravity` / `codex` / `deepseek` with autonomous `glossary` research, review, translation, splitting, and `inspect-frame` verification) or **Direct LLM API** (two-stage translation + external `split_prompt.md` + Tavily `glossary`).
-- **Word-level alignment & mastering quality**: Post-translation windowed **MFA** forced alignment, protected Chinese punctuation normalization, 4:3 pillarbox cover cropping, HDR10/HLG 203-nit safe burning, and standalone `proofread` passes.
-- **Native desktop UI & GUI first-run setup**: Windows releases ship a ~70 KB native `SubFlowParakeet.exe` launcher with an embedded DPI-aware Setup Wizard; the workbench supports Windows 11 DWM title-bar sync, native taskbar progress, and vector HiDPI zoom (`Ctrl + = / - / 0`).
-- **Hardware auto-detection & resilient batching**: Automatically detects CUDA 12.1–12.8 / Apple MPS / CPU / NVENC to select install profiles; `batch` caps concurrency via `max(1, (os.cpu_count() or 1) // 4)` with checkpoint resume and two-stage `Ctrl+C` process-tree cleanup.
+- **JSON-first source of truth**: Raw transcription `.json` stays immutable; translation, cue splitting, acoustic alignment, proofreading, and ASS export evolve atomically via `.beautified.json`.
+- **Word-safe multi-engine ASR**: Powered by **Parakeet TDT ONNX** (Silero VAD + 100ms RMS energy-valley chunking, `v2` English / `v3` 25-language routing, automatic CPU `int8`), with **Qwen3-ASR** and **WhisperX** support.
+- **Dual semantic backends**: Run **AI Harness** (`antigravity` / `codex` / `deepseek` with autonomous glossary research, review, translation, splitting, and `inspect-frame` verification) or **Direct LLM API** (live provider model discovery and two-stage translation + independent `split_prompt.md`).
+- **Studio-grade review & NLE waveform**:
+  - Embedded video preview (HTTP 206 byte ranges for MP4/WebM plus real-time FFmpeg fMP4 transcoding and deep seek for `.mkv`) with live bilingual overlay;
+  - Duration-adaptive waveform peaks (up to 48,000 peaks), absolute time-scale zoom (up to `400 px/s`), full-video minimap, and `±0.1s / ±0.05s` precision micro-trim bar;
+  - Inline subtitle QC (duration, CPS speed, overlap, missing target) and Aegisub shortcuts (`S` single cue, `L` loop, `[` / `]` playhead snap).
+- **Lightweight Tauri 2 desktop shell**: 12–14 MB WebView2 binary with dual-source typography (bundled OFL presets + local OS fonts), command palette (`Ctrl+K`), two-pane Settings with `Ctrl+F` global `.env` search, CodeMirror 6 split editing, and live ASS Style Studio.
+- **Hardware auto-detection & batch scheduling**: Automatically detects CUDA 12.1–12.8 / Apple MPS / CPU / NVENC; `batch` scales concurrency to host cores with checkpoint resume and clean process-tree teardown.
 
 ---
 
 ## Quick Start
 
-### Windows GUI Installer (Recommended)
+### Install with AI Agents
 
-1. Download `SubFlow-Parakeet-v3.0.0-windows.zip` from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) and extract it to an ASCII path (e.g. `D:\Tools\SubFlow-Parakeet`).
-2. Double-click **`SubFlowParakeet.exe`** at the extracted root, review your detected hardware profile in the GUI Setup Wizard, and click install—the desktop workbench launches automatically when finished.
-3. Open **Settings** to enter your LLM API key (`providers.json`) or switch `SEMANTIC_BACKEND` to `harness` with an authenticated `agy` / `codex` / `dsh` CLI.
+Using **Claude Code, Cursor, Codex, Antigravity, or Windsurf**? Paste the prompt below to let your AI agent handle cloning, hardware detection, installation, and interactive configuration:
 
-### Install from Source (Windows / Linux / macOS)
+```text
+Clone https://github.com/The-Bazzar/SubFlow-Parakeet, read llms.txt and skills/subflow-parakeet/SKILL.md first, detect my OS and GPU to install the matching profile, verify readiness with `subtitle-translation doctor`, and walk me through configuring `.env` and my translation provider.
+```
+
+The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) covering installation decisions, CLI contracts, and troubleshooting playbooks.
+
+### Windows Release
+
+Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest):
+
+1. **Initialize runtime**: Extract `SubFlow-Parakeet-v4.0.0-windows.zip` and run `install.bat` once to set up the local Python `.venv`, FFmpeg, yt-dlp, and ASR runtime.
+2. **Launch desktop workbench (pick one)**:
+   - `SubFlow-Parakeet-4.0.0-x64-setup.exe` (~12 MB): standard per-user Windows installer with Desktop/Start Menu shortcuts, uninstall entry, and automatic WebView2 bootstrapper.
+   - `SubFlowParakeet-v4.exe` (~14 MB): single-file portable executable.
+
+On first launch, open **Settings -> Environment & Updates** to configure your LLM API key (`providers.json`) or switch to **AI Harness**.
+
+### From Source (Windows / Linux / macOS)
 
 ```powershell
-# Windows (PowerShell 7, or double-click install.bat)
+# Windows (PowerShell 7)
 git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
 cd SubFlow-Parakeet
 .\scripts\setup.ps1 -Profile recommended
+
+# Launch Tauri 2 dev workbench (requires Node.js 20+, pnpm, Rust & VS C++ Build Tools)
+.\scripts\dev_v4.ps1
+
+# Build portable EXE + Windows NSIS installer into dist/
+.\scripts\build_v4_tauri.ps1
 ```
 
 ```bash
@@ -84,22 +108,20 @@ chmod +x scripts/setup.sh scripts/update.sh
 ```
 
 > [!TIP]
-> On CPU-only laptops, select the `lite` profile (~600 MB) to skip the 4 GB CUDA PyTorch download and run quantized Parakeet ONNX `int8`. Update anytime with [update.bat](update.bat) or `./scripts/update.sh`—newly added `.env` keys are appended without overwriting existing local configuration.
+> On CPU-only laptops, choose `-Profile lite` / `--profile lite` (~600 MB, Parakeet ONNX `int8`). Without a local Rust toolchain, run `.\scripts\dev_v4.ps1 -Shell electron` for frontend development. Update anytime via [update.bat](update.bat) or `./scripts/update.sh`.
 
-### Common Commands
+### Common CLI Commands
 
 ```bash
-subtitle-translation gui                                              # Launch the native desktop workbench
-subtitle-translation doctor                                           # Inspect hardware, tools & config readiness
-subtitle-translation pipeline "https://example.com/watch?v=demo"      # End-to-end single-video pipeline
-subtitle-translation batch "URL1" "URL2" --report "batch-result.json" # Batch processing with structured report
+subtitle-translation doctor                                           # Inspect hardware, tools & config
+subtitle-translation pipeline "https://example.com/watch?v=demo"      # Single-video pipeline
+subtitle-translation batch "URL1" "URL2" --report "batch-result.json" # Concurrent batch queue
+subtitle-translation proofread "video.beautified.json"                # Standalone proofread & re-export
 ```
 
 ---
 
 ## Desktop Workbench
-
-Alongside the Production Deck, the workbench integrates an in-place bilingual editor and a GPU real-time ASS Style Studio—every screenshot adapts automatically to Light and Dark themes:
 
 <table>
   <tr>
@@ -107,26 +129,26 @@ Alongside the Production Deck, the workbench integrates an in-place bilingual ed
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-monitor-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-monitor.png" />
-        <img alt="In-Place Bilingual Review" src="docs/images/workbench-monitor.png" width="100%" />
+        <img alt="Bilingual Review & NLE Waveform Studio" src="docs/images/workbench-monitor.png" width="100%" />
       </picture>
-      <strong>In-Place Bilingual Review</strong><br />
-      <sub>Filter by alignment confidence (exact / coarse / fallback), double-click timestamps to seek in <code>mpv</code>, edit cues inline, and re-export ASS</sub>
+      <strong>Bilingual Review &amp; NLE Waveform Studio</strong><br />
+      <sub>Embedded video preview, absolute-scale waveform zoom, CPS QC filtering, <code>S / L / [ / ]</code> shortcuts, and atomic ASS re-export</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-ass-studio-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-ass-studio.png" />
-        <img alt="GPU Real-Time ASS Style Studio" src="docs/images/workbench-ass-studio.png" width="100%" />
+        <img alt="Live ASS Style Studio" src="docs/images/workbench-ass-studio.png" width="100%" />
       </picture>
-      <strong>GPU Real-Time ASS Style Studio</strong><br />
-      <sub>16:9 dark / bright / color backdrop preview with live typography, stroke, translucent box styling, and curated one-click presets</sub>
+      <strong>Live ASS Style Studio</strong><br />
+      <sub>16:9 dark / light / split monitor, 90% title-safe guide, Radix precision sliders, and 5 visual style presets</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Architecture and Design
+## Architecture
 
 <p align="center">
   <picture>
@@ -136,55 +158,45 @@ Alongside the Production Deck, the workbench integrates an in-place bilingual ed
   </picture>
 </p>
 
-### How It Compares to Ad-Hoc Subtitle Scripts
-
-| Stage | Typical Ad-Hoc Subtitle Scripts | SubFlow Parakeet |
+| Stage | Typical SRT Scripts | SubFlow Parakeet v4 |
 | --- | --- | --- |
 | **Source of Truth** | Plain-text SRT overwritten repeatedly; word timing lost | Structured `.json` single source of truth; raw ASR immutable |
-| **Speech Recognition** | Long clips fed directly to Whisper; hallucinations & clipped words | Parakeet ONNX + VAD/RMS valley splitting; automatic CPU `int8` |
-| **Translation & Splitting** | Single-pass translation with drifting terms & awkward line breaks | Sandboxed AI Harness w/ deterministic gates or 2-stage API split |
-| **Timing Precision** | Coarse sentence spans drifting across breaths and scene cuts | Post-translation windowed MFA word alignment + scene-cut detection |
-| **Review & Delivery** | Manual text editing, blind CLI burn, blown-out HDR captions | Native bilingual review, `mpv` seek, live ASS Studio, 203-nit HDR burn |
+| **Speech Recognition** | Long clips fed straight to ASR; hallucinations & clipped words | Parakeet ONNX + VAD/RMS valley chunking; automatic CPU `int8` |
+| **Translation & Split** | Single-pass translation with drifting terms & awkward breaks | Sandboxed AI Harness gates or live-model 2-stage API splitting |
+| **Timing Precision** | Coarse sentence spans; tough to edit dense hour-long timelines | Post-translation MFA alignment + absolute-scale NLE waveform |
+| **Review & Delivery** | Manual text edits, blind CLI burn, blown-out HDR captions | Tauri 2 embedded preview, CPS QC, live ASS Studio, 203-nit HDR burn |
 
 ---
 
-## Hardware and OS Matrix
+## Hardware Support
 
-Installers and `subtitle-translation doctor` inspect hardware via [hardware.py](core/subtitle_translation/hardware.py) and configure matched runtime defaults:
+Installers and `subtitle-translation doctor` inspect hardware via [hardware.py](core/subtitle_translation/hardware.py) and select matching backends:
 
 | Device Profile | Detected Backend | Recommended Profile | Default Acceleration Stack |
 | --- | --- | --- | --- |
 | Windows / Linux (NVIDIA RTX 50 Blackwell) | `cuda128` | `recommended` / `full` | Parakeet ONNX CUDA + PyTorch `cu128` + NVENC |
 | Windows / Linux (NVIDIA RTX 20 / 30 / 40, CUDA 12.4–12.7) | `cuda124` | `recommended` / `full` | Parakeet ONNX CUDA + PyTorch `cu124` + NVENC |
 | Windows / Linux (NVIDIA CUDA 12.1–12.3) | `cuda121` | `recommended` / `full` | Parakeet ONNX CUDA + PyTorch `cu121` + NVENC |
-| macOS (Apple Silicon M1 / M2 / M3 / M4) | `mps` | `recommended` / `lite` | Parakeet ONNX CPU `int8` + PyTorch MPS + VideoToolbox |
-| Windows / Linux (AMD / Intel iGPU or CPU-only) | `cpu` | `lite` (~600 MB) | Parakeet ONNX CPU `int8` (skips 4 GB CUDA PyTorch) |
-| Linux Headless Server / WSL | `cuda*` / `cpu` | `headless` | CLI + Web backend (skips PySide6 desktop stack) |
+| macOS (Apple Silicon M1–M4) | `mps` | `recommended` / `lite` | Parakeet ONNX CPU `int8` + PyTorch MPS + VideoToolbox |
+| Windows / Linux (iGPU or CPU-only) | `cpu` | `lite` (~600 MB) | Parakeet ONNX CPU `int8` |
+| Linux Headless Server / WSL | `cuda*` / `cpu` | `headless` | CLI + FastAPI backend |
 
 ---
 
 ## Reference and FAQ
 
 <details>
-<summary><strong>Windows Native Launcher Flags (SubFlowParakeet.exe)</strong></summary>
+<summary><strong>Desktop Launch Flags &amp; Full CLI Subcommands</strong></summary>
 
 ```powershell
-.\SubFlowParakeet.exe --setup                 # Open the GUI Setup / Repair Wizard
-.\SubFlowParakeet.exe --info                  # Print version, Git SHA, hardware profile, and config paths
-.\SubFlowParakeet.exe --doctor                # Output hardware, toolchain, and ASR/translation diagnostics JSON
-.\SubFlowParakeet.exe --check                 # Run headless self-checks (PySide6 / QML / code health / docs)
-.\SubFlowParakeet.exe --reset-ui              # Reset window geometry, zoom, and theme (keeps .env & workspace)
-.\SubFlowParakeet.exe --export-diag           # Export logs & diagnostics ZIP for bug reports (keys redacted)
-.\SubFlowParakeet.exe --workspace "D:\Videos" # Override workspace directory for the current session
+# v4 Tauri 2 desktop binary
+.\dist\SubFlowParakeet-v4.exe --info                  # Print version, shell runtime, and resolved paths
+.\dist\SubFlowParakeet-v4.exe --project-dir "D:\App"  # Override project / .venv root directory
+.\dist\SubFlowParakeet-v4.exe --workspace "D:\Videos" # Override video workspace directory
 ```
 
-</details>
-
-<details>
-<summary><strong>Full CLI Subcommands (subtitle-translation)</strong></summary>
-
 ```bash
-subtitle-translation gui
+# CLI subcommands
 subtitle-translation doctor
 subtitle-translation pipeline "URL"
 subtitle-translation batch "URL1" "URL2" --report "batch-result.json"
@@ -202,46 +214,26 @@ subtitle-translation setup-mfa
 <details>
 <summary><strong>Frequently Asked Questions (FAQ)</strong></summary>
 
-- **YouTube downloads fail with login required, HTTP 403, or age-gate errors—how do I fix that?**
-  In Desktop **Settings -> Download & Burn**, enable browser cookie import (or place an exported `cookies.txt` in the project directory) and configure a proxy if needed. Switching `yt-dlp` to the `Nightly` channel in **Settings -> Environment & Updates** resolves most upstream extractor breakages.
-- **I only want bilingual subtitle files for Premiere / DaVinci Resolve / CapCut without re-encoding video—how?**
-  Enable **Subtitles Only** in the UI (or set `SKIP_BURN=1` in `.env`). The pipeline outputs `.en-zh.ass`, `.split.zh.srt` / `.split.en.srt`, and `.beautified.json` while skipping hardsub video encoding.
-- **If translation is interrupted by a rate limit, network drop, or reboot, do I have to re-run ASR from scratch?**
-  No. The raw ASR `.json` and completed translation checkpoints remain on disk. Re-running the same URL or local file skips download and transcription automatically and resumes from the unfinished stage—or drop the existing `.json` straight into the workbench.
-- **Will ASR models fill up my system drive? Can I move the cache?**
-  Parakeet, Qwen3-ASR, and WhisperX models are stored in the standard HuggingFace cache; set the `HF_HOME` environment variable (e.g. `D:\HF_Cache`) to store them on another drive. Video and subtitle outputs stay inside the workspace folder selected in the bottom-left sidebar.
-- **Hardsub fonts look wrong, or subtitles look blown out on HDR videos—how do I adjust them?**
-  Pick any locally installed font in **Settings -> Subtitle Styles** with live 16:9 preview. For HDR10 / HLG footage, hardsub encoding automatically caps subtitle peak luminance at 203 nits to prevent eye-straining white captions.
-- **Double-clicking a cue does not start video playback, or the window layout looks off?**
-  Timeline click-to-seek requires `mpv` (verify its path in **Settings -> Environment & Updates** or install it via `.\SubFlowParakeet.exe --setup`). To reset window geometry or zoom without touching your workspace or config, run `.\SubFlowParakeet.exe --reset-ui`.
+- **YouTube login / HTTP 403 / age-gate errors**: Enable browser cookie import or configure `cookies.txt` and proxy in **Settings -> Download & Burn**, and switch `yt-dlp` to the `Nightly` channel in **Settings -> Environment & Updates**.
+- **Export bilingual subtitles without re-encoding video**: Enable **Subtitles Only** (or set `PIPELINE_SKIP_BURN=1` in `.env`) to emit `.en-zh.ass`, `.split.zh.srt` / `.split.en.srt`, and `.beautified.json`.
+- **Fine-tuning dense subtitles on long videos**: Switch the waveform bar to **Precision** or zoom up to `400 px/s` with `Ctrl+Wheel`, using the minimap, micro-trim bar (`±0.1s` / `Shift±0.05s`), and shortcuts (`S`, `L`, `[` / `]`).
+- **Resuming interrupted jobs**: Re-submit the same URL or drop the existing `.json` into the workbench; completed download, ASR, and translation checkpoints resume automatically.
+- **Moving ASR model cache off the system drive**: Set the `HF_HOME` environment variable (e.g. `D:\HF_Cache`); media outputs always stay in the selected workspace folder.
 
 </details>
 
----
-
-## Project Layout & Documentation
-
-```text
-SubFlow-Parakeet/
-├── assets/                   # App icon and adaptive light / dark banners & architecture diagrams
-├── core/
-│   ├── subtitle_translation/ # Core pipeline, hardware probe, ASR/MFA bridges, AI Harness & Qt Quick UI
-│   ├── translate_srt.py      # Translation, splitting, alignment, and subtitle export engine
-│   └── whisper_worker.py     # Isolated WhisperX worker process
-├── docs/                     # CLI/env reference, desktop maintenance, logging & MFA guides
-├── scripts/                  # Cross-platform install / update scripts and Windows native launcher source
-└── tests/                    # Cross-platform automated unit test suite
-```
+### Documentation Index
 
 | Document | Description |
 | --- | --- |
+| [llms.txt](llms.txt) | Machine-readable project index and setup tree for LLMs & AI agents |
+| [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) | Agent Skill guide for setup, configuration, pipeline runs, and debugging |
+| [apps/desktop-v4/README.md](apps/desktop-v4/README.md) | v4 desktop architecture, Tauri 2 packaging, and IPC extension guide |
+| [docs/desktop-maintenance.md](docs/desktop-maintenance.md) | Desktop packaging layout, maintenance flags, and diagnostics |
 | [docs/cli-and-env.md](docs/cli-and-env.md) | Complete CLI subcommand and `.env` configuration reference |
-| [docs/desktop-maintenance.md](docs/desktop-maintenance.md) | Desktop packaging layout, maintenance hooks, and crash diagnostics |
-| [docs/logging.md](docs/logging.md) | Structured logging format, stage progress telemetry, and troubleshooting |
-| [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md) | MFA forced alignment installation guide and preferences |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, testing workflow, and contribution guidelines |
-| [SECURITY.md](SECURITY.md) | Local configuration boundaries and vulnerability reporting policy |
-| [CHANGELOG.md](CHANGELOG.md) | Release history and changelog |
+| [docs/logging.md](docs/logging.md) | Structured log format, stage telemetry, and troubleshooting |
+| [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md) | MFA forced alignment guide and preferences |
+| [CONTRIBUTING.md](CONTRIBUTING.md) / [SECURITY.md](SECURITY.md) / [CHANGELOG.md](CHANGELOG.md) | Contributing workflow, security policy, and release history |
 
 ---
 
@@ -259,13 +251,8 @@ SubFlow-Parakeet/
 
 ---
 
-## Contributing & License
-
-Issues, bug reports, and pull requests are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup and test requirements.
+## License & Acknowledgments
 
 Distributed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for details.
 
-Acknowledgments:
-- Upstream JSON-first subtitle pipeline architecture: [Subtitle-translation](LICENSE)
-- ASR & Forced Alignment: [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), [onnx-asr](https://github.com/istupakov/onnx-asr), [WhisperX](https://github.com/m-bain/whisperX), [Montreal Forced Aligner (MFA)](https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner)
-- Desktop & Media Stack: [PySide6](https://doc.qt.io/qtforpython-6/), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/), [mpv](https://mpv.io/), [uv](https://github.com/astral-sh/uv)
+Acknowledgments: [Subtitle-translation](LICENSE), [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), [onnx-asr](https://github.com/istupakov/onnx-asr), [WhisperX](https://github.com/m-bain/whisperX), [Montreal Forced Aligner](https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner), [Tauri 2](https://v2.tauri.app/), [React](https://react.dev/), [CodeMirror 6](https://codemirror.net/), [FastAPI](https://fastapi.tiangolo.com/), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/), [mpv](https://mpv.io/), [uv](https://github.com/astral-sh/uv).

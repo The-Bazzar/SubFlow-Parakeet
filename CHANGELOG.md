@@ -15,9 +15,12 @@ All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented 
   - **附属文件与词表工作室**：集成 CodeMirror 6（中文搜索面板、词表/提示词对照示例分屏）与 Markdown 成品预览（含目录浮层与时间戳联动跳播）。
 - **Tauri 2 一键开发与封装脚本**：新增 `scripts/dev_v4.ps1`（默认 Tauri 2 热重载，支持 `-Shell electron` 与 `-Prod`）与 `scripts/build_v4_tauri.ps1`（自动校验前端类型与单测、打包 `dist/SubFlowParakeet-v4.exe` 与 NSIS 安装器并输出 SHA-256）。
 
+- **AI 助手原生接入**：新增根目录 `llms.txt` 与标准 Agent Skill `skills/subflow-parakeet/SKILL.md`，支持主流 AI 编程助手直接完成硬件探测、安装、配置与排障。
+- **本地守护进程安全加固**：新增跨平台工作区路径守卫 `path_guard.py`（兼容 Windows 8.3 短路径与 macOS `/private` 软链映射），清理 API 异常与日志注入风险，CodeQL 零告警通过。
+
 ### Changed
-- **ASS 字幕样式工坊**：重构为粘性双栏布局（左侧 16:9 预览随滚动常驻），修复超大字号在预览画布溢出裁切问题（模拟 libass 安全边距自动换行），补齐 5 组预设卡片布局与悬浮保存条。
-- **维护与关于信息同步**：版本号升级至 `4.0.0`，运行时信息按实际壳层（Tauri 2 WebView2 / Electron / Web）与 FastAPI / Python 版本准确展示，同时完整保留 v3（PySide6）CLI 与维护入口兼容。
+- **ASS 字幕样式工坊**：重构为 16:9 暗场 / 亮场 / 分屏 / 网格实时监视器与 90% 标题安全区，配套 Radix 精密滑块与 5 组可视化成片预设卡片。
+- **全面退役 v3（PySide6/QML）前端**：移除旧版 Qt/QML 代码、C# 启动器与 `PySide6` 依赖（依赖体积缩减约 250 MB）；`setup` / `update` / `doctor` / `gui` 与发行包全面切换至 v4，同时自动兼容读取旧版 `qt-desktop/settings.json` 用户偏好。
 
 ## [3.0.0] - 2026-12-18
 

@@ -94,8 +94,8 @@
 
   <!-- Node 3.2 -->
   <rect x="836" y="196" width="320" height="62" rx="9" fill="#F8FAFC" stroke="#CBD5E1"/>
-  <text x="852" y="218" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Native Qt Quick Review &amp; ASS Studio</text>
-  <text x="852" y="238" fill="#475569" font-family="Cascadia Mono, JetBrains Mono, Consolas, monospace" font-size="11">.beautified.json · mpv Seek · 16:9 Preview</text>
+  <text x="852" y="218" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Tauri 2 NLE Review &amp; ASS Studio</text>
+  <text x="852" y="238" fill="#475569" font-family="Cascadia Mono, JetBrains Mono, Consolas, monospace" font-size="11">.beautified.json · Waveform · 16:9 Studio</text>
 
   <line x1="996" y1="258" x2="996" y2="274" stroke="#1A73E8" stroke-width="1.5" marker-end="url(#arrowBlueL)"/>
 

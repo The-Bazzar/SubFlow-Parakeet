@@ -24,7 +24,7 @@ help 打印全部子命令的真实参数帮助，不运行模型、下载、安
 | merge-ass | 两份 ASS 路径、--output |
 | init | --directory |
 | setup-mfa | Windows 默认原生；--distribution 显式选择已有 WSL 发行版 |
-| gui | --host、--port、--no-browser、--workspace、--project-dir、--token（启动本地 Web GUI 工作台，不影响任何 CLI 子命令） |
+| gui | --project-dir、--workspace、--server、--host、--port、--token、--info、--check、--doctor、--reset-ui、--export-diag（启动 v4 桌面工作台或本地 FastAPI 后端与维护体检，不影响任何 CLI 子命令） |
 
 全局 --project-dir 仍用于选择配置根，不改变输出根。语言等项目参数可覆盖配置对应默认值。only 模式保留：显式选择 only-scenes/only-glossary 时执行所选阶段，不因 pipeline 对应 skip 配置而变成空操作。内部候选工作 JSON 路径仍供 batch 协调器使用。
 

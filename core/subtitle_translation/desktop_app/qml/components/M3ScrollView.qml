@@ -88,17 +88,25 @@ Item {
 
         ScrollBar.vertical: ScrollBar {
             id: vbar
-            policy: ScrollBar.AsNeeded
-            width: hovered || pressed ? 9 : 6
-            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutQuint } }
+            visible: flick.contentHeight > flick.height + 2
+            policy: ScrollBar.AlwaysOn
+            width: 11
+            padding: 2
             contentItem: Rectangle {
+                implicitWidth: vbar.hovered || vbar.pressed ? 7 : 5
                 radius: width / 2
                 color: vbar.pressed ? themeBridge.primary : themeBridge.onSurfaceVariant
-                opacity: vbar.pressed ? 0.85 : (vbar.hovered ? 0.58 : (vbar.active ? 0.32 : 0.0))
-                Behavior on opacity { NumberAnimation { duration: 160 } }
+                opacity: vbar.pressed ? 0.88 : (vbar.hovered ? 0.62 : 0.28)
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Behavior on implicitWidth { NumberAnimation { duration: 120; easing.type: Easing.OutQuint } }
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
-            background: Item {}
+            background: Rectangle {
+                color: themeBridge.surfaceHigh
+                opacity: vbar.hovered || vbar.pressed ? 0.40 : 0.0
+                radius: 5
+                Behavior on opacity { NumberAnimation { duration: 140 } }
+            }
         }
     }
 }

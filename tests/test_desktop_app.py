@@ -664,6 +664,7 @@ class RichPreviewTests(unittest.TestCase):
         from subtitle_translation.desktop_app.rich_preview import (
             artifact_preview_kind,
             render_artifact_html,
+            render_artifact_web_payload,
         )
 
         self.assertEqual(artifact_preview_kind("glossary.md"), "markdown")
@@ -671,20 +672,52 @@ class RichPreviewTests(unittest.TestCase):
         self.assertEqual(artifact_preview_kind("video.tags.txt"), "tags")
         self.assertEqual(artifact_preview_kind("video.en-zh.ass"), "code")
 
-        pal = {"primary": "#1A73E8", "onSurface": "#111111", "surfaceLow": "#F5F7FA", "outlineVariant": "#D8E0EB"}
+        pal = {
+            "isDark": False,
+            "primary": "#1A73E8",
+            "onSurface": "#111111",
+            "surfaceLow": "#F5F7FA",
+            "surfaceContainer": "#FFFFFF",
+            "outlineVariant": "#D8E0EB",
+        }
         md = (
+            "## 视频元信息\n\n"
+            "原视频: https://example.com/watch?v=1\n"
+            "原标题: Demo Video\n"
+            "标签: GPU, CUDA\n\n"
+            "原简介:\nRaw English description line.\n\n"
             "# 术语表\n\n"
-            "原视频：https://example.com/watch?v=1\n\n"
+            "## 核心术语\n\n"
             "| Term | 译名 |\n| --- | --- |\n| Warp | 线程束 |\n\n"
-            "<script>alert(1)</script> **加粗** `code`\n"
+            "> [!TIP]\n> 保持术语一致。\n\n"
+            "- [x] 已审校\n- [ ] 待复查\n\n"
+            "```python\nx = 42\n```\n\n"
+            "[bad](javascript:alert(1)) <script>alert(1)</script> **加粗** `code`\n"
         )
+        # 1) Fallback Qt RichText path
         md_html = render_artifact_html(md, "glossary.md", pal)
         self.assertIn("术语表", md_html)
         self.assertIn("线程束", md_html)
         self.assertIn("<b>加粗</b>", md_html)
         self.assertIn('href="https://example.com/watch?v=1"', md_html)
         self.assertNotIn("<script>", md_html)
+        self.assertNotIn('href="javascript:', md_html)
         self.assertIn("&lt;script&gt;", md_html)
+
+        # 2) Full HTML5 + CSS3 WebEngine editorial payload
+        web = render_artifact_web_payload(md, "glossary.md", pal)
+        self.assertEqual(web["kind"], "markdown")
+        self.assertIn('class="meta-card"', web["body_html"])
+        self.assertIn('class="orig-desc"', web["body_html"])
+        self.assertIn('class="table-wrap"', web["body_html"])
+        self.assertIn('class="callout callout-tip"', web["body_html"])
+        self.assertIn('class="task-box checked"', web["body_html"])
+        self.assertIn('class="code-card"', web["body_html"])
+        self.assertIn("复制代码", web["body_html"])
+        self.assertNotIn("<script>alert(1)</script>", web["body_html"])
+        self.assertNotIn('href="javascript:', web["body_html"])
+        self.assertGreaterEqual(len(web["toc"]), 2)
+        self.assertIn("<!doctype html>", web["full_html"])
 
         desc = (
             "现代 GPU 架构解析\n\n"
@@ -699,9 +732,20 @@ class RichPreviewTests(unittest.TestCase):
         self.assertIn("02:30", desc_html)
         self.assertIn("CUDA", desc_html)
 
+        desc_web = render_artifact_web_payload(desc, "demo.zh.description", pal)
+        self.assertIn('class="hero-title-card"', desc_web["body_html"])
+        self.assertIn("复制标题", desc_web["body_html"])
+        self.assertIn('href="subflow://seek?sec=150"', desc_web["body_html"])
+        self.assertIn("复制章节", desc_web["body_html"])
+        self.assertIn("#CUDA", desc_web["body_html"])
+
         tags_html = render_artifact_html("GPU\nCUDA, ONNX", "demo.tags.txt", pal)
         self.assertIn("共 3 个视频标签", tags_html)
         self.assertIn("ONNX", tags_html)
+
+        tags_web = render_artifact_web_payload("GPU\nCUDA, ONNX", "demo.tags.txt", pal)
+        self.assertIn("逗号分隔复制", tags_web["body_html"])
+        self.assertIn("#标签 复制", tags_web["body_html"])
 
 
 if __name__ == "__main__":

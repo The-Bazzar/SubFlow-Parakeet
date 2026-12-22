@@ -25,7 +25,30 @@ from .state import AppController
 
 QML_DIR = Path(__file__).resolve().parent / "qml"
 _ASS_CANVAS_REGISTERED = False
+_WEB_ENGINE_INITIALIZED = False
 logger = logging.getLogger(__name__)
+
+
+def _init_web_engine_if_available() -> bool:
+    """Initialize QtWebEngineQuick before QApplication creation (skipped in offscreen/test mode)."""
+    global _WEB_ENGINE_INITIALIZED
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        return False
+    if os.environ.get("SUBFLOW_DISABLE_WEBENGINE", "").strip() == "1":
+        return False
+    if _WEB_ENGINE_INITIALIZED:
+        return True
+    if QApplication.instance() is not None:
+        return False
+    try:
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick
+
+        QtWebEngineQuick.initialize()
+        _WEB_ENGINE_INITIALIZED = True
+        return True
+    except (ImportError, RuntimeError, OSError) as exc:
+        logger.debug("QtWebEngineQuick unavailable; using RichText fallback: %s", exc)
+        return False
 
 
 def _ensure_qml_types_registered() -> None:
@@ -53,7 +76,8 @@ def create_qml_runtime(
     QQuickStyle.setStyle("Basic")
 
     theme_bridge = ThemeBridge(controller)
-    workbench = WorkbenchBridge(controller)
+    web_ok = _WEB_ENGINE_INITIALIZED and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
+    workbench = WorkbenchBridge(controller, web_preview_available=web_ok)
     if app is not None:
         app.setFont(QFont(theme_bridge.uiFont, 10))
 
@@ -189,6 +213,7 @@ def launch_qml_desktop_app(
     """Launch the native Direct3D 11 165Hz Qt Quick desktop workbench."""
     set_windows_app_user_model_id()
     install_crash_guard(show_dialog=True)
+    _init_web_engine_if_available()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)

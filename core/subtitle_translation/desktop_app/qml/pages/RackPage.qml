@@ -32,6 +32,7 @@ Item {
     property string currentCfgExampleText: ""
     property bool showExampleDiff: false
     property bool cfgLoaded: false
+    property bool harnessHelpOpen: false
 
     function selectSection(key) {
         if (key === "prompts") {
@@ -92,6 +93,20 @@ Item {
         advSubTab = "prompts"
         selectSection("advanced")
         if (cfgLoaded) openCfgFile("cookies")
+    }
+
+    function openProvidersEditor() {
+        currentCfgKey = "providers"
+        advSubTab = "prompts"
+        selectSection("advanced")
+        if (cfgLoaded) openCfgFile("providers")
+    }
+
+    function openEnvKeySearch(keyword) {
+        advSubTab = "all_env"
+        envRawMode = false
+        envSearchText = keyword || ""
+        selectSection("advanced")
     }
 
     function triggerSave() {
@@ -390,6 +405,7 @@ Item {
                             M3SettingRow {
                                 iconGlyph: Icons.code; title: "AI Harness 与翻译模型"
                                 description: (workbench.healthInfo.harness && workbench.healthInfo.harness.detail) || "正在探测…"
+                                showDivider: !(page.harnessHelpOpen || Boolean(workbench.healthInfo.harness && workbench.healthInfo.harness.needsHelp))
                                 M3Pill {
                                     text: (workbench.healthInfo.harness && workbench.healthInfo.harness.status) || "探测中"
                                     tone: (workbench.healthInfo.harness && workbench.healthInfo.harness.tone) || "neutral"
@@ -398,7 +414,7 @@ Item {
                                 M3ComboBox {
                                     comboHeight: 32
                                     Layout.preferredWidth: 184
-                                    enabled: !workbench.healthLoading
+                                    enabled: !workbench.healthLoading && !workbench.cliInstalling
                                     model: [
                                         { value: "harness:antigravity", label: "Antigravity (agy)" },
                                         { value: "harness:codex", label: "OpenAI Codex" },
@@ -431,6 +447,182 @@ Item {
                                             page.envLoaded = false
                                         }
                                     }
+                                }
+                                M3Button {
+                                    property bool needAction: Boolean(workbench.healthInfo.harness && workbench.healthInfo.harness.needsHelp)
+                                    text: needAction ? "安装 / 配置" : (page.harnessHelpOpen ? "收起指引" : "帮助")
+                                    iconGlyph: needAction ? Icons.download : Icons.info
+                                    variant: needAction ? "tonal" : "subtle"
+                                    buttonHeight: 32
+                                    onClicked: page.harnessHelpOpen = !page.harnessHelpOpen
+                                }
+                            }
+
+                            // Collapsible inline CLI install / login / API key helper bar
+                            Item {
+                                id: harnessHelpWrap
+                                readonly property var hInfo: workbench.healthInfo.harness || ({})
+                                readonly property var hHelp: hInfo.help || ({})
+                                readonly property bool expanded: page.harnessHelpOpen || Boolean(hInfo.needsHelp) || workbench.cliInstalling
+                                width: parent.width
+                                clip: true
+                                height: expanded ? (harnessHelpCard.implicitHeight + 18) : 0
+                                opacity: expanded ? 1.0 : 0.0
+                                visible: height > 1
+                                Behavior on height { NumberAnimation { duration: 185; easing.type: Easing.OutCubic } }
+                                Behavior on opacity { NumberAnimation { duration: 150 } }
+
+                                Rectangle {
+                                    id: harnessHelpCard
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.leftMargin: 18; anchors.rightMargin: 18
+                                    anchors.top: parent.top; anchors.topMargin: 4
+                                    implicitHeight: helpCol.implicitHeight + 24
+                                    radius: 10
+                                    color: themeBridge.surfaceLow
+                                    border.width: 1
+                                    border.color: Boolean(harnessHelpWrap.hInfo.needsHelp) ? themeBridge.warn : themeBridge.outlineVariant
+
+                                    ColumnLayout {
+                                        id: helpCol
+                                        anchors.left: parent.left; anchors.right: parent.right
+                                        anchors.top: parent.top; anchors.margins: 12
+                                        spacing: 8
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text {
+                                                text: String(harnessHelpWrap.hHelp.title || "翻译引擎配置指引")
+                                                font.family: Icons.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold
+                                                color: themeBridge.onSurface
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            Text {
+                                                visible: String(harnessHelpWrap.hHelp.cliPath || "").length > 0
+                                                text: "路径：" + String(harnessHelpWrap.hHelp.cliPath || "")
+                                                elide: Text.ElideMiddle
+                                                Layout.maximumWidth: 380
+                                                font.family: Icons.monoFont; font.pixelSize: 11
+                                                color: themeBridge.onSurfaceVariant
+                                            }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: String(harnessHelpWrap.hHelp.hint || "")
+                                            font.family: Icons.uiFont; font.pixelSize: 12
+                                            color: themeBridge.onSurfaceVariant
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            visible: String(harnessHelpWrap.hHelp.installCmd || "").length > 0 || String(harnessHelpWrap.hHelp.loginCmd || "").length > 0
+
+                                            Rectangle {
+                                                visible: String(harnessHelpWrap.hHelp.installCmd || "").length > 0
+                                                radius: 7
+                                                color: themeBridge.consoleBg
+                                                border.width: 1; border.color: themeBridge.outlineVariant
+                                                implicitHeight: 28
+                                                implicitWidth: installCmdTxt.implicitWidth + 18
+                                                Text {
+                                                    id: installCmdTxt
+                                                    anchors.centerIn: parent
+                                                    text: String(harnessHelpWrap.hHelp.installCmd || "")
+                                                    font.family: Icons.monoFont; font.pixelSize: 12
+                                                    color: themeBridge.consoleFg
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: String(harnessHelpWrap.hHelp.loginCmd || "").length > 0
+                                                radius: 7
+                                                color: themeBridge.consoleBg
+                                                border.width: 1; border.color: themeBridge.outlineVariant
+                                                implicitHeight: 28
+                                                implicitWidth: loginCmdTxt.implicitWidth + 18
+                                                Text {
+                                                    id: loginCmdTxt
+                                                    anchors.centerIn: parent
+                                                    text: String(harnessHelpWrap.hHelp.loginCmd || "")
+                                                    font.family: Icons.monoFont; font.pixelSize: 12
+                                                    color: themeBridge.consoleFg
+                                                }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        Text {
+                                            visible: workbench.cliInstalling || workbench.cliInstallStatus.length > 0
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: workbench.cliInstallStatus
+                                            font.family: Icons.monoFont; font.pixelSize: 12
+                                            color: workbench.cliInstalling ? themeBridge.primary : themeBridge.onSurfaceVariant
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            M3Button {
+                                                visible: Boolean(harnessHelpWrap.hHelp.canOneClickInstall)
+                                                text: workbench.cliInstalling ? "正在通过 npm 安装…" : "一键安装 CLI"
+                                                iconGlyph: Icons.download
+                                                variant: "primary"
+                                                buttonHeight: 30
+                                                enabled: !workbench.cliInstalling
+                                                onClicked: workbench.installHarnessCli(String(harnessHelpWrap.hHelp.provider || ""))
+                                            }
+
+                                            M3Button {
+                                                visible: String(harnessHelpWrap.hHelp.installCmd || harnessHelpWrap.hHelp.loginCmd || "").length > 0
+                                                text: String(harnessHelpWrap.hHelp.installCmd || "").length > 0 ? "复制安装命令" : "复制登录命令"
+                                                iconGlyph: Icons.copy
+                                                variant: "outlined"
+                                                buttonHeight: 30
+                                                onClicked: workbench.copyText(String(harnessHelpWrap.hHelp.installCmd || harnessHelpWrap.hHelp.loginCmd || ""))
+                                            }
+
+                                            M3Button {
+                                                visible: String(harnessHelpWrap.hHelp.docsUrl || "").length > 0
+                                                text: String(harnessHelpWrap.hHelp.docsLabel || "打开官网")
+                                                iconGlyph: Icons.globe
+                                                variant: "outlined"
+                                                buttonHeight: 30
+                                                onClicked: workbench.openExternalUrl(String(harnessHelpWrap.hHelp.docsUrl || ""))
+                                            }
+
+                                            M3Button {
+                                                visible: String(harnessHelpWrap.hInfo.backend || "") === "api"
+                                                text: "编辑 providers.json"
+                                                iconGlyph: Icons.edit
+                                                variant: "tonal"
+                                                buttonHeight: 30
+                                                onClicked: page.openProvidersEditor()
+                                            }
+
+                                            M3Button {
+                                                text: String(harnessHelpWrap.hInfo.backend || "") === "api" ? "配置 API Key (.env)" : "配置路径 / 密钥"
+                                                iconGlyph: Icons.settings
+                                                variant: "subtle"
+                                                buttonHeight: 30
+                                                onClicked: page.openEnvKeySearch(String(harnessHelpWrap.hInfo.backend || "") === "api" ? "API_KEY" : String(harnessHelpWrap.hHelp.envKey || "HARNESS"))
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                    anchors.leftMargin: 18; anchors.rightMargin: 18
+                                    height: 1; color: themeBridge.outlineVariant; opacity: 0.65
                                 }
                             }
                             M3SettingRow {

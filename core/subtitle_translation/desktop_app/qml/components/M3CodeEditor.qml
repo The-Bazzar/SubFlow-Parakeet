@@ -8,6 +8,9 @@ ColumnLayout {
     property bool readOnly: false
     property string placeholderText: ""
     property bool findVisible: false
+    property bool softWrap: false
+    property bool showLineNumbers: true
+    property bool proseFont: false
 
     spacing: 6
 
@@ -80,7 +83,7 @@ ColumnLayout {
             id: edFlick
             anchors.fill: parent
             anchors.margins: 2
-            contentWidth: Math.max(width, area.implicitWidth + 56)
+            contentWidth: root.softWrap ? width : Math.max(width, area.implicitWidth + (root.showLineNumbers ? 56 : 16))
             contentHeight: Math.max(height, area.implicitHeight + 16)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -98,8 +101,9 @@ ColumnLayout {
             // Crisp line-number gutter
             Rectangle {
                 id: gutter
+                visible: root.showLineNumbers
                 x: 0; y: 0
-                width: 44
+                width: root.showLineNumbers ? 44 : 0
                 height: Math.max(edFlick.height, area.height + 16)
                 color: themeBridge.surfaceLow
                 border.width: 0
@@ -136,16 +140,21 @@ ColumnLayout {
 
             TextArea {
                 id: area
-                x: 46
+                x: root.showLineNumbers ? 46 : 0
                 y: 0
-                width: Math.max(edFlick.width - 48, implicitWidth)
+                width: root.softWrap
+                    ? Math.max(200, edFlick.width - (root.showLineNumbers ? 48 : 4))
+                    : Math.max(edFlick.width - (root.showLineNumbers ? 48 : 4), implicitWidth)
                 height: Math.max(edFlick.height, implicitHeight)
                 readOnly: root.readOnly
                 selectByMouse: true
-                wrapMode: TextEdit.NoWrap
-                leftPadding: 8; rightPadding: 12; topPadding: 8; bottomPadding: 12
-                font.family: Icons.monoFont
-                font.pixelSize: 12
+                wrapMode: root.softWrap ? TextEdit.Wrap : TextEdit.NoWrap
+                leftPadding: root.showLineNumbers ? 8 : 16
+                rightPadding: root.showLineNumbers ? 12 : 16
+                topPadding: root.showLineNumbers ? 8 : 12
+                bottomPadding: 14
+                font.family: root.proseFont ? Icons.uiFont : Icons.monoFont
+                font.pixelSize: root.proseFont ? 13 : 12
                 renderType: Text.QtRendering
                 color: themeBridge.consoleFg
                 selectionColor: themeBridge.primaryContainer

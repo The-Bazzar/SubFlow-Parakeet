@@ -126,6 +126,9 @@ def select_torch_backend(
 
 def _run_quick_cmd(argv: Sequence[str], *, timeout: float = 4.0) -> str:
     try:
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             list(argv),
             capture_output=True,
@@ -134,6 +137,7 @@ def _run_quick_cmd(argv: Sequence[str], *, timeout: float = 4.0) -> str:
             errors="replace",
             timeout=timeout,
             check=False,
+            **kwargs,
         )
         if res.returncode == 0:
             return res.stdout or ""

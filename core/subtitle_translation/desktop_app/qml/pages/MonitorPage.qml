@@ -763,7 +763,7 @@ Item {
                     }
                 }
 
-                // ── VIEW 1: ARTIFACTS CODE EDITOR (LAZY LOADER — ZERO STARTUP OVERHEAD) ──
+                // ── VIEW 1: ARTIFACTS RICH PREVIEW & EDITOR (LAZY LOADER — ZERO STARTUP OVERHEAD) ──
                 Loader {
                     id: artifactsLoader
                     active: false
@@ -772,8 +772,84 @@ Item {
                     Binding on width { when: artifactsLoader.visible && monStage.width > 0; value: monStage.width; restoreMode: Binding.RestoreNone }
                     Binding on height { when: artifactsLoader.visible && monStage.height > 0; value: monStage.height; restoreMode: Binding.RestoreNone }
                     sourceComponent: ColumnLayout {
+                        id: artRoot
                         property alias editorText: artEditor.text
-                        function openFind() { artEditor.openFind() }
+                        property string artMode: "preview" // preview | edit | split
+                        property string lastArtifactPath: ""
+                        property string renderedHtml: ""
+                        readonly property bool supportsRichPreview: workbench.currentArtifactKind !== "code"
+                        readonly property string effectiveMode: supportsRichPreview ? artMode : "edit"
+                        readonly property bool isDirty: workbench.currentArtifactPath.length > 0 && artEditor.text !== workbench.currentArtifactContent
+
+                        function openFind() {
+                            if (effectiveMode === "preview") artMode = "edit"
+                            artEditor.openFind()
+                        }
+
+                        function themePaletteObj() {
+                            return {
+                                surface: themeBridge.surface,
+                                surfaceLow: themeBridge.surfaceLow,
+                                surfaceHigh: themeBridge.surfaceHigh,
+                                surfaceContainer: themeBridge.surfaceContainer,
+                                onSurface: themeBridge.onSurface,
+                                onSurfaceVariant: themeBridge.onSurfaceVariant,
+                                primary: themeBridge.primary,
+                                primaryContainer: themeBridge.primaryContainer,
+                                onPrimaryContainer: themeBridge.onPrimaryContainer,
+                                outlineVariant: themeBridge.outlineVariant,
+                                consoleBg: themeBridge.consoleBg,
+                                consoleFg: themeBridge.consoleFg,
+                                uiFont: Icons.uiFont,
+                                monoFont: Icons.monoFont
+                            }
+                        }
+
+                        function refreshPreviewNow() {
+                            if (!supportsRichPreview) {
+                                renderedHtml = ""
+                                return
+                            }
+                            renderedHtml = workbench.renderArtifactPreview(
+                                artEditor.text,
+                                workbench.currentArtifactName,
+                                themePaletteObj()
+                            )
+                        }
+
+                        Timer {
+                            id: previewDebounce
+                            interval: 160
+                            repeat: false
+                            onTriggered: artRoot.refreshPreviewNow()
+                        }
+
+                        Connections {
+                            target: workbench
+                            function onArtifactStateChanged() {
+                                if (workbench.currentArtifactPath !== artRoot.lastArtifactPath) {
+                                    artRoot.lastArtifactPath = workbench.currentArtifactPath
+                                    artRoot.artMode = workbench.currentArtifactKind !== "code" ? "preview" : "edit"
+                                }
+                                artEditor.text = workbench.currentArtifactContent
+                                artRoot.refreshPreviewNow()
+                                previewFlick.contentY = 0
+                            }
+                        }
+
+                        Connections {
+                            target: themeBridge
+                            function onPaletteChanged() { artRoot.refreshPreviewNow() }
+                            function onFontsChanged() { artRoot.refreshPreviewNow() }
+                        }
+
+                        Component.onCompleted: {
+                            lastArtifactPath = workbench.currentArtifactPath
+                            artMode = workbench.currentArtifactKind !== "code" ? "preview" : "edit"
+                            artEditor.text = workbench.currentArtifactContent
+                            refreshPreviewNow()
+                        }
+
                         spacing: 10
 
                         RowLayout {
@@ -791,17 +867,145 @@ Item {
                                 }
                                 onActivated: function(v) { workbench.loadArtifact(v) }
                             }
-                            M3Button { text: "重载"; iconGlyph: Icons.sync; buttonHeight: 34; enabled: workbench.currentArtifactPath.length > 0; onClicked: workbench.loadArtifact(workbench.currentArtifactPath) }
-                            M3Button { text: "保存文件"; iconGlyph: Icons.save; variant: "primary"; buttonHeight: 34; enabled: workbench.currentArtifactPath.length > 0 && workbench.currentArtifactWritable; onClicked: workbench.saveArtifact(artEditor.text) }
+                            M3SegmentedBar {
+                                visible: artRoot.supportsRichPreview
+                                barHeight: 34
+                                currentKey: artRoot.artMode
+                                items: [
+                                    { key: "preview", label: "成品预览" },
+                                    { key: "edit", label: "编辑" },
+                                    { key: "split", label: "分屏" }
+                                ]
+                                onSelectionChanged: function(k) {
+                                    artRoot.artMode = k
+                                    if (k !== "edit") artRoot.refreshPreviewNow()
+                                }
+                            }
+                            M3Button {
+                                text: "复制"
+                                iconGlyph: Icons.copy
+                                variant: "subtle"
+                                buttonHeight: 34
+                                enabled: artEditor.text.length > 0
+                                tooltipText: "复制当前文件全文"
+                                onClicked: workbench.copyText(artEditor.text)
+                            }
+                            M3Button {
+                                iconGlyph: Icons.sync
+                                variant: "subtle"
+                                buttonHeight: 34
+                                enabled: workbench.currentArtifactPath.length > 0
+                                tooltipText: "重新加载文件内容"
+                                onClicked: workbench.loadArtifact(workbench.currentArtifactPath)
+                            }
+                            M3Button {
+                                text: artRoot.isDirty ? "保存 *" : "保存文件"
+                                iconGlyph: Icons.save
+                                variant: "primary"
+                                buttonHeight: 34
+                                enabled: workbench.currentArtifactPath.length > 0 && workbench.currentArtifactWritable
+                                onClicked: workbench.saveArtifact(artEditor.text)
+                            }
                         }
 
-                        M3CodeEditor {
-                            id: artEditor
+                        RowLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            readOnly: !workbench.currentArtifactWritable
-                            text: workbench.currentArtifactContent
-                            placeholderText: "选择上方附属文件查看或编辑…"
+                            spacing: 10
+
+                            // Raw / Prose Editor Pane (visible in edit & split modes)
+                            M3CodeEditor {
+                                id: artEditor
+                                visible: artRoot.effectiveMode === "edit" || artRoot.effectiveMode === "split"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.preferredWidth: artRoot.effectiveMode === "split" ? 1 : 0
+                                readOnly: !workbench.currentArtifactWritable
+                                softWrap: artRoot.supportsRichPreview
+                                showLineNumbers: !artRoot.supportsRichPreview
+                                proseFont: artRoot.supportsRichPreview
+                                placeholderText: "选择上方附属文件查看或编辑…"
+                                onTextChanged: {
+                                    if (artRoot.effectiveMode === "split") previewDebounce.restart()
+                                }
+                            }
+
+                            // Finished Rich Preview Card (visible in preview & split modes)
+                            Rectangle {
+                                id: previewCard
+                                visible: artRoot.effectiveMode === "preview" || artRoot.effectiveMode === "split"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.preferredWidth: artRoot.effectiveMode === "split" ? 1 : 0
+                                radius: 12
+                                color: themeBridge.surfaceContainer
+                                border.width: 1
+                                border.color: themeBridge.outlineVariant
+                                clip: true
+                                Behavior on color { ColorAnimation { duration: 150 } }
+
+                                Flickable {
+                                    id: previewFlick
+                                    anchors.fill: parent
+                                    anchors.margins: 2
+                                    contentWidth: width
+                                    contentHeight: Math.max(height, richDoc.implicitHeight + 36)
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+
+                                    property real targetY: 0
+                                    NumberAnimation {
+                                        id: previewWheelAnim
+                                        target: previewFlick; property: "contentY"
+                                        duration: 165; easing.type: Easing.OutCubic
+                                    }
+
+                                    WheelHandler {
+                                        onWheel: function(e) {
+                                            var maxY = Math.max(0, previewFlick.contentHeight - previewFlick.height)
+                                            if (maxY <= 0) return
+                                            var d = e.pixelDelta.y !== 0 ? -e.pixelDelta.y : -(e.angleDelta.y / 120.0) * 100
+                                            var base = previewWheelAnim.running ? previewFlick.targetY : previewFlick.contentY
+                                            previewFlick.targetY = Math.max(0, Math.min(maxY, base + d))
+                                            previewWheelAnim.stop()
+                                            previewWheelAnim.from = previewFlick.contentY
+                                            previewWheelAnim.to = previewFlick.targetY
+                                            previewWheelAnim.start()
+                                            e.accepted = true
+                                        }
+                                    }
+
+                                    TextEdit {
+                                        id: richDoc
+                                        x: 22
+                                        y: 16
+                                        width: Math.max(200, previewFlick.width - 44)
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        textFormat: TextEdit.RichText
+                                        renderType: Text.QtRendering
+                                        selectionColor: themeBridge.primaryContainer
+                                        selectedTextColor: themeBridge.onPrimaryContainer
+                                        text: artRoot.renderedHtml
+                                        onLinkActivated: function(link) { workbench.openExternalUrl(link) }
+                                    }
+
+                                    ScrollBar.vertical: ScrollBar {
+                                        id: prevVBar
+                                        policy: ScrollBar.AsNeeded
+                                        width: hovered || pressed ? 9 : 6
+                                        Behavior on width { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                        contentItem: Rectangle {
+                                            radius: width / 2
+                                            color: prevVBar.pressed ? themeBridge.primary : themeBridge.onSurfaceVariant
+                                            opacity: prevVBar.pressed ? 0.85 : (prevVBar.hovered ? 0.58 : (prevVBar.active ? 0.34 : 0.0))
+                                            Behavior on opacity { NumberAnimation { duration: 150 } }
+                                        }
+                                        background: Item {}
+                                    }
+                                }
+                            }
                         }
                     }
                 }

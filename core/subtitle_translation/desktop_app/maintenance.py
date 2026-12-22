@@ -170,6 +170,9 @@ def install_crash_guard(*, show_dialog: bool = True) -> Path:
 
 def _run_git_short(project_dir: Path, args: list[str]) -> str:
     try:
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             ["git", "-C", str(project_dir), *args],
             capture_output=True,
@@ -178,6 +181,7 @@ def _run_git_short(project_dir: Path, args: list[str]) -> str:
             errors="replace",
             timeout=2.0,
             check=False,
+            **kwargs,
         )
         if res.returncode == 0:
             return res.stdout.strip()
@@ -350,6 +354,9 @@ def _run_python_script_check(python_exe: str, script_path: Path, cwd: Path) -> d
     if not script_path.is_file():
         return {"name": script_path.name, "ok": True, "skipped": True, "detail": "script not present"}
     try:
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             [python_exe, str(script_path)],
             cwd=str(cwd),
@@ -359,6 +366,7 @@ def _run_python_script_check(python_exe: str, script_path: Path, cwd: Path) -> d
             errors="replace",
             timeout=60.0,
             check=False,
+            **kwargs,
         )
         out = (res.stdout or res.stderr or "").strip()
         return {

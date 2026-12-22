@@ -649,5 +649,50 @@ class WinTaskbarAndWindowPolishTests(unittest.TestCase):
                     app.processEvents()
 
 
+class RichPreviewTests(unittest.TestCase):
+    def test_artifact_preview_kind_and_safe_markdown_description_rendering(self):
+        from subtitle_translation.desktop_app.rich_preview import (
+            artifact_preview_kind,
+            render_artifact_html,
+        )
+
+        self.assertEqual(artifact_preview_kind("glossary.md"), "markdown")
+        self.assertEqual(artifact_preview_kind("video.zh.description"), "description")
+        self.assertEqual(artifact_preview_kind("video.tags.txt"), "tags")
+        self.assertEqual(artifact_preview_kind("video.en-zh.ass"), "code")
+
+        pal = {"primary": "#1A73E8", "onSurface": "#111111", "surfaceLow": "#F5F7FA", "outlineVariant": "#D8E0EB"}
+        md = (
+            "# 术语表\n\n"
+            "原视频：https://example.com/watch?v=1\n\n"
+            "| Term | 译名 |\n| --- | --- |\n| Warp | 线程束 |\n\n"
+            "<script>alert(1)</script> **加粗** `code`\n"
+        )
+        md_html = render_artifact_html(md, "glossary.md", pal)
+        self.assertIn("术语表", md_html)
+        self.assertIn("线程束", md_html)
+        self.assertIn("<b>加粗</b>", md_html)
+        self.assertIn('href="https://example.com/watch?v=1"', md_html)
+        self.assertNotIn("<script>", md_html)
+        self.assertIn("&lt;script&gt;", md_html)
+
+        desc = (
+            "现代 GPU 架构解析\n\n"
+            "原视频：https://example.com/v\n\n"
+            "正文简介内容。\n\n"
+            "章节：\n00:00 开场\n02:30 核心原理\n\n"
+            "标签：GPU, CUDA\n"
+        )
+        desc_html = render_artifact_html(desc, "demo.zh.description", pal)
+        self.assertIn("视频标题", desc_html)
+        self.assertIn("现代 GPU 架构解析", desc_html)
+        self.assertIn("02:30", desc_html)
+        self.assertIn("CUDA", desc_html)
+
+        tags_html = render_artifact_html("GPU\nCUDA, ONNX", "demo.tags.txt", pal)
+        self.assertIn("共 3 个视频标签", tags_html)
+        self.assertIn("ONNX", tags_html)
+
+
 if __name__ == "__main__":
     unittest.main()

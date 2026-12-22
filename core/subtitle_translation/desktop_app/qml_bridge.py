@@ -7,13 +7,15 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QApplication, QColorDialog, QFileDialog
 
 from .. import __version__
@@ -36,6 +38,7 @@ from .maintenance import (
     reset_ui_settings,
 )
 from .qml_models import QmlJobListModel, QmlProjectListModel, QmlSubtitleListModel
+from .rich_preview import artifact_preview_kind, render_artifact_html
 from .settings import (
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
@@ -108,6 +111,62 @@ def apply_win11_dwm_caption(window_id: int, is_dark: bool, caption_hex: str, tex
         dwm.DwmSetWindowAttribute(int(window_id), 36, ctypes.byref(txt_val), ctypes.sizeof(txt_val))
     except (OSError, AttributeError, ValueError, TypeError) as exc:
         logger.debug("Win11 DWM caption tint skipped: %s", exc)
+
+
+def _harness_help_meta(engine_key: str, *, cli_path: str = "") -> dict[str, Any]:
+    """Return install / login / docs guidance metadata for the selected translation engine."""
+    key = (engine_key or "harness:antigravity").strip().lower()
+    if key == "harness:codex":
+        return {
+            "provider": "codex",
+            "title": "OpenAI Codex CLI (codex)",
+            "installCmd": "npm install -g @openai/codex",
+            "loginCmd": "codex login",
+            "docsUrl": "https://github.com/openai/codex",
+            "docsLabel": "GitHub 官方页",
+            "canOneClickInstall": True,
+            "envKey": "CODEX_PATH",
+            "cliPath": cli_path,
+            "hint": "基于 Node.js (npm) 全局安装；装完后在终端执行 codex login 登录，或在 .env 填写 OPENAI_API_KEY。",
+        }
+    if key == "harness:deepseek":
+        return {
+            "provider": "deepseek",
+            "title": "DeepSeek Harness CLI (dsh)",
+            "installCmd": "npm install -g @deepseek-ai/dsh",
+            "loginCmd": "",
+            "docsUrl": "https://www.npmjs.com/package/@deepseek-ai/dsh",
+            "docsLabel": "npm 官网页",
+            "canOneClickInstall": True,
+            "envKey": "DSH_PATH",
+            "cliPath": cli_path,
+            "hint": "基于 Node.js (npm) 全局安装；装完后在「高级配置 → 全部 .env」中配置 DEEPSEEK_API_KEY 即可使用。",
+        }
+    if key == "api":
+        return {
+            "provider": "api",
+            "title": "LLM API 直连（Gemini / DeepSeek / OpenAI 兼容）",
+            "installCmd": "",
+            "loginCmd": "",
+            "docsUrl": "",
+            "docsLabel": "",
+            "canOneClickInstall": False,
+            "envKey": "TRANSLATE_PROVIDER",
+            "cliPath": "",
+            "hint": "无需安装任何外部 CLI。在 providers.json 配置接口地址与默认模型，并在 .env 填入对应 *_API_KEY 即可直接翻译。",
+        }
+    return {
+        "provider": "antigravity",
+        "title": "Google Antigravity CLI (agy)",
+        "installCmd": "",
+        "loginCmd": "agy login",
+        "docsUrl": "https://antigravity.google",
+        "docsLabel": "打开官网下载",
+        "canOneClickInstall": False,
+        "envKey": "AGY_PATH",
+        "cliPath": cli_path,
+        "hint": "安装 Antigravity 客户端后会自动提供 agy 命令并共享登录态；若未加入 PATH，可在 .env 中手动设置 AGY_PATH。",
+    }
 
 
 def _clean_gpu_name(raw: str | None) -> str:
@@ -577,6 +636,8 @@ class WorkbenchBridge(QObject):
     assStateChanged = Signal()
     toolsStateChanged = Signal()
     proxyTestChanged = Signal()
+    buildInfoChanged = Signal()
+    cliInstallChanged = Signal()
 
     def __init__(self, controller: AppController, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -625,6 +686,9 @@ class WorkbenchBridge(QObject):
         self._tools_checking = False
         self._app_build_info: dict[str, Any] | None = None
         self._hardware_summary: str | None = None
+        self._build_info_loading = False
+        self._cli_installing = False
+        self._cli_install_status = ""
         self._onboarding_status: dict[str, Any] = {
             "needsSetup": False,
             "missingAsr": False,
@@ -672,6 +736,7 @@ class WorkbenchBridge(QObject):
         QTimer.singleShot(140, self.controller.refresh_projects)
         if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
             QTimer.singleShot(260, self.refreshLocalTools)
+            QTimer.singleShot(520, self._ensure_build_info_loaded)
             if self._check_updates_on_startup:
                 QTimer.singleShot(1800, lambda: self._run_check_tool_updates(silent=True))
 
@@ -703,17 +768,51 @@ class WorkbenchBridge(QObject):
     def appVersion(self) -> str:  # noqa: N802
         return __version__
 
-    @Property("QVariantMap", constant=True)
+    def _ensure_build_info_loaded(self) -> None:
+        if self._app_build_info is not None or self._build_info_loading:
+            return
+        self._build_info_loading = True
+        pdir = self.controller.project_dir
+        wdir = self.controller.workspace_dir
+
+        def _done(info: dict[str, Any]) -> None:
+            self._build_info_loading = False
+            self._app_build_info = dict(info)
+            hw = info.get("hardware") if isinstance(info.get("hardware"), dict) else {}
+            self._hardware_summary = str(hw.get("summary") or "未知设备")
+            self.buildInfoChanged.emit()
+
+        def _err(_msg: str) -> None:
+            self._build_info_loading = False
+
+        run_in_background(
+            self,
+            lambda: collect_app_info(pdir, wdir),
+            on_success=_done,
+            on_error=_err,
+        )
+
+    @Property("QVariantMap", notify=buildInfoChanged)
     def appBuildInfo(self) -> dict[str, Any]:  # noqa: N802
         if self._app_build_info is None:
-            self._app_build_info = collect_app_info(self.controller.project_dir, self.controller.workspace_dir)
+            self._ensure_build_info_loaded()
+            return {"version": __version__, "build_summary": f"v{__version__}"}
         return dict(self._app_build_info)
 
-    @Property(str, constant=True)
+    @Property(str, notify=buildInfoChanged)
     def hardwareSummary(self) -> str:  # noqa: N802
         if self._hardware_summary is None:
-            self._hardware_summary = detect_hardware_profile().summary
+            self._ensure_build_info_loaded()
+            return "正在识别硬件加速与设备画像…"
         return self._hardware_summary
+
+    @Property(bool, notify=cliInstallChanged)
+    def cliInstalling(self) -> bool:  # noqa: N802
+        return self._cli_installing
+
+    @Property(str, notify=cliInstallChanged)
+    def cliInstallStatus(self) -> str:  # noqa: N802
+        return self._cli_install_status
 
     @Property("QVariantMap", notify=healthChanged)
     def onboardingStatus(self) -> dict[str, Any]:  # noqa: N802
@@ -885,6 +984,14 @@ class WorkbenchBridge(QObject):
     @Property(str, notify=artifactStateChanged)
     def currentArtifactContent(self) -> str:  # noqa: N802
         return self._current_artifact_content
+
+    @Property(str, notify=artifactStateChanged)
+    def currentArtifactKind(self) -> str:  # noqa: N802
+        return artifact_preview_kind(self._current_artifact_name)
+
+    @Slot(str, str, "QVariantMap", result=str)
+    def renderArtifactPreview(self, text: str, filename: str, palette: dict[str, Any]) -> str:  # noqa: N802
+        return render_artifact_html(text or "", filename or self._current_artifact_name, palette or {})
 
     @Property(int, notify=assStateChanged)
     def assRevision(self) -> int:  # noqa: N802
@@ -1064,6 +1171,7 @@ class WorkbenchBridge(QObject):
         if api_prov and all(c["value"] != api_prov for c in api_provider_choices):
             api_provider_choices.insert(0, {"value": api_prov, "label": f"{api_prov} · {api_model}" if api_model else api_prov})
         engine_key = f"harness:{prov}" if sem == "harness" else "api"
+        help_meta = _harness_help_meta(engine_key, cli_path=str(cli.get("path") or ""))
 
         if harness.get("probing"):
             h_info = {
@@ -1075,9 +1183,12 @@ class WorkbenchBridge(QObject):
                 "backend": sem,
                 "provider": prov,
                 "engineKey": engine_key,
+                "cliOk": False,
+                "needsHelp": False,
                 "apiProvider": api_prov,
                 "apiModel": api_model,
                 "apiProviders": api_provider_choices,
+                "help": help_meta,
             }
         else:
             cli_ok = bool(cli.get("ok"))
@@ -1085,13 +1196,15 @@ class WorkbenchBridge(QObject):
                 h_status = f"{prov.upper()} OK" if cli_ok else "CLI 异常"
                 h_tone = "ok" if cli_ok else "danger"
                 h_short = f"{prov.upper()} 就绪" if cli_ok else f"{prov.upper()} 异常"
-                h_detail = f"模式：harness ({prov}) · CLI {str(cli.get('version') or '可用') if cli_ok else '不可用'} · API 备选 {api_prov or '-'}/{api_model or '-'}"
+                h_detail = f"模式：harness ({prov}) · CLI {str(cli.get('version') or '可用') if cli_ok else '未安装或不可用'} · API 备选 {api_prov or '-'}/{api_model or '-'}"
+                needs_help = not cli_ok
             else:
                 h_status = f"{api_prov.upper()} API" if api_prov else "API 模式"
                 h_tone = "ok" if (api_prov and active_api_configured) else "warn"
                 h_short = f"API · {api_prov}" if api_prov else "API 模式"
                 key_hint = "" if (not raw_api_providers or active_api_configured) else "（未检测到 API Key）"
                 h_detail = f"模式：LLM API 直连 · 当前 {api_prov or '-'}/{api_model or '-'}{key_hint} · Harness 备选 {prov}"
+                needs_help = bool(raw_api_providers and not active_api_configured)
             h_info = {
                 "status": h_status,
                 "tone": h_tone,
@@ -1101,9 +1214,12 @@ class WorkbenchBridge(QObject):
                 "backend": sem,
                 "provider": prov,
                 "engineKey": engine_key,
+                "cliOk": cli_ok,
+                "needsHelp": needs_help,
                 "apiProvider": api_prov,
                 "apiModel": api_model,
                 "apiProviders": api_provider_choices,
+                "help": help_meta,
             }
 
         gpu_name = _clean_gpu_name(gpu.get("version"))
@@ -2335,12 +2451,80 @@ class WorkbenchBridge(QObject):
             "tone": "neutral",
             "dot": "neutral",
             "detail": f"已切换到 {labels[key]}，正在重新探测环境…",
+            "help": _harness_help_meta(key),
         })
         self._health_info = {**self._health_info, "harness": cur_h}
         self.healthChanged.emit()
         self.toastEmitted.emit(f"已切换翻译引擎：{labels[key]}", "ok")
         self.controller.refresh_health()
         return True
+
+    @Slot(str)
+    def openExternalUrl(self, url: str) -> None:  # noqa: N802
+        clean = (url or "").strip()
+        if not clean.startswith(("https://", "http://")):
+            return
+        QDesktopServices.openUrl(QUrl(clean))
+
+    @Slot(str)
+    def installHarnessCli(self, provider: str) -> None:  # noqa: N802
+        prov = (provider or "").strip().lower()
+        pkg_map = {
+            "codex": ("@openai/codex", "OpenAI Codex CLI"),
+            "deepseek": ("@deepseek-ai/dsh", "DeepSeek Harness CLI"),
+        }
+        if prov not in pkg_map:
+            self.toastEmitted.emit("该 CLI 需从官方页面下载安装，请点击「打开官网下载」", "info")
+            return
+        if self._cli_installing:
+            self.toastEmitted.emit("正在安装 CLI，请稍候…", "info")
+            return
+        npm_bin = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
+        if not npm_bin:
+            self.toastEmitted.emit("未检测到 npm（Node.js），请先安装 Node.js 或点击「打开官网」查看步骤", "warn")
+            return
+        pkg, label = pkg_map[prov]
+        self._cli_installing = True
+        self._cli_install_status = f"正在通过 npm 安装 {pkg}…"
+        self.cliInstallChanged.emit()
+        self.toastEmitted.emit(f"开始安装 {label}（{pkg}）…", "info")
+
+        def _install_worker() -> tuple[bool, str]:
+            kwargs: dict[str, Any] = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            res = subprocess.run(
+                [npm_bin, "install", "-g", pkg],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=240.0,
+                check=False,
+                **kwargs,
+            )
+            if res.returncode == 0:
+                return True, f"{label} 安装成功"
+            tail = (res.stderr or res.stdout or "").strip().splitlines()
+            err_line = tail[-1][:140] if tail else f"退出码 {res.returncode}"
+            return False, f"安装失败：{err_line}"
+
+        def _done(result: tuple[bool, str]) -> None:
+            ok, msg = result
+            self._cli_installing = False
+            self._cli_install_status = msg
+            self.cliInstallChanged.emit()
+            self.toastEmitted.emit(msg, "ok" if ok else "danger")
+            if ok:
+                self.controller.refresh_health()
+
+        def _err(err_msg: str) -> None:
+            self._cli_installing = False
+            self._cli_install_status = f"安装异常：{err_msg}"
+            self.cliInstallChanged.emit()
+            self.toastEmitted.emit(f"安装异常：{err_msg}", "danger")
+
+        run_in_background(self, _install_worker, on_success=_done, on_error=_err)
 
     @Slot(str, result=bool)
     def switchApiProvider(self, provider_name: str) -> bool:  # noqa: N802

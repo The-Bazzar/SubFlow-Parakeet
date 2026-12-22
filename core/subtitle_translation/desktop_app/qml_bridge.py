@@ -23,6 +23,7 @@ from ..gui import config_api, tool_updater, workspace_api
 from ..gui.jobs import preview_stage_plan
 from ..gui.progress_tracker import format_duration_short, stage_label
 from ..hardware import detect_hardware_profile
+from ..model_context import persist_limit
 from .ass_style_parser import (
     ASS_STYLE_PRESETS,
     AssTemplateDocument,
@@ -111,6 +112,15 @@ def apply_win11_dwm_caption(window_id: int, is_dark: bool, caption_hex: str, tex
         dwm.DwmSetWindowAttribute(int(window_id), 36, ctypes.byref(txt_val), ctypes.sizeof(txt_val))
     except (OSError, AttributeError, ValueError, TypeError) as exc:
         logger.debug("Win11 DWM caption tint skipped: %s", exc)
+
+
+_API_PROVIDER_LABELS: dict[str, str] = {
+    "gemini": "Google Gemini",
+    "deepseek": "DeepSeek",
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "llama": "Ollama (本地)",
+}
 
 
 def _harness_help_meta(engine_key: str, *, cli_path: str = "") -> dict[str, Any]:
@@ -638,6 +648,7 @@ class WorkbenchBridge(QObject):
     proxyTestChanged = Signal()
     buildInfoChanged = Signal()
     cliInstallChanged = Signal()
+    apiModelsChanged = Signal()
 
     def __init__(self, controller: AppController, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -689,6 +700,13 @@ class WorkbenchBridge(QObject):
         self._build_info_loading = False
         self._cli_installing = False
         self._cli_install_status = ""
+        self._api_models_loading = False
+        self._api_models_provider = ""
+        self._api_models_list: list[dict[str, Any]] = []
+        self._api_models_source = ""
+        self._api_models_source_label = ""
+        self._api_models_detail = ""
+        self._api_models_seq = 0
         self._onboarding_status: dict[str, Any] = {
             "needsSetup": False,
             "missingAsr": False,
@@ -813,6 +831,26 @@ class WorkbenchBridge(QObject):
     @Property(str, notify=cliInstallChanged)
     def cliInstallStatus(self) -> str:  # noqa: N802
         return self._cli_install_status
+
+    @Property(bool, notify=apiModelsChanged)
+    def apiModelsLoading(self) -> bool:  # noqa: N802
+        return self._api_models_loading
+
+    @Property("QVariantList", notify=apiModelsChanged)
+    def apiModelsList(self) -> list[dict[str, Any]]:  # noqa: N802
+        return self._api_models_list
+
+    @Property(str, notify=apiModelsChanged)
+    def apiModelsSource(self) -> str:  # noqa: N802
+        return self._api_models_source
+
+    @Property(str, notify=apiModelsChanged)
+    def apiModelsSourceLabel(self) -> str:  # noqa: N802
+        return self._api_models_source_label
+
+    @Property(str, notify=apiModelsChanged)
+    def apiModelsDetail(self) -> str:  # noqa: N802
+        return self._api_models_detail
 
     @Property("QVariantMap", notify=healthChanged)
     def onboardingStatus(self) -> dict[str, Any]:  # noqa: N802
@@ -1162,14 +1200,13 @@ class WorkbenchBridge(QObject):
             pname = str(item.get("provider") or "").strip()
             if not pname:
                 continue
-            pmodel = str(item.get("default_model") or "").strip()
             pconf = bool(item.get("configured"))
             if pname == api_prov:
                 active_api_configured = pconf
-            lbl = f"{pname} · {pmodel}" if pmodel else pname
+            lbl = _API_PROVIDER_LABELS.get(pname.lower(), pname)
             api_provider_choices.append({"value": pname, "label": lbl})
         if api_prov and all(c["value"] != api_prov for c in api_provider_choices):
-            api_provider_choices.insert(0, {"value": api_prov, "label": f"{api_prov} · {api_model}" if api_model else api_prov})
+            api_provider_choices.insert(0, {"value": api_prov, "label": _API_PROVIDER_LABELS.get(api_prov.lower(), api_prov)})
         engine_key = f"harness:{prov}" if sem == "harness" else "api"
         help_meta = _harness_help_meta(engine_key, cli_path=str(cli.get("path") or ""))
 
@@ -1280,6 +1317,15 @@ class WorkbenchBridge(QObject):
                 "summary": "尚未完成初始化：" + " · ".join(missing_items) if missing_items else "",
             }
         self.healthChanged.emit()
+        if (
+            sem == "api"
+            and api_prov
+            and not harness.get("probing")
+            and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
+            and self._api_models_provider != api_prov
+            and not self._api_models_loading
+        ):
+            self.refreshProviderModels(api_prov, False)
 
     def _on_projects_loading(self, loading: bool) -> None:
         self._projects_loading = bool(loading)
@@ -2456,6 +2502,11 @@ class WorkbenchBridge(QObject):
         self._health_info = {**self._health_info, "harness": cur_h}
         self.healthChanged.emit()
         self.toastEmitted.emit(f"已切换翻译引擎：{labels[key]}", "ok")
+        if next_backend == "api":
+            self._api_models_provider = ""
+            target_prov = str(cur_h.get("apiProvider") or "").strip()
+            if target_prov and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
+                self.refreshProviderModels(target_prov, False)
         self.controller.refresh_health()
         return True
 
@@ -2552,7 +2603,115 @@ class WorkbenchBridge(QObject):
         })
         self._health_info = {**self._health_info, "harness": cur_h}
         self.healthChanged.emit()
+        self._api_models_provider = ""
+        self._api_models_list = []
+        self._api_models_source = ""
+        self._api_models_source_label = ""
+        self._api_models_detail = f"正在从 {provider} 读取最新模型列表…"
+        self.apiModelsChanged.emit()
         self.toastEmitted.emit(f"已切换直连 API 厂商：{provider}", "ok")
+        if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
+            self.refreshProviderModels(provider, False)
+        self.controller.refresh_health()
+        return True
+
+    @Slot(str, bool)
+    def refreshProviderModels(self, provider_name: str = "", force_refresh: bool = False) -> None:  # noqa: N802
+        target = (provider_name or str((self._health_info.get("harness") or {}).get("apiProvider") or "")).strip()
+        if not target:
+            return
+        self._api_models_seq += 1
+        seq = self._api_models_seq
+        self._api_models_loading = True
+        self._api_models_provider = target
+        self._api_models_detail = f"正在从 {target} 读取最新模型列表…"
+        self.apiModelsChanged.emit()
+        pdir = self.controller.project_dir
+
+        def _done(res: dict[str, Any]) -> None:
+            if seq != self._api_models_seq:
+                return
+            self._api_models_loading = False
+            self._api_models_provider = str(res.get("provider") or target)
+            self._api_models_list = list(res.get("models") or [])
+            self._api_models_source = str(res.get("source") or "local")
+            self._api_models_source_label = str(res.get("source_label") or "本地配置")
+            self._api_models_detail = str(res.get("detail") or "")
+            self.apiModelsChanged.emit()
+            if force_refresh:
+                tone = "ok" if res.get("ok") else "warn"
+                self.toastEmitted.emit(
+                    f"{self._api_models_provider} 已更新 {len(self._api_models_list)} 个模型（{self._api_models_source_label}）",
+                    tone,
+                )
+
+        def _err(err_msg: str) -> None:
+            if seq != self._api_models_seq:
+                return
+            self._api_models_loading = False
+            self._api_models_source = "local"
+            self._api_models_source_label = "本地配置"
+            self._api_models_detail = f"模型列表拉取失败：{err_msg}"
+            self.apiModelsChanged.emit()
+            if force_refresh:
+                self.toastEmitted.emit(f"刷新模型列表失败：{err_msg}", "warn")
+
+        run_in_background(
+            self,
+            lambda: config_api.fetch_provider_models(pdir, target, force_refresh=bool(force_refresh)),
+            on_success=_done,
+            on_error=_err,
+        )
+
+    @Slot(str, str, int, result=bool)
+    def switchApiModel(self, provider_name: str, model_id: str, context_length: int = 0) -> bool:  # noqa: N802
+        model = (model_id or "").strip()
+        if not model:
+            self.toastEmitted.emit("请输入或选择有效的模型名称", "danger")
+            return False
+        provider = (provider_name or str((self._health_info.get("harness") or {}).get("apiProvider") or "")).strip()
+        updates: dict[str, str] = {"TRANSLATE_MODEL": model}
+        if provider:
+            updates["TRANSLATE_PROVIDER"] = provider
+        try:
+            errs = config_api.validate_env_updates(updates)
+            if errs:
+                self.toastEmitted.emit("切换失败：" + "；".join(f"{e['key']}: {e['message']}" for e in errs[:3]), "danger")
+                return False
+            config_api.save_env_values(self.controller.project_dir, updates=updates)
+        except (OSError, ValueError, KeyError) as exc:
+            self.toastEmitted.emit(f"切换模型失败：{exc}", "danger")
+            return False
+
+        if context_length > 0 and provider:
+            providers_path = self.controller.project_dir / "providers.json"
+            if providers_path.is_file():
+                try:
+                    bundle = config_api.load_providers(self.controller.project_dir)
+                    user_provs = bundle.get("providers") if isinstance(bundle.get("providers"), dict) else {}
+                    example_provs = bundle.get("example") if isinstance(bundle.get("example"), dict) else {}
+                    pcfg = user_provs.get(provider)
+                    if isinstance(pcfg, dict):
+                        persist_limit(providers_path, provider, pcfg, example_provs.get(provider), model, int(context_length))
+                except (OSError, ValueError, KeyError, TimeoutError) as exc:
+                    logger.debug("Skipping context length cache for %s/%s: %s", provider, model, exc)
+
+        if all(str(item.get("value") or "") != model for item in self._api_models_list):
+            self._api_models_list = [
+                *self._api_models_list,
+                {"id": model, "value": model, "label": f"{model} · 自定义", "context_length": int(context_length) if context_length > 0 else 0},
+            ]
+            self.apiModelsChanged.emit()
+
+        cur_h = dict(self._health_info.get("harness") or {})
+        cur_h["apiModel"] = model
+        if provider:
+            cur_h["apiProvider"] = provider
+        prov_label = f"{provider}/{model}" if provider else model
+        cur_h["detail"] = f"模式：LLM API 直连 · 当前 {prov_label} · Harness 备选 {cur_h.get('provider') or 'antigravity'}"
+        self._health_info = {**self._health_info, "harness": cur_h}
+        self.healthChanged.emit()
+        self.toastEmitted.emit(f"已切换翻译模型：{prov_label}", "ok")
         self.controller.refresh_health()
         return True
 
@@ -2603,6 +2762,7 @@ class WorkbenchBridge(QObject):
                 self.toastEmitted.emit("校验失败：" + "；".join(f"{e['key']}: {e['message']}" for e in errs[:4]), "danger")
                 return False
             config_api.save_env_values(self.controller.project_dir, updates=updates)
+            self._api_models_provider = ""
             self.toastEmitted.emit("已保存 .env 并刷新环境探测", "ok")
             self.controller.refresh_health()
             return True
@@ -2614,6 +2774,7 @@ class WorkbenchBridge(QObject):
     def saveRawEnv(self, raw_text: str) -> bool:  # noqa: N802
         try:
             config_api.save_env_values(self.controller.project_dir, raw_text=raw_text)
+            self._api_models_provider = ""
             self.toastEmitted.emit("已保存原始 .env 并刷新环境探测", "ok")
             self.controller.refresh_health()
             return True
@@ -2832,6 +2993,8 @@ class WorkbenchBridge(QObject):
             if key == "template_ass":
                 self.loadAssTemplate()
             if key in {"providers", "cookies"}:
+                if key == "providers":
+                    self._api_models_provider = ""
                 self.controller.refresh_health()
             return True
         except Exception as exc:  # noqa: BLE001

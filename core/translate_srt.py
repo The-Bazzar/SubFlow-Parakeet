@@ -1405,31 +1405,31 @@ def get_language_keyed_value(item: dict, candidates: set[str]):
 _BUILTIN_PROVIDERS = {
     "openai": {
         "url": "https://api.openai.com/v1",
-        "default_model": "gpt-4.1-mini",
+        "default_model": "gpt-6.2-sol",
         "env_key": "OPENAI_API_KEY",
         "auth_header": "Bearer {api_key}",
         "extra_headers": {},
     },
     "llama": {
         "url": "http://localhost:11434/v1",
-        "default_model": "llama3.1",
+        "default_model": "llama4",
         "env_key": "OLLAMA_API_KEY",
         "auth_header": "Bearer {api_key}",
         "extra_headers": {},
     },
     "openrouter": {
         "url": "https://openrouter.ai/api/v1",
-        "default_model": "anthropic/claude-sonnet-4-6",
+        "default_model": "anthropic/claude-sonnet-5.6",
         "env_key": "OPENROUTER_API_KEY",
         "auth_header": "Bearer {api_key}",
         "extra_headers": {
-            "HTTP-Referer": "https://github.com/oculr/Subtitle-translation",
-            "X-Title": "Subtitle Translation",
+            "HTTP-Referer": "https://github.com/The-Bazzar/SubFlow-Parakeet",
+            "X-Title": "SubFlow Parakeet",
         },
     },
     "deepseek": {
         "url": "https://api.deepseek.com",
-        "default_model": "deepseek-v4-pro",
+        "default_model": "deepseek-v4.1-flash",
         "env_key": "DEEPSEEK_API_KEY",
         "auth_header": "Bearer {api_key}",
         "extra_headers": {},
@@ -1439,7 +1439,7 @@ _BUILTIN_PROVIDERS = {
     },
     "gemini": {
         "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "default_model": "gemini-3.5-flash",
+        "default_model": "gemini-3.8-flash",
         "env_key": "GEMINI_API_KEY",
         "auth_header": "Bearer {api_key}",
         "extra_headers": {},

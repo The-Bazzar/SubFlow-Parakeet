@@ -33,6 +33,17 @@ Item {
     property bool showExampleDiff: false
     property bool cfgLoaded: false
     property bool harnessHelpOpen: false
+    property bool customModelMode: false
+
+    function apiModelContextLength(modelId) {
+        var list = workbench.apiModelsList || []
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i] && String(list[i].value || "") === String(modelId || "")) {
+                return Number(list[i].context_length || 0)
+            }
+        }
+        return 0
+    }
 
     function selectSection(key) {
         if (key === "prompts") {
@@ -405,7 +416,7 @@ Item {
                             M3SettingRow {
                                 iconGlyph: Icons.code; title: "AI Harness 与翻译模型"
                                 description: (workbench.healthInfo.harness && workbench.healthInfo.harness.detail) || "正在探测…"
-                                showDivider: !(page.harnessHelpOpen || Boolean(workbench.healthInfo.harness && workbench.healthInfo.harness.needsHelp))
+                                showDivider: Boolean(workbench.healthInfo.harness && workbench.healthInfo.harness.backend === "api") || !(page.harnessHelpOpen || Boolean(workbench.healthInfo.harness && workbench.healthInfo.harness.needsHelp))
                                 M3Pill {
                                     text: (workbench.healthInfo.harness && workbench.healthInfo.harness.status) || "探测中"
                                     tone: (workbench.healthInfo.harness && workbench.healthInfo.harness.tone) || "neutral"
@@ -413,7 +424,7 @@ Item {
                                 }
                                 M3ComboBox {
                                     comboHeight: 32
-                                    Layout.preferredWidth: 184
+                                    Layout.preferredWidth: 168
                                     enabled: !workbench.healthLoading && !workbench.cliInstalling
                                     model: [
                                         { value: "harness:antigravity", label: "Antigravity (agy)" },
@@ -423,6 +434,7 @@ Item {
                                     ]
                                     currentValue: (workbench.healthInfo.harness && workbench.healthInfo.harness.engineKey) || "harness:antigravity"
                                     onActivated: function(v) {
+                                        page.customModelMode = false
                                         if (workbench.switchSemanticEngine(v)) {
                                             page.commonLoaded = false
                                             page.envLoaded = false
@@ -437,11 +449,12 @@ Item {
                                         && workbench.healthInfo.harness.apiProviders.length > 0
                                     )
                                     comboHeight: 32
-                                    Layout.preferredWidth: 196
+                                    Layout.preferredWidth: 148
                                     enabled: !workbench.healthLoading
                                     model: (workbench.healthInfo.harness && workbench.healthInfo.harness.apiProviders) || []
                                     currentValue: (workbench.healthInfo.harness && workbench.healthInfo.harness.apiProvider) || ""
                                     onActivated: function(v) {
+                                        page.customModelMode = false
                                         if (workbench.switchApiProvider(v)) {
                                             page.commonLoaded = false
                                             page.envLoaded = false
@@ -455,6 +468,102 @@ Item {
                                     variant: needAction ? "tonal" : "subtle"
                                     buttonHeight: 32
                                     onClicked: page.harnessHelpOpen = !page.harnessHelpOpen
+                                }
+                            }
+
+                            M3SettingRow {
+                                id: apiModelRow
+                                readonly property var hInfo: workbench.healthInfo.harness || ({})
+                                readonly property string activeProv: String(hInfo.apiProvider || "")
+                                readonly property string activeModel: String(hInfo.apiModel || "")
+                                visible: String(hInfo.backend || "") === "api"
+                                iconGlyph: Icons.sparkle
+                                title: "当前翻译模型"
+                                description: workbench.apiModelsLoading
+                                    ? "正在从提供商读取最新可用模型…"
+                                    : (workbench.apiModelsDetail.length > 0 ? workbench.apiModelsDetail : "自动从提供商实时接口或公开目录拉取最新模型")
+                                showDivider: !(page.harnessHelpOpen || Boolean(hInfo.needsHelp) || workbench.cliInstalling)
+
+                                M3Pill {
+                                    visible: !workbench.apiModelsLoading && workbench.apiModelsSourceLabel.length > 0
+                                    text: workbench.apiModelsSourceLabel
+                                    tone: workbench.apiModelsSource === "live" ? "ok" : (workbench.apiModelsSource === "catalog" ? "primary" : "neutral")
+                                    showDot: workbench.apiModelsSource === "live"
+                                }
+
+                                M3ComboBox {
+                                    visible: !page.customModelMode
+                                    comboHeight: 32
+                                    Layout.preferredWidth: 264
+                                    enabled: !workbench.apiModelsLoading && workbench.apiModelsList.length > 0
+                                    model: workbench.apiModelsList.length > 0
+                                        ? workbench.apiModelsList
+                                        : [{ value: apiModelRow.activeModel, label: workbench.apiModelsLoading ? "正在读取模型列表…" : (apiModelRow.activeModel || "未选择模型") }]
+                                    currentValue: apiModelRow.activeModel
+                                    onActivated: function(v) {
+                                        if (workbench.switchApiModel(apiModelRow.activeProv, v, page.apiModelContextLength(v))) {
+                                            page.commonLoaded = false
+                                            page.envLoaded = false
+                                        }
+                                    }
+                                }
+
+                                M3TextField {
+                                    id: customModelField
+                                    visible: page.customModelMode
+                                    Layout.preferredWidth: 204
+                                    fieldHeight: 32
+                                    mono: true
+                                    placeholderText: "输入任意模型 ID…"
+                                    onAccepted: {
+                                        var mid = text.trim()
+                                        if (mid && workbench.switchApiModel(apiModelRow.activeProv, mid, page.apiModelContextLength(mid))) {
+                                            page.customModelMode = false
+                                            page.commonLoaded = false
+                                            page.envLoaded = false
+                                        }
+                                    }
+                                }
+
+                                M3Button {
+                                    visible: page.customModelMode
+                                    text: "应用"
+                                    variant: "primary"
+                                    buttonHeight: 32
+                                    enabled: customModelField.text.trim().length > 0
+                                    onClicked: {
+                                        var mid = customModelField.text.trim()
+                                        if (mid && workbench.switchApiModel(apiModelRow.activeProv, mid, page.apiModelContextLength(mid))) {
+                                            page.customModelMode = false
+                                            page.commonLoaded = false
+                                            page.envLoaded = false
+                                        }
+                                    }
+                                }
+
+                                M3Button {
+                                    iconGlyph: Icons.sync
+                                    variant: "outlined"
+                                    buttonHeight: 32
+                                    enabled: !workbench.apiModelsLoading && apiModelRow.activeProv.length > 0
+                                    tooltipDelay: 320
+                                    tooltipText: "从提供商实时刷新最新模型列表"
+                                    onClicked: workbench.refreshProviderModels(apiModelRow.activeProv, true)
+                                }
+
+                                M3Button {
+                                    iconGlyph: page.customModelMode ? Icons.close : Icons.edit
+                                    variant: page.customModelMode ? "subtle" : "outlined"
+                                    buttonHeight: 32
+                                    tooltipDelay: 320
+                                    tooltipText: page.customModelMode ? "返回模型下拉列表" : "手动输入自定义模型 ID"
+                                    onClicked: {
+                                        page.customModelMode = !page.customModelMode
+                                        if (page.customModelMode) {
+                                            customModelField.text = apiModelRow.activeModel
+                                            Qt.callLater(function() { customModelField.focusAndSelect() })
+                                        }
+                                    }
                                 }
                             }
 

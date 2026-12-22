@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import translate_srt as t
 from subtitle_translation.gui import config_api, workspace_api
@@ -224,6 +226,116 @@ class DesktopBackendApiTests(unittest.TestCase):
 
             with self.assertRaises(PermissionError):
                 workspace_api.write_artifact(pathlib.Path(traces[0]), "hacked")
+
+    def test_fetch_provider_models_live_catalog_and_offline_fallbacks(self):
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"}
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, clean_env, clear=True),
+        ):
+            proj = pathlib.Path(tmp) / "cfg"
+            work = pathlib.Path(tmp) / "work"
+            proj.mkdir()
+            work.mkdir()
+            (proj / ".env").write_text(
+                "TRANSLATE_PROVIDER=gemini\nTRANSLATE_MODEL=gemini-3.5-flash\nGEMINI_API_KEY=demo-key-123\n",
+                encoding="utf-8",
+            )
+            (proj / "providers.json").write_text(
+                json.dumps(
+                    {
+                        "gemini": {
+                            "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                            "default_model": "gemini-3.5-flash",
+                            "env_key": "GEMINI_API_KEY",
+                            "auth_header": "Bearer {api_key}",
+                            "extra_headers": {},
+                        },
+                        "openai": {
+                            "url": "https://api.openai.com/v1",
+                            "default_model": "gpt-6.2-sol",
+                            "env_key": "OPENAI_API_KEY",
+                            "auth_header": "Bearer {api_key}",
+                            "extra_headers": {},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1) Live Gemini /v1beta/openai/models strips models/ prefix, filters non-chat, sorts newest first
+            seen_urls: list[str] = []
+
+            def fake_gemini_live(url: str, headers: dict[str, str], _timeout: float, _proxy: str):
+                seen_urls.append(url)
+                self.assertEqual(headers.get("Authorization"), "Bearer demo-key-123")
+                return {
+                    "data": [
+                        {"id": "models/gemini-2.5-flash"},
+                        {"id": "models/gemini-3.8-flash", "context_length": 1048576},
+                        {"id": "models/gemini-4-neon", "context_length": 1048576},
+                        {"id": "models/text-embedding-004"},
+                        {"id": "models/imagen-4"},
+                        {"id": "models/veo-3"},
+                    ]
+                }
+
+            live_res = config_api.fetch_provider_models(proj, "gemini", fetcher=fake_gemini_live)
+            self.assertTrue(live_res["ok"])
+            self.assertEqual(live_res["source"], "live")
+            self.assertEqual(live_res["source_label"], "提供商实时接口")
+            self.assertEqual(seen_urls, ["https://generativelanguage.googleapis.com/v1beta/openai/models"])
+            ids = [m["value"] for m in live_res["models"]]
+            self.assertEqual(ids[:3], ["gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-flash"])
+            self.assertNotIn("text-embedding-004", ids)
+            self.assertNotIn("imagen-4", ids)
+            self.assertNotIn("veo-3", ids)
+            # Active configured model missing from live list is preserved as selectable at the tail
+            self.assertEqual(ids[-1], "gemini-3.5-flash")
+            self.assertIn("1M", live_res["models"][0]["label"])
+
+            # 2) No OPENAI_API_KEY -> skips live OpenAI endpoint, falls back to OpenRouter public catalog
+            def fake_catalog(url: str, _headers: dict[str, str], _timeout: float, _proxy: str):
+                self.assertIn("openrouter.ai", url)
+                return {
+                    "data": [
+                        {"id": "openai/gpt-6.3-astra", "created": 1796000000, "context_length": 1050000, "architecture": {"output_modalities": ["text"]}},
+                        {"id": "openai/gpt-6.2-sol", "created": 1795000000, "context_length": 1050000, "architecture": {"output_modalities": ["text"]}},
+                        {"id": "openai/gpt-6.2-sol:free", "created": 1795000000, "context_length": 1050000},
+                        {"id": "openai/gpt-image-1", "created": 1797000000, "architecture": {"output_modalities": ["image"]}},
+                        {"id": "google/gemini-4-neon", "created": 1798000000, "context_length": 1048576},
+                    ]
+                }
+
+            cat_res = config_api.fetch_provider_models(proj, "openai", fetcher=fake_catalog)
+            self.assertTrue(cat_res["ok"])
+            self.assertEqual(cat_res["source"], "catalog")
+            self.assertEqual(cat_res["source_label"], "公开最新目录")
+            self.assertEqual([m["value"] for m in cat_res["models"]], ["gpt-6.3-astra", "gpt-6.2-sol"])
+
+            # 3) Network failure -> clean offline fallback to local providers.json
+            def fake_offline(_url: str, _headers: dict[str, str], _timeout: float, _proxy: str):
+                raise OSError("network offline")
+
+            off_res = config_api.fetch_provider_models(proj, "openai", fetcher=fake_offline)
+            self.assertFalse(off_res["ok"])
+            self.assertEqual(off_res["source"], "local")
+            self.assertEqual([m["value"] for m in off_res["models"]], ["gpt-6.2-sol"])
+
+            # 4) providers.json is editable & validated via config_api.CONFIG_FILES["providers"]
+            saved = config_api.write_config_file(
+                proj,
+                work,
+                "providers",
+                json.dumps({"gemini": {"url": "https://generativelanguage.googleapis.com/v1beta/openai", "default_model": "gemini-3.8-flash"}}),
+            )
+            self.assertEqual(saved["filename"], "providers.json")
+            with self.assertRaises(ValueError):
+                config_api.write_config_file(proj, work, "providers", json.dumps({"broken": {"default_model": "x"}}))
 
 
 if __name__ == "__main__":

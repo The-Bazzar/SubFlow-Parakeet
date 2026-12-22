@@ -602,8 +602,8 @@ class WinTaskbarAndWindowPolishTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (proj_dir / "providers.json").write_text(
-                '{"gemini":{"default_model":"gemini-3.5-flash","env_key":"GEMINI_API_KEY"},'
-                '"deepseek":{"default_model":"deepseek-chat","env_key":"DEEPSEEK_API_KEY"}}\n',
+                '{"gemini":{"url":"https://generativelanguage.googleapis.com/v1beta/openai","default_model":"gemini-3.5-flash","env_key":"GEMINI_API_KEY"},'
+                '"deepseek":{"url":"https://api.deepseek.com","default_model":"deepseek-v4.1-flash","env_key":"DEEPSEEK_API_KEY"}}\n',
                 encoding="utf-8",
             )
             with (
@@ -635,6 +635,16 @@ class WinTaskbarAndWindowPolishTests(unittest.TestCase):
                         self.assertIn("TRANSLATE_MODEL=", env_after_prov)
                         self.assertNotIn("TRANSLATE_MODEL=gemini-3.5-flash", env_after_prov)
                         self.assertEqual(wb.healthInfo["harness"]["apiProvider"], "deepseek")
+
+                        self.assertFalse(wb.switchApiModel("gemini", "   ", 0))
+                        self.assertTrue(wb.switchApiModel("gemini", "gemini-3.8-flash", 1048576))
+                        env_after_model = (proj_dir / ".env").read_text(encoding="utf-8")
+                        self.assertIn("TRANSLATE_PROVIDER=gemini", env_after_model)
+                        self.assertIn("TRANSLATE_MODEL=gemini-3.8-flash", env_after_model)
+                        self.assertEqual(wb.healthInfo["harness"]["apiModel"], "gemini-3.8-flash")
+                        provs_after = (proj_dir / "providers.json").read_text(encoding="utf-8")
+                        self.assertIn("gemini-3.8-flash", provs_after)
+                        self.assertIn("1048576", provs_after)
 
                     win.openSettingsSection("env")
                     app.processEvents()

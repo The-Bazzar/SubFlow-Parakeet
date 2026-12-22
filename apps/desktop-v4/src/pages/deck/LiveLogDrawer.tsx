@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronDown, Copy, Search, Terminal } from "lucide-react";
+import { ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -11,6 +11,7 @@ import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
   const selectedJobId = useWorkbenchStore((s) => s.selectedJobId);
   const logsByJob = useWorkbenchStore((s) => s.logsByJob);
+  const selectJob = useWorkbenchStore((s) => s.selectJob);
   const autoScroll = useWorkbenchStore((s) => s.settings?.auto_scroll_logs ?? true);
   const updateSettings = useWorkbenchStore((s) => s.updateSettings);
 
@@ -18,6 +19,14 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const rawLines = selectedJobId ? logsByJob[selectedJobId] || [] : [];
+
+  // Ensure logs are fetched when the drawer is opened and cache is empty
+  React.useEffect(() => {
+    if (expanded && selectedJobId && rawLines.length === 0) {
+      void selectJob(selectedJobId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, selectedJobId]);
   const filtered = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return rawLines;
@@ -82,6 +91,16 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                 clearable
                 onClear={() => setFilter("")}
               />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!selectedJobId}
+                onClick={() => selectedJobId && void selectJob(selectedJobId)}
+                title="重新拉取最新日志"
+              >
+                <RefreshCw className="size-3.5" />
+                刷新
+              </Button>
               <Button variant="outline" size="sm" onClick={() => void copyLogs()}>
                 <Copy className="size-3.5" />
                 复制

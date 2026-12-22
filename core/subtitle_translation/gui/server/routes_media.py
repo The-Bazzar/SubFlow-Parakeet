@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -245,13 +246,43 @@ def _iter_file_range(path: Path, start: int, end: int, chunk_size: int = 256 * 1
             yield data
 
 
+_ACTIVE_PREVIEW_LOCK = threading.Lock()
+_ACTIVE_PREVIEW_PROCS: set[subprocess.Popen[bytes]] = set()
+
+
+def _terminate_preview_proc(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    except OSError:
+        logger.debug("Preview FFmpeg process already exited")
+
+
+def close_all_preview_streams() -> None:
+    """Terminate all active FFmpeg preview transcode subprocesses."""
+    with _ACTIVE_PREVIEW_LOCK:
+        procs = list(_ACTIVE_PREVIEW_PROCS)
+        _ACTIVE_PREVIEW_PROCS.clear()
+    for proc in procs:
+        _terminate_preview_proc(proc)
+
+
 def _iter_ffmpeg_stream(cmd: list[str]) -> Iterator[bytes]:
+    # Replace any older preview transcode process so paused/abandoned streams never leak FFmpeg
+    close_all_preview_streams()
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         creationflags=_CREATE_NO_WINDOW,
     )
+    with _ACTIVE_PREVIEW_LOCK:
+        _ACTIVE_PREVIEW_PROCS.add(proc)
     try:
         assert proc.stdout is not None
         while True:
@@ -260,12 +291,14 @@ def _iter_ffmpeg_stream(cmd: list[str]) -> Iterator[bytes]:
                 break
             yield chunk
     finally:
-        if proc.poll() is None:
-            proc.terminate()
+        with _ACTIVE_PREVIEW_LOCK:
+            _ACTIVE_PREVIEW_PROCS.discard(proc)
+        if proc.stdout is not None:
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                proc.stdout.close()
+            except OSError:
+                logger.debug("Preview FFmpeg stdout already closed")
+        _terminate_preview_proc(proc)
 
 
 @router.get("/stream")

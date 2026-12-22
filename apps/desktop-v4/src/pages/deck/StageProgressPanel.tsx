@@ -6,9 +6,11 @@ import { cn } from "@/lib/utils";
 export function StageProgressPanel({
   progress,
   jobStatus,
+  jobError,
 }: {
   progress?: JobProgress;
   jobStatus?: string;
+  jobError?: string | null;
 }) {
   if (!progress || (!progress.stages?.length && progress.overall_percent === undefined)) return null;
 
@@ -38,8 +40,10 @@ export function StageProgressPanel({
               ? `执行失败 · ${progress.current_label || ""}`
               : `${progress.current_label || "准备中"}${progress.current_percent ? ` ${progress.current_percent}%` : ""}`}
         </span>
-        {progress.current_detail && !isDone ? (
-          <span className="flex-1 truncate font-mono text-xs text-ink-muted">{progress.current_detail}</span>
+        {(progress.current_detail || (isFail && jobError)) && !isDone ? (
+          <span className={cn("flex-1 truncate font-mono text-xs", isFail ? "text-danger/90" : "text-ink-muted")}>
+            {progress.current_detail || jobError}
+          </span>
         ) : (
           <span className="flex-1" />
         )}

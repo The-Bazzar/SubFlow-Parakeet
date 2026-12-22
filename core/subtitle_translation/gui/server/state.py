@@ -95,6 +95,9 @@ class ServerState:
             except queue.Full:
                 logger.debug("Job event stop sentinel queue full")
             self.job_manager.unsubscribe(sub)
+        from . import routes_media
+
+        routes_media.close_all_preview_streams()
         self.job_manager.shutdown()
 
     def request_server_exit(self) -> None:
@@ -151,10 +154,40 @@ class ServerState:
             if not isinstance(raw, dict) or raw.get("type") == "_stop":
                 break
             ev_type = str(raw.get("type") or raw.get("event") or "job_event")
-            payload = dict(raw)
-            payload["type"] = ev_type
-            job_id = str(payload.get("job_id") or "")
-            if job_id:
+            inner = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+
+            if ev_type in {"log", "job_log"}:
+                job_id = str(inner.get("job_id") or raw.get("job_id") or "")
+                entry = inner.get("entry") or inner.get("line") or raw.get("entry") or raw.get("line")
+                payload: dict[str, Any] = {
+                    "type": "job_log",
+                    "job_id": job_id,
+                    "entry": entry,
+                    "line": entry,
+                }
+            elif ev_type == "job_updated":
+                job_dict = inner if "id" in inner else (raw.get("job") if isinstance(raw.get("job"), dict) else None)
+                job_id = str((job_dict or {}).get("id") or inner.get("job_id") or raw.get("job_id") or "")
+                payload = {
+                    "type": "job_updated",
+                    "job_id": job_id,
+                    "job": job_dict,
+                }
+                if isinstance(job_dict, dict) and isinstance(job_dict.get("progress"), dict):
+                    payload["progress"] = job_dict["progress"]
+            elif ev_type == "queue_updated":
+                payload = {
+                    "type": "queue_updated",
+                    "active_job_id": inner.get("active_job_id"),
+                    "queued_ids": list(inner.get("queued_ids") or []),
+                }
+                job_id = ""
+            else:
+                payload = dict(raw)
+                payload["type"] = ev_type
+                job_id = str(payload.get("job_id") or inner.get("job_id") or "")
+
+            if job_id and "progress" not in payload:
                 prog = self.job_manager.get_job_progress(job_id)
                 if prog is not None:
                     payload["progress"] = prog

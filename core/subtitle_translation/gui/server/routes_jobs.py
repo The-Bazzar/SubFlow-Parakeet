@@ -96,12 +96,19 @@ def get_job_logs(
     job_id: str,
     request: Request,
     offset: int = Query(default=0, ge=0),
-    limit: int = Query(default=500, ge=1, le=5000),
+    limit: int = Query(default=500, ge=1, le=2000),
+    tail: bool = Query(default=False),
 ) -> dict[str, Any]:
     st = _state(request)
     if st.job_manager.get_job(job_id) is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return st.job_manager.get_logs(job_id, offset=offset, limit=limit)
+    res = st.job_manager.get_logs(job_id, offset=offset, limit=limit, tail=tail)
+    entries = list(res.get("entries") or [])
+    return {
+        **res,
+        "entries": entries,
+        "lines": entries,
+    }
 
 
 @router.post("/{job_id}/stop")

@@ -407,6 +407,58 @@ class V4ServerTests(unittest.TestCase):
         self.assertIsNone(_darwin_alias_for_real_path("/private/var_other/x"))
         self.assertIsNone(_darwin_alias_for_real_path("/Users/demo/workspace"))
 
+    def test_job_logs_tail_and_websocket_unwrapped_events(self) -> None:
+        init_dir = self.root / "init_probe"
+        init_dir.mkdir()
+        with TestClient(self.app) as client:
+            with client.websocket_connect(f"/ws/events?token={self.token}") as ws:
+                hello = ws.receive_json()
+                self.assertEqual(hello["type"], "connected")
+
+                submit_res = client.post(
+                    "/api/jobs",
+                    json={"command": "init", "params": {"directory": str(init_dir)}},
+                    headers=self.headers,
+                )
+                self.assertEqual(submit_res.status_code, 200)
+                job_id = submit_res.json()["job"]["id"]
+
+                seen_log_line = False
+                seen_finished_job = False
+                for _ in range(80):
+                    msg = ws.receive_json()
+                    msg_type = msg.get("type")
+                    if msg_type == "job_log" and msg.get("job_id") == job_id:
+                        self.assertIsInstance(msg.get("line"), dict)
+                        self.assertIsInstance(msg.get("entry"), dict)
+                        self.assertEqual(msg["line"], msg["entry"])
+                        seen_log_line = True
+                    elif msg_type == "job_updated" and msg.get("job_id") == job_id:
+                        self.assertIsInstance(msg.get("job"), dict)
+                        if msg["job"].get("status") in {"succeeded", "failed", "cancelled"}:
+                            seen_finished_job = True
+                            break
+
+                self.assertTrue(seen_finished_job, "Expected terminal unwrapped job_updated event over WS")
+                self.assertTrue(seen_log_line, "Expected unwrapped job_log event with line & entry over WS")
+
+            all_logs = client.get(f"/api/jobs/{job_id}/logs", headers=self.headers)
+            self.assertEqual(all_logs.status_code, 200)
+            body = all_logs.json()
+            self.assertEqual(body["lines"], body["entries"])
+            self.assertGreaterEqual(len(body["lines"]), 3)
+
+            tail_logs = client.get(
+                f"/api/jobs/{job_id}/logs",
+                params={"limit": 2, "tail": "true"},
+                headers=self.headers,
+            )
+            self.assertEqual(tail_logs.status_code, 200)
+            tbody = tail_logs.json()
+            self.assertEqual(len(tbody["lines"]), 2)
+            self.assertEqual(tbody["lines"], body["lines"][-2:])
+            self.assertEqual(tbody["offset"], tbody["lines"][0]["index"])
+
 
 if __name__ == "__main__":
     unittest.main()

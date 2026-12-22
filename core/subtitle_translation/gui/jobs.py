@@ -654,7 +654,7 @@ class JobManager:
             return reconstructed
         return None
 
-    def get_logs(self, job_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
+    def get_logs(self, job_id: str, *, offset: int = 0, limit: int = 500, tail: bool = False) -> dict[str, Any]:
         offset = max(0, int(offset))
         limit = max(1, min(2000, int(limit)))
         with self._lock:
@@ -663,14 +663,31 @@ class JobManager:
             log_file = Path(self._jobs[job_id]["log_file"])
             in_mem = self._log_buffers.get(job_id)
             mem_list = list(in_mem) if in_mem is not None else None
+            known_total = int(self._jobs[job_id].get("log_count") or 0)
 
-        if mem_list is not None and offset == 0 and len(mem_list) < MAX_IN_MEMORY_LOGS:
-            total = len(mem_list)
-            return {"job_id": job_id, "total": total, "offset": offset, "entries": mem_list[offset : offset + limit]}
+        if mem_list is not None:
+            if tail:
+                sliced = mem_list[-limit:]
+                total = max(known_total, len(mem_list))
+                start_offset = int(sliced[0]["index"]) if sliced else max(0, total - len(sliced))
+                return {"job_id": job_id, "total": total, "offset": start_offset, "entries": sliced}
+            if offset == 0 and len(mem_list) < MAX_IN_MEMORY_LOGS:
+                total = len(mem_list)
+                return {"job_id": job_id, "total": total, "offset": offset, "entries": mem_list[offset : offset + limit]}
 
         entries: list[dict[str, Any]] = []
         total = 0
         if log_file.is_file():
+            if tail:
+                ring: deque[tuple[int, str]] = deque(maxlen=limit)
+                with log_file.open("r", encoding="utf-8", errors="replace") as handle:
+                    for idx, raw_line in enumerate(handle):
+                        total = idx + 1
+                        ring.append((idx, raw_line.rstrip("\r\n")))
+                entries = [parse_log_line(raw, idx) for idx, raw in ring]
+                start_offset = entries[0]["index"] if entries else 0
+                return {"job_id": job_id, "total": total, "offset": start_offset, "entries": entries}
+
             with log_file.open("r", encoding="utf-8", errors="replace") as handle:
                 for idx, raw_line in enumerate(handle):
                     total = idx + 1

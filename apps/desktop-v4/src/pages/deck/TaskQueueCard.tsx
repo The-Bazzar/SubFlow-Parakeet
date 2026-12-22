@@ -39,7 +39,7 @@ export function TaskQueueCard() {
   const openProject = useMonitorStore((s) => s.openProject);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId);
-  const activeProgress = selectedJobId ? jobProgress[selectedJobId] : undefined;
+  const activeProgress = selectedJob ? (jobProgress[selectedJob.id] || selectedJob.progress) : undefined;
   const canStop = Boolean(selectedJob && ["running", "queued", "stopping"].includes(selectedJob.status));
   const NON_MEDIA_COMMANDS = new Set(["init", "setup-asr", "setup-mfa", "doctor"]);
   const canReview = Boolean(selectedJob && !NON_MEDIA_COMMANDS.has(selectedJob.command));
@@ -137,7 +137,7 @@ export function TaskQueueCard() {
         </div>
       </div>
 
-      <StageProgressPanel progress={activeProgress} jobStatus={selectedJob?.status} />
+      <StageProgressPanel progress={activeProgress} jobStatus={selectedJob?.status} jobError={selectedJob?.error} />
 
       <div className="overflow-hidden rounded-xl border border-line bg-canvas/50">
         <div className="grid grid-cols-[92px_98px_112px_1fr_132px] gap-2 border-b border-line bg-subtle/75 px-3 py-2 text-[11.5px] font-semibold text-ink-muted">

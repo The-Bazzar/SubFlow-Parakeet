@@ -71,6 +71,8 @@ export interface JobRecord {
   status: "queued" | "running" | "stopping" | "succeeded" | "failed" | "stopped" | "cancelled";
   stage?: string;
   summary?: string;
+  error?: string | null;
+  progress?: JobProgress | null;
   created_at?: string;
   started_at?: string;
   finished_at?: string;

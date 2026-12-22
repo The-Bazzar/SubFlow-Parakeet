@@ -224,11 +224,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               const nextEff = applyVisualPrefs(nextSettings, get().localFonts);
               set({ settings: nextSettings, effectiveTheme: nextEff });
             } else if (t === "log" || t === "job_log") {
-              const jid = String(msg.job_id || "");
-              const line = msg.line as LogLine | undefined;
+              const inner = msg.data && typeof msg.data === "object" ? msg.data : msg;
+              const jid = String(msg.job_id || inner.job_id || "");
+              const line = (msg.line || msg.entry || inner.line || inner.entry) as LogLine | undefined;
               if (jid && line) {
                 set((s) => {
                   const prev = s.logsByJob[jid] || [];
+                  const lastIdx = prev.length > 0 ? prev[prev.length - 1]?.index : undefined;
+                  if (line.index !== undefined && lastIdx !== undefined && line.index <= lastIdx) {
+                    return msg.progress ? { jobProgress: { ...s.jobProgress, [jid]: msg.progress } } : {};
+                  }
                   const next = prev.length > 2500 ? [...prev.slice(-2000), line] : [...prev, line];
                   return {
                     logsByJob: { ...s.logsByJob, [jid]: next },
@@ -236,25 +241,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   };
                 });
               }
+            } else if (t === "queue_updated") {
+              const inner = msg.data && typeof msg.data === "object" ? msg.data : msg;
+              const activeId = String(inner.active_job_id || "");
+              const curJobs = get().jobs;
+              if (activeId && !curJobs.some((j) => j.id === activeId)) {
+                void get().refreshJobs();
+              }
             } else if (t.startsWith("job") || msg.job) {
-              const job = msg.job as JobRecord | undefined;
+              const rawJob = msg.job || (t === "job_updated" && msg.data && typeof msg.data === "object" && "id" in msg.data ? msg.data : undefined);
+              const job = rawJob as JobRecord | undefined;
               const jid = String(msg.job_id || job?.id || "");
               if (job && jid) {
                 set((s) => {
                   const exists = s.jobs.some((j) => j.id === jid);
                   const jobs = exists ? s.jobs.map((j) => (j.id === jid ? job : j)) : [job, ...s.jobs];
                   const running = jobs.find((j) => j.status === "running" || j.status === "stopping");
-                  const prog = msg.progress ? { ...s.jobProgress, [jid]: msg.progress } : s.jobProgress;
+                  const nextProgress = (msg.progress || job.progress) as JobProgress | undefined;
+                  const prog = nextProgress ? { ...s.jobProgress, [jid]: nextProgress } : s.jobProgress;
                   if (running) {
                     const pct = Number(prog[running.id]?.overall_percent || 0);
                     void getPlatform().setTaskbarProgress(pct > 0 ? "normal" : "indeterminate", pct / 100);
                   } else {
                     void getPlatform().setTaskbarProgress("none");
                   }
+                  const selectedStillExists = jobs.some((j) => j.id === s.selectedJobId);
                   return {
                     jobs,
                     jobProgress: prog,
-                    selectedJobId: s.selectedJobId || jid,
+                    selectedJobId: selectedStillExists ? s.selectedJobId : jid,
                   };
                 });
                 if (job.status === "succeeded") {
@@ -439,11 +454,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     const res = await api.listJobs();
-    set((s) => ({
-      jobs: res.jobs,
-      jobProgress: { ...s.jobProgress, ...res.progress },
-      selectedJobId: s.selectedJobId || res.jobs[0]?.id || "",
-    }));
+    const prevSelected = get().selectedJobId;
+    const validIds = new Set(res.jobs.map((j) => j.id));
+    const nextSelected = prevSelected && validIds.has(prevSelected) ? prevSelected : (res.jobs[0]?.id || "");
+
+    set((s) => {
+      const nextLogs: Record<string, LogLine[]> = {};
+      for (const id of validIds) {
+        if (s.logsByJob[id]) nextLogs[id] = s.logsByJob[id];
+      }
+      return {
+        jobs: res.jobs,
+        jobProgress: { ...res.progress },
+        logsByJob: nextLogs,
+        selectedJobId: nextSelected,
+      };
+    });
+
+    if (nextSelected && (nextSelected !== prevSelected || !(get().logsByJob[nextSelected]?.length))) {
+      void get().selectJob(nextSelected);
+    }
   },
 
   async selectJob(jobId) {
@@ -451,10 +481,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const api = get().api;
     if (!api || !jobId) return;
     try {
-      const logs = await api.getJobLogs(jobId, 0, 1200);
-      set((s) => ({ logsByJob: { ...s.logsByJob, [jobId]: logs.lines || [] } }));
+      const logs = await api.getJobLogs(jobId, 0, 1500, true);
+      const fetched = logs.lines ?? logs.entries ?? [];
+      set((s) => {
+        const existing = s.logsByJob[jobId] || [];
+        if (fetched.length === 0) {
+          return existing.length > 0 ? {} : { logsByJob: { ...s.logsByJob, [jobId]: [] } };
+        }
+        const maxFetchedIdx = fetched[fetched.length - 1]?.index;
+        const newerLive =
+          maxFetchedIdx !== undefined
+            ? existing.filter((l) => l.index !== undefined && l.index > maxFetchedIdx)
+            : [];
+        return {
+          logsByJob: {
+            ...s.logsByJob,
+            [jobId]: newerLive.length > 0 ? [...fetched, ...newerLive] : fetched,
+          },
+        };
+      });
     } catch {
-      // ignore
+      // ignore transient or deleted-job log fetch errors
     }
   },
 

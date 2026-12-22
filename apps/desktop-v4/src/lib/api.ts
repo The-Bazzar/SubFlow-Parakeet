@@ -133,9 +133,14 @@ export class SubFlowApiClient {
   deleteJob(jobId: string) {
     return this.req<{ deleted: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
   }
-  getJobLogs(jobId: string, offset = 0, limit = 800) {
-    return this.req<{ lines: LogLine[]; total: number; offset: number }>(
-      `/api/jobs/${encodeURIComponent(jobId)}/logs?offset=${offset}&limit=${limit}`
+  getJobLogs(jobId: string, offset = 0, limit = 1500, tail = true) {
+    const qs = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+      ...(tail ? { tail: "true" } : {}),
+    });
+    return this.req<{ lines?: LogLine[]; entries?: LogLine[]; total: number; offset: number }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/logs?${qs.toString()}`
     );
   }
 

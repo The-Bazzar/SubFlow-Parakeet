@@ -44,10 +44,10 @@ if (-not (Test-Path -LiteralPath $PythonExe)) {
     exit 1
 }
 
-Write-Host ">>> 2/4 同步 Python 依赖与缺失模板配置..." -ForegroundColor Yellow
+Write-Host ">>> 2/3 同步 Python 依赖与缺失模板配置..." -ForegroundColor Yellow
 Push-Location $ProjectRoot
 $SyncArgs = @("sync", "--inexact")
-& $PythonExe -c "import PySide6" *> $null
+& $PythonExe -c "import fastapi" *> $null
 if ($LASTEXITCODE -eq 0) { $SyncArgs += @("--extra", "desktop") }
 & $PythonExe -c "import whisperx" *> $null
 if ($LASTEXITCODE -eq 0) { $SyncArgs += @("--extra", "asr") }
@@ -56,18 +56,6 @@ Pop-Location
 
 & $PythonExe -c "from pathlib import Path; from subtitle_translation.gui import config_api; config_api.sync_missing_env_keys(Path(r'$ProjectRoot'))" *> $null
 
-$LauncherBuilder = Join-Path $ScriptDir "build_desktop_launcher.ps1"
-if (Test-Path -LiteralPath $LauncherBuilder) {
-    $RootExe = Join-Path $ProjectRoot "SubFlowParakeet.exe"
-    if (Test-Path -LiteralPath $RootExe) {
-        Write-Host ">>> 3/4 重新编译原生启动器 SubFlowParakeet.exe..." -ForegroundColor Yellow
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $LauncherBuilder -OutputPath $RootExe
-    } else {
-        Write-Host ">>> 3/4 重新编译原生启动器 dist\SubFlowParakeet.exe..." -ForegroundColor Yellow
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $LauncherBuilder
-    }
-}
-
-Write-Host ">>> 4/4 运行环境自检 (doctor)..." -ForegroundColor Yellow
+Write-Host ">>> 3/3 运行环境自检 (doctor)..." -ForegroundColor Yellow
 & $PythonExe -m subtitle_translation --project-dir $ProjectRoot doctor
 Write-Host "更新完成！" -ForegroundColor Green

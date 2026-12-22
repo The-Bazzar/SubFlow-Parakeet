@@ -360,15 +360,15 @@ def preview_stage_plan(
     warnings: list[str] = []
     try:
         mfa_enabled = resolve_mfa_enabled(None, merged)
-    except ValueError as error:
+    except ValueError:
         mfa_enabled = False
-        errors.append(str(error))
+        errors.append("MFA_ENABLED 配置值无效（请使用 0 或 1）")
 
     try:
         semantic_backend = resolve_semantic_backend(merged)
-    except ValueError as error:
+    except ValueError:
         semantic_backend = "api"
-        errors.append(str(error))
+        errors.append("SEMANTIC_BACKEND 配置值无效（请使用 api 或 harness）")
     harness_provider = resolve_harness_provider(merged)
 
     stages: list[str] = []
@@ -410,8 +410,8 @@ def preview_stage_plan(
 
         try:
             batch_runtime.validate_batch_stage_environment(merged)
-        except ValueError as error:
-            errors.append(str(error))
+        except ValueError:
+            errors.append("批量模式不支持跳过下载或跳过语音识别，请关闭相关开关")
         burn = batch_runtime.resolve_batch_burn(None, merged)
         stages = batch_runtime.batch_stage_plan(burn, merged, use_mfa=mfa_enabled)
         limits = ResourceLimits.detect()

@@ -169,7 +169,7 @@ if ([string]::IsNullOrWhiteSpace($Profile)) {
         Write-Host "  [1] recommended  桌面工作台 + Parakeet ONNX (自动匹配 GPU/CPU) [推荐]"
         Write-Host "  [2] lite         轻量极速模式（桌面 + Parakeet CPU int8，不装 4GB PyTorch）"
         Write-Host "  [3] full         完整全能模式（桌面 + Parakeet + WhisperX/PyTorch + MFA）"
-        Write-Host "  [4] headless     纯 CLI / 无头服务器模式（不装 PySide6 桌面依赖）"
+        Write-Host "  [4] headless     纯 CLI / 无头服务器模式（不装桌面后端依赖）"
         $Choice = (Read-Host "输入 1/2/3/4 [默认 1]").Trim()
         switch ($Choice) {
             "2" { $Profile = "lite" }
@@ -343,44 +343,42 @@ if ($InstallMfa -or $Profile -eq "full") {
     }
 }
 
-# ── 编译原生 Windows 桌面启动器 (.exe) 或更新桌面快捷方式 ─────────────────────
+# ── 检测 v4 原生桌面端并配置桌面快捷方式 ───────────────────────────────────────
+$ActiveV4Exe = $null
 if ($Profile -ne "headless") {
-    $RootExe = Join-Path $ProjectRoot "SubFlowParakeet.exe"
-    $DistExe = Join-Path $ProjectRoot "dist\SubFlowParakeet.exe"
-    $ActiveLauncherExe = if ($env:SUBFLOW_LAUNCHER_EXE -and (Test-Path -LiteralPath $env:SUBFLOW_LAUNCHER_EXE)) {
-        $env:SUBFLOW_LAUNCHER_EXE
-    } elseif (Test-Path -LiteralPath $RootExe) {
-        $RootExe
-    } else {
-        $DistExe
+    Write-Host ">>> 6/6 配置 v4 桌面工作台入口..." -ForegroundColor Yellow
+    $CandidateExes = @(
+        $env:SUBFLOW_LAUNCHER_EXE,
+        (Join-Path $ProjectRoot "SubFlowParakeet-v4.exe"),
+        (Join-Path $ProjectRoot "dist\SubFlowParakeet-v4.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\SubFlow Parakeet\SubFlowParakeet-v4.exe"),
+        (Join-Path $env:LOCALAPPDATA "SubFlow Parakeet\SubFlowParakeet-v4.exe")
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+
+    foreach ($Cand in $CandidateExes) {
+        if (Test-Path -LiteralPath $Cand -PathType Leaf) {
+            $ActiveV4Exe = (Resolve-Path -LiteralPath $Cand).Path
+            break
+        }
     }
 
-    if ($SkipLauncherBuild) {
-        Write-Host ">>> 6/6 完成桌面入口配置..." -ForegroundColor Yellow
-        if (-not $NoShortcut -and (Test-Path -LiteralPath $ActiveLauncherExe)) {
+    if ($ActiveV4Exe) {
+        if (-not $NoShortcut) {
             $DesktopDir = [Environment]::GetFolderPath("Desktop")
             $ShortcutPath = Join-Path $DesktopDir "烤肉工作台 (Parakeet).lnk"
             $IconPath = Join-Path $ProjectRoot "assets\app.ico"
             $WshShell = New-Object -ComObject WScript.Shell
             $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-            $Shortcut.TargetPath = $ActiveLauncherExe
-            $Shortcut.Arguments = ""
+            $Shortcut.TargetPath = $ActiveV4Exe
+            $Shortcut.Arguments = "--project-dir `"$ProjectRoot`""
             $Shortcut.WorkingDirectory = $ProjectRoot
-            $Shortcut.IconLocation = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$ActiveLauncherExe,0" }
-            $Shortcut.Description = "烤肉工作台 · SubFlow Parakeet"
+            $Shortcut.IconLocation = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$ActiveV4Exe,0" }
+            $Shortcut.Description = "烤肉工作台 · SubFlow Parakeet v4"
             $Shortcut.Save()
-            Write-Host "  已创建桌面快捷方式: $ShortcutPath -> $ActiveLauncherExe" -ForegroundColor Gray
+            Write-Host "  已创建桌面快捷方式: $ShortcutPath -> $ActiveV4Exe" -ForegroundColor Gray
         }
     } else {
-        $LauncherBuilder = Join-Path $ScriptDir "build_desktop_launcher.ps1"
-        if (Test-Path -LiteralPath $LauncherBuilder) {
-            Write-Host ">>> 6/6 编译原生桌面启动器 dist\SubFlowParakeet.exe..." -ForegroundColor Yellow
-            $BuildArgs = @("-ExecutionPolicy", "Bypass", "-File", $LauncherBuilder)
-            if (-not $NoShortcut) {
-                $BuildArgs += "-UpdateDesktopShortcut"
-            }
-            & powershell @BuildArgs
-        }
+        Write-Host "  未检测到预编译的 SubFlowParakeet-v4.exe；可从 GitHub Releases 下载安装包/便携版，或运行 .\scripts\dev_v4.ps1 启动源码开发版。" -ForegroundColor Gray
     }
 }
 
@@ -391,7 +389,11 @@ Write-Host ""
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host " 安装完成！启动方式：" -ForegroundColor Green
 if ($Profile -ne "headless") {
-    Write-Host "   桌面端：双击桌面快捷方式或 dist\SubFlowParakeet.exe" -ForegroundColor White
+    if ($ActiveV4Exe) {
+        Write-Host "   桌面端：双击桌面快捷方式或 $ActiveV4Exe" -ForegroundColor White
+    } else {
+        Write-Host "   桌面端：下载 Releases 中的 SubFlow-Parakeet-4.0.0-x64-setup.exe / SubFlowParakeet-v4.exe，或源码运行 .\scripts\dev_v4.ps1" -ForegroundColor White
+    }
 }
 Write-Host "   命令行：subtitle-translation help / doctor" -ForegroundColor White
 Write-Host "   下一步：打开桌面端「设置」或编辑 .env / providers.json 配置翻译引擎" -ForegroundColor Gray

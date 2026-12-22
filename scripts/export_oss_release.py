@@ -34,7 +34,7 @@ FORBIDDEN_FILENAMES = frozenset({
     "batch-result.txt",
 })
 
-# Internal AI agent handoff files, dev specs/plans, and legacy upstream docs excluded from public OSS repo
+# Internal AI agent handoff files, dev specs/plans, manual smoke scripts, and legacy docs excluded from public OSS repo
 PRUNE_FROM_PUBLIC_EXPORT: tuple[str, ...] = (
     ".agents",
     "AGENTS.md",
@@ -46,11 +46,14 @@ PRUNE_FROM_PUBLIC_EXPORT: tuple[str, ...] = (
     "docs/releases",
     "docs/htranslate-borrow-checklist.md",
     "docs/v2.1-architecture.md",
+    "scripts/export_oss_release.ps1",
+    "tests/manual_mfa_smoke.py",
 )
 
 # Dev/CI-only paths additionally omitted from the end-user Windows Release ZIP
 WINDOWS_USER_ZIP_EXCLUDED_PREFIXES: tuple[str, ...] = (
     ".github/",
+    "apps/",
     "tests/",
 )
 WINDOWS_USER_ZIP_EXCLUDED_EXACT = frozenset({
@@ -64,24 +67,32 @@ WINDOWS_USER_ZIP_EXCLUDED_EXACT = frozenset({
 })
 
 TEXT_EXTENSIONS = frozenset({
-    ".py", ".pyw", ".qml", ".ps1", ".sh", ".bat", ".cmd", ".cs",
+    ".py", ".pyw", ".qml", ".ps1", ".sh", ".bat", ".cmd", ".cs", ".rs",
     ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg",
-    ".example", ".html", ".css", ".js", ".ts", ".gitignore",
+    ".example", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".gitignore",
 })
 
-# Construct leak regexes dynamically so this script does not contain literal personal strings
+# Generic secret and local-machine path audit patterns (no maintainer-specific literals)
 _LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("api-key-sk", re.compile(r"\b" + "sk" + r"-(?:proj-)?[A-Za-z0-9_-]{16,}\b")),
     ("api-key-tavily", re.compile(r"\b" + "tvly" + r"-[A-Za-z0-9_-]{12,}\b")),
     ("api-key-hf", re.compile(r"\b" + "hf" + r"_[A-Za-z0-9]{16,}\b")),
     ("api-key-gh", re.compile(r"\b" + "ghp" + r"_[A-Za-z0-9]{16,}\b")),
     ("api-key-google", re.compile(r"\b" + "AIza" + r"[A-Za-z0-9_-]{20,}\b")),
-    ("personal-user", re.compile(r"(?i)\b" + "gnix" + "807" + r"\b")),
-    ("personal-drive-video", re.compile(r"(?i)" + "F:" + r"[\\/]+" + "视频")),
-    ("personal-repo-path", re.compile(r"(?i)" + "F:" + r"[\\/]+" + "Subtitle-translation-parakeet")),
-    ("personal-folder", re.compile("烤肉" + "吉吉")),
-    ("old-codeowner", re.compile(r"(?i)@" + "oculr" + r"\b")),
+    (
+        "local-win-user-path",
+        re.compile(r"(?i)[A-Z]:\\Users\\(?!Public\b|Default\b|<[^>]+>|user\b|username\b|yourname\b)[A-Za-z0-9._-]+\\"),
+    ),
 )
+
+
+def _active_leak_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    patterns = list(_LEAK_PATTERNS)
+    extra_raw = os.environ.get("SUBFLOW_EXTRA_LEAK_PATTERNS", "").strip()
+    if extra_raw:
+        for idx, token in enumerate(t.strip() for t in extra_raw.split(";") if t.strip()):
+            patterns.append((f"extra-{idx}", re.compile(re.escape(token), re.IGNORECASE)))
+    return patterns
 
 # Files whose unit tests intentionally contain synthetic fake secret strings for redaction tests
 _SECRET_TEST_ALLOWLIST = frozenset({
@@ -106,7 +117,7 @@ def audit_directory_for_leaks(root: Path) -> list[str]:
         if rel.startswith(".git/") or rel == ".git":
             continue
         if path.is_dir():
-            if path.name in {".venv", ".asr_work", "chroma_db", "__pycache__"}:
+            if path.name in {".venv", ".asr_work", "chroma_db", "__pycache__", "node_modules"}:
                 findings.append(f"forbidden directory: {rel}")
             continue
 
@@ -123,9 +134,10 @@ def audit_directory_for_leaks(root: Path) -> list[str]:
             findings.append(f"unreadable file {rel}: {exc}")
             continue
 
+        active_patterns = _active_leak_patterns()
         for lineno, line in enumerate(text.splitlines(), start=1):
-            for label, pattern in _LEAK_PATTERNS:
-                if label.startswith("api-key-") and rel in _SECRET_TEST_ALLOWLIST:
+            for label, pattern in active_patterns:
+                if (label.startswith("api-key-") or label == "local-win-user-path") and rel in _SECRET_TEST_ALLOWLIST:
                     continue
                 if pattern.search(line):
                     findings.append(f"{rel}:{lineno}: matched leak rule '{label}'")
@@ -241,13 +253,16 @@ def export_clean_release(
 
     created_archives: list[Path] = [source_zip]
     windows_zip_str = ""
-    launcher_exe = repo_root / "dist" / "SubFlowParakeet.exe"
-    if include_windows_launcher and launcher_exe.is_file():
+    extra_win_files: dict[str, Path] = {}
+    v4_exe = repo_root / "dist" / "SubFlowParakeet-v4.exe"
+    if include_windows_launcher and v4_exe.is_file():
+        extra_win_files["SubFlowParakeet-v4.exe"] = v4_exe
+    if extra_win_files:
         windows_zip = output_dir / f"SubFlow-Parakeet-v{ver}-windows.zip"
         _zip_directory(
             repo_stage,
             windows_zip,
-            extra_files={"SubFlowParakeet.exe": launcher_exe},
+            extra_files=extra_win_files,
             exclude_predicate=_is_excluded_from_windows_user_zip,
         )
         created_archives.append(windows_zip)

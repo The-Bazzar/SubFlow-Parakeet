@@ -582,9 +582,9 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
     try:
         _validate_completed_translation_fast(payload)
         source_lang, target_lang = _resolve_language_pair_fast(config.values, payload)
-    except ValueError as error:
+    except ValueError:
         editable = False
-        readonly_reason = str(error)
+        readonly_reason = "该字幕 JSON 尚未完成翻译或缺少完整双语事件结构，当前以只读模式预览"
         stored = payload.get("subtitle_languages") if isinstance(payload.get("subtitle_languages"), dict) else {}
         source_lang = str(stored.get("source") or payload.get("language") or config.get("SOURCE_LANG", "en"))
         target_lang = str(stored.get("target") or config.get("TARGET_LANG", "zh"))
@@ -721,15 +721,46 @@ def save_subtitle_document(
                 ev_by_id[ev_patch["id"]] = ev_patch
             for event in segment.split_events:
                 ev_patch = ev_by_id.get(event.id)
-                if ev_patch is None or "zh" not in ev_patch:
+                if ev_patch is None:
                     continue
-                new_zh = ev_patch["zh"]
-                if not isinstance(new_zh, str) or not new_zh.strip():
-                    raise ValueError(f"字幕事件 {event.id} 的目标译文不能为空")
-                cleaned_zh = new_zh.strip()
-                if cleaned_zh != event.zh:
-                    event.zh = cleaned_zh
+                ev_changed = False
+                if "zh" in ev_patch:
+                    new_zh = ev_patch["zh"]
+                    if not isinstance(new_zh, str) or not new_zh.strip():
+                        raise ValueError(f"字幕事件 {event.id} 的目标译文不能为空")
+                    cleaned_zh = new_zh.strip()
+                    if cleaned_zh != event.zh:
+                        event.zh = cleaned_zh
+                        ev_changed = True
+                if "start" in ev_patch or "end" in ev_patch:
+                    new_start = float(ev_patch.get("start", event.start if event.start is not None else 0.0))
+                    new_end = float(ev_patch.get("end", event.end if event.end is not None else 0.0))
+                    if not (math.isfinite(new_start) and math.isfinite(new_end) and 0.0 <= new_start < new_end):
+                        raise ValueError(f"字幕事件 {event.id} 的起止时间无效 ({new_start} -> {new_end})")
+                    if event.start != round(new_start, 3) or event.end != round(new_end, 3):
+                        event.start = round(new_start, 3)
+                        event.end = round(new_end, 3)
+                        ev_changed = True
+                if ev_changed:
                     changed_events += 1
+            timed_starts = [e.start for e in segment.split_events if e.start is not None]
+            timed_ends = [e.end for e in segment.split_events if e.end is not None]
+            if timed_starts and timed_ends:
+                new_seg_start = min(timed_starts)
+                new_seg_end = max(timed_ends)
+                if new_seg_start < new_seg_end:
+                    segment.start = new_seg_start
+                    segment.end = new_seg_end
+
+    # Reflect any manually trimmed timestamps onto payload before publish_results / JSON write
+    for row, segment in zip(payload.get("segments", []), transcript.segments):
+        row["start"] = round(segment.start, 3)
+        row["end"] = round(segment.end, 3)
+        for event_dict, event_obj in zip(row.get("split_events", []), segment.split_events):
+            if event_obj.start is not None:
+                event_dict["start"] = round(event_obj.start, 3)
+            if event_obj.end is not None:
+                event_dict["end"] = round(event_obj.end, 3)
 
     args = argparse.Namespace(output_json=None, output=None)
     destination, ctx = pr.output_paths(args, target, source_lang, target_lang)

@@ -35,11 +35,11 @@ class ToolUpdaterTests(unittest.TestCase):
 
             # WinGet, Scoop, Deno official, Missing
             self.assertEqual(
-                tool_updater.classify_tool_origin("ffmpeg", r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg\bin\ffmpeg.exe"),
+                tool_updater.classify_tool_origin("ffmpeg", r"C:\Users\user\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg\bin\ffmpeg.exe"),
                 "winget",
             )
-            self.assertEqual(tool_updater.classify_tool_origin("mpv", r"C:\Users\u\scoop\shims\mpv.exe"), "scoop")
-            self.assertEqual(tool_updater.classify_tool_origin("deno", r"C:\Users\u\.deno\bin\deno.exe"), "deno_official")
+            self.assertEqual(tool_updater.classify_tool_origin("mpv", r"C:\Users\user\scoop\shims\mpv.exe"), "scoop")
+            self.assertEqual(tool_updater.classify_tool_origin("deno", r"C:\Users\user\.deno\bin\deno.exe"), "deno_official")
             self.assertEqual(tool_updater.classify_tool_origin("deno", None), "missing")
 
     def test_version_parsing_and_update_comparison(self):

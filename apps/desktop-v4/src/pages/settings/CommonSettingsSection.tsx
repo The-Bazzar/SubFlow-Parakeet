@@ -1,0 +1,231 @@
+import * as React from "react";
+import { RefreshCw, Save } from "lucide-react";
+import { toast } from "sonner";
+import { FloatingSaveBar } from "@/components/settings/FloatingSaveBar";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { registerSettingsSaver } from "@/lib/settingsSaveBus";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+
+const COMMON_KEYS = [
+  "ASR_ENGINE",
+  "PARAKEET_BACKEND",
+  "PARAKEET_MODEL",
+  "MFA_ENABLED",
+  "PARAKEET_MAX_CHUNK_SECONDS",
+  "SEMANTIC_BACKEND",
+  "HARNESS_PROVIDER",
+  "HARNESS_SENTENCE_PART_SIZE",
+  "PIPELINE_SKIP_BURN",
+  "PROOFREAD",
+  "ZH_PUNCTUATION_NORMALIZE",
+];
+
+function isOn(v?: string): boolean {
+  return ["1", "true", "yes", "on"].includes((v || "0").toLowerCase());
+}
+
+export function CommonSettingsSection() {
+  const api = useWorkbenchStore((s) => s.api);
+  const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
+  const setSettingsDirty = useWorkbenchStore((s) => s.setSettingsDirty);
+  const [vals, setVals] = React.useState<Record<string, string>>({});
+  const [savedVals, setSavedVals] = React.useState<Record<string, string>>({});
+  const [saving, setSaving] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    if (!api) return;
+    const res = await api.getEnvConfig();
+    const v = res.values || {};
+    setVals(v);
+    setSavedVals(v);
+  }, [api]);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  const isDirty = React.useMemo(
+    () => COMMON_KEYS.some((k) => (vals[k] ?? "") !== (savedVals[k] ?? "")),
+    [vals, savedVals]
+  );
+
+  React.useEffect(() => {
+    setSettingsDirty(isDirty);
+    return () => setSettingsDirty(false);
+  }, [isDirty, setSettingsDirty]);
+
+  const setKey = (k: string, v: string) => setVals((prev) => ({ ...prev, [k]: v }));
+
+  const save = React.useCallback(async (): Promise<boolean> => {
+    if (!api) return false;
+    setSaving(true);
+    try {
+      const updates: Record<string, string> = {};
+      for (const k of COMMON_KEYS) {
+        if (vals[k] !== undefined) updates[k] = String(vals[k]);
+      }
+      const res = await api.saveEnvConfig({ updates });
+      const next = res.values || vals;
+      setVals(next);
+      setSavedVals(next);
+      setSettingsDirty(false);
+      toast.success("常用设置已保存至 .env");
+      void refreshHealth();
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [api, vals, refreshHealth, setSettingsDirty]);
+
+  React.useEffect(() => registerSettingsSaver(save), [save]);
+
+  return (
+    <div className="flex flex-col gap-5 pb-8">
+      <section className="flex flex-col gap-2.5">
+        <h3 className="text-[14px] font-semibold text-ink">语音识别与声学对轴</h3>
+        <Card className="divide-y divide-line">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">默认语音识别引擎</span>
+            <Select value={vals.ASR_ENGINE || "parakeet"} onValueChange={(v) => setKey("ASR_ENGINE", v)}>
+              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="parakeet">Parakeet TDT（推荐）</SelectItem>
+                  <SelectItem value="auto">Auto 智能回退</SelectItem>
+                  <SelectItem value="qwen_asr">Qwen3-ASR（日/中/韩）</SelectItem>
+                  <SelectItem value="whisperx">WhisperX</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">Parakeet 运行后端</span>
+            <Select value={vals.PARAKEET_BACKEND || "onnx"} onValueChange={(v) => setKey("PARAKEET_BACKEND", v)}>
+              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="onnx">ONNX 原生 GPU（推荐）</SelectItem>
+                  <SelectItem value="wsl">WSL NeMo 后端</SelectItem>
+                  <SelectItem value="auto">自动选择</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">Parakeet 模型路由</span>
+            <Select value={vals.PARAKEET_MODEL || "auto"} onValueChange={(v) => setKey("PARAKEET_MODEL", v)}>
+              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="auto">自动路由（英 v2 / 欧 v3）</SelectItem>
+                  <SelectItem value="v2">Parakeet v2（英语专精）</SelectItem>
+                  <SelectItem value="v3">Parakeet v3（25 语种）</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div className="text-[13.5px] font-medium text-ink">启用 MFA 声学对轴</div>
+              <div className="text-xs text-ink-muted">英文源文强制词级对齐；关闭时直接使用 Parakeet 原生词级时间戳</div>
+            </div>
+            <Switch checked={isOn(vals.MFA_ENABLED)} onCheckedChange={(c) => setKey("MFA_ENABLED", c ? "1" : "0")} />
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div className="text-[13.5px] font-medium text-ink">最大切窗时长（秒）</div>
+              <div className="text-xs text-ink-muted">推荐 42，上限 55</div>
+            </div>
+            <Input
+              value={vals.PARAKEET_MAX_CHUNK_SECONDS || "42"}
+              onChange={(e) => setKey("PARAKEET_MAX_CHUNK_SECONDS", e.target.value)}
+              mono
+              className="w-28"
+            />
+          </div>
+        </Card>
+      </section>
+
+      <section className="flex flex-col gap-2.5">
+        <h3 className="text-[14px] font-semibold text-ink">AI 翻译与成片输出</h3>
+        <Card className="divide-y divide-line">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">语义翻译模式</span>
+            <Select value={vals.SEMANTIC_BACKEND || "harness"} onValueChange={(v) => setKey("SEMANTIC_BACKEND", v)}>
+              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="harness">AI Harness 代理（推荐）</SelectItem>
+                  <SelectItem value="api">LLM API 直连</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">Harness CLI 厂商</span>
+            <Select value={vals.HARNESS_PROVIDER || "antigravity"} onValueChange={(v) => setKey("HARNESS_PROVIDER", v)}>
+              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="antigravity">Antigravity (agy)</SelectItem>
+                  <SelectItem value="codex">OpenAI Codex</SelectItem>
+                  <SelectItem value="deepseek">DeepSeek (dsh)</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div className="text-[13.5px] font-medium text-ink">跳过视频硬压（仅出字幕）</div>
+              <div className="text-xs text-ink-muted">开启后只生成双语 ASS/SRT，不调用 FFmpeg 压制视频</div>
+            </div>
+            <Switch
+              checked={isOn(vals.PIPELINE_SKIP_BURN)}
+              onCheckedChange={(c) => setKey("PIPELINE_SKIP_BURN", c ? "1" : "0")}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">自动执行独立校对</span>
+            <Switch checked={isOn(vals.PROOFREAD)} onCheckedChange={(c) => setKey("PROOFREAD", c ? "1" : "0")} />
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div className="text-[13.5px] font-medium text-ink">导出中文字幕标点清洗</div>
+              <div className="text-xs text-ink-muted">自动去句末句号并将停顿逗号转空格（保留数字/网址）</div>
+            </div>
+            <Switch
+              checked={isOn(vals.ZH_PUNCTUATION_NORMALIZE)}
+              onCheckedChange={(c) => setKey("ZH_PUNCTUATION_NORMALIZE", c ? "1" : "0")}
+            />
+          </div>
+        </Card>
+      </section>
+
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" size="sm" onClick={() => void load()}>
+          <RefreshCw className="size-3.5" />
+          重新加载
+        </Button>
+        <Button variant="primary" size="sm" disabled={saving || !isDirty} onClick={() => void save()}>
+          <Save className="size-3.5" />
+          {isDirty ? "保存常用设置 *" : "已同步"}
+        </Button>
+      </div>
+
+      <FloatingSaveBar
+        visible={isDirty}
+        saving={saving}
+        message="常用设置有未保存修改"
+        onDiscard={() => setVals(savedVals)}
+        onSave={() => void save()}
+      />
+    </div>
+  );
+}

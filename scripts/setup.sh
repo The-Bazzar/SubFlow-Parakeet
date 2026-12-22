@@ -63,7 +63,7 @@ if [ -z "$PROFILE" ]; then
         echo "  [1] recommended  桌面工作台 + Parakeet ONNX (自动匹配 CUDA/MPS/CPU) [推荐]"
         echo "  [2] lite         轻量极速模式（桌面 + Parakeet CPU int8，不装 PyTorch）"
         echo "  [3] full         完整全能模式（桌面 + Parakeet + WhisperX/PyTorch + MFA）"
-        echo "  [4] headless     纯 CLI / 无头服务器模式（不装 PySide6 桌面依赖）"
+        echo "  [4] headless     纯 CLI / 无头服务器模式（不装桌面后端依赖）"
         read -r -p "输入 1/2/3/4 [默认 1]: " choice || choice=""
         case "$choice" in
             2) PROFILE="lite" ;;
@@ -357,25 +357,10 @@ if [ "$INSTALL_MFA" = "1" ] || [ "$PROFILE" = "full" ]; then
         echo "  [WARN] MFA 安装未完成，可稍后重试: subtitle-translation setup-mfa"
 fi
 
-if [ "$OS_UNAME" = "Linux" ] && [ "$PROFILE" != "headless" ] && [ "$NO_DESKTOP_ENTRY" = "0" ]; then
-    APP_DIR="$HOME/.local/share/applications"
-    mkdir -p "$APP_DIR"
-    cat > "$APP_DIR/subflow-parakeet.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=SubFlow Parakeet Workbench
-Comment=Native Qt Quick Subtitle Translation Workbench
-Exec=$PYTHON_BIN $PROJECT_ROOT/scripts/desktop.pyw
-Path=$PROJECT_ROOT
-Terminal=false
-Categories=AudioVideo;Video;
-EOF
-    echo "  已生成 Linux 桌面入口: $APP_DIR/subflow-parakeet.desktop"
-fi
-
 echo ""
 "$PYTHON_BIN" -m subtitle_translation --project-dir "$PROJECT_ROOT" doctor || true
 echo ""
 echo "=========================================================="
-echo " 安装完成！启动桌面端：subtitle-translation gui"
+echo " 安装完成！命令行入口：subtitle-translation help / doctor"
+echo " v4 本地后端：subtitle-translation gui --server"
 echo "=========================================================="

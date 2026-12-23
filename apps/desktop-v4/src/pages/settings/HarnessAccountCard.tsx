@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   UserCheck,
   UserX,
+  Wand2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -87,6 +88,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const jobs = useWorkbenchStore((s) => s.jobs);
   const refreshHarnessAccount = useWorkbenchStore((s) => s.refreshHarnessAccount);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const openHarnessWizard = useWorkbenchStore((s) => s.openHarnessWizard);
 
   const canonical =
     provider === "agy" ? "antigravity" : provider === "openai" ? "codex" : provider === "dsh" ? "deepseek" : provider;
@@ -295,6 +297,17 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {!cliInstalled ? (
+            <Button
+              variant="primary"
+              size="xs"
+              onClick={() => openHarnessWizard(canonical)}
+            >
+              <Wand2 className="size-3.5" />
+              安装向导
+            </Button>
+          ) : null}
+
           {cliInstalled && account?.supports_browser_login ? (
             isAuthenticated ? (
               <>
@@ -402,6 +415,17 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
           >
             <RefreshCw className={cn("size-3.5", loading ? "animate-spin" : "")} />
           </Button>
+          {cliInstalled ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => openHarnessWizard(canonical)}
+              title="打开安装与配置向导（安装/更新 Codex、DeepSeek 或 Antigravity CLI）"
+            >
+              <Wand2 className="size-3" />
+              安装向导
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="xs"

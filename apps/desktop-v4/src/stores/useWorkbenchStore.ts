@@ -8,6 +8,7 @@ import type {
   DesktopSettings,
   HarnessAccountInfo,
   HarnessAuthSession,
+  HarnessInstallSession,
   JobProgress,
   JobRecord,
   LocalFontEntry,
@@ -65,6 +66,10 @@ interface WorkbenchState {
   healthLoading: boolean;
   harnessAccounts: Record<string, HarnessAccountInfo>;
   harnessAuthSessions: Record<string, HarnessAuthSession | null>;
+  harnessInstallSessions: Record<string, HarnessInstallSession | null>;
+  harnessInstallTick: number;
+  harnessWizardOpen: boolean;
+  harnessWizardProvider: string;
   toolUpdateProgress: Record<string, ToolUpdateProgress>;
   toolsVersionTick: number;
 
@@ -86,6 +91,8 @@ interface WorkbenchState {
   setCommandOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   setQuitConfirmOpen: (open: boolean) => void;
+  openHarnessWizard: (provider?: string) => void;
+  closeHarnessWizard: () => void;
   requestUnsavedGuard: (req: UnsavedGuardRequest) => void;
   closeUnsavedGuard: () => void;
   setSettingsDirty: (dirty: boolean) => void;
@@ -149,6 +156,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   healthLoading: false,
   harnessAccounts: {},
   harnessAuthSessions: {},
+  harnessInstallSessions: {},
+  harnessInstallTick: 0,
+  harnessWizardOpen: false,
+  harnessWizardProvider: "antigravity",
   toolUpdateProgress: {},
   toolsVersionTick: 0,
 
@@ -276,6 +287,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   toast.success(`${acc.display_name} 登录成功${who}`);
                 } else if (sess?.status === "failed" && sess.message) {
                   toast.error(`${acc.display_name} 登录失败：${sess.message}`);
+                }
+              }
+            } else if (t === "harness_install_session") {
+              const prov = String(msg.provider || "").toLowerCase();
+              const sess = (msg.session ?? null) as HarnessInstallSession | null;
+              if (prov) {
+                set((s) => ({
+                  harnessInstallSessions: { ...s.harnessInstallSessions, [prov]: sess },
+                }));
+              }
+            } else if (t === "harness_install_done") {
+              const prov = String(msg.provider || "").toLowerCase();
+              const sess = (msg.session ?? null) as HarnessInstallSession | null;
+              const acc = msg.account as HarnessAccountInfo | undefined;
+              if (prov) {
+                set((s) => ({
+                  harnessInstallSessions: { ...s.harnessInstallSessions, [prov]: sess },
+                  harnessInstallTick: s.harnessInstallTick + 1,
+                  ...(acc ? { harnessAccounts: { ...s.harnessAccounts, [prov]: acc } } : {}),
+                }));
+                if (sess?.status === "succeeded") {
+                  toast.success(`${acc?.display_name || prov.toUpperCase()} 安装完成`);
+                } else if (sess?.status === "failed") {
+                  toast.error(sess.message || `${prov.toUpperCase()} 安装失败`);
                 }
               }
             } else if (t === "settings_updated" && msg.data) {
@@ -416,6 +451,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setQuitConfirmOpen(open) {
     set({ quitConfirmOpen: open });
+  },
+
+  openHarnessWizard(provider) {
+    const raw = (provider || get().health?.harness?.provider || "antigravity").toLowerCase();
+    const canonical = raw === "agy" ? "antigravity" : raw === "openai" ? "codex" : raw === "dsh" ? "deepseek" : raw;
+    set({
+      activeTab: "settings",
+      settingsSection: "env",
+      harnessWizardOpen: true,
+      harnessWizardProvider: canonical,
+    });
+  },
+
+  closeHarnessWizard() {
+    set({ harnessWizardOpen: false });
   },
 
   requestUnsavedGuard(req) {

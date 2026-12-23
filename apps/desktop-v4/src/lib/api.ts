@@ -7,6 +7,8 @@ import type {
   EnvConfigResponse,
   HarnessAccountInfo,
   HarnessAuthSession,
+  HarnessInstallGuide,
+  HarnessInstallSession,
   JobProgress,
   JobRecord,
   LogLine,
@@ -300,6 +302,19 @@ export class SubFlowApiClient {
   }
   cancelHarnessAuth(provider: string): Promise<{ ok: boolean; session: HarnessAuthSession | null }> {
     return this.req(`/api/harness/${encodeURIComponent(provider)}/auth/cancel`, {
+      method: "POST",
+    });
+  }
+  getHarnessInstallGuide(provider: string): Promise<HarnessInstallGuide> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/install-guide`);
+  }
+  startHarnessInstall(provider: string): Promise<{ ok: boolean; session: HarnessInstallSession }> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/install`, {
+      method: "POST",
+    });
+  }
+  cancelHarnessInstall(provider: string): Promise<{ ok: boolean; session: HarnessInstallSession | null }> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/install/cancel`, {
       method: "POST",
     });
   }

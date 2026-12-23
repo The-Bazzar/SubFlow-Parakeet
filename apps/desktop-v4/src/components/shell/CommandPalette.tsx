@@ -12,6 +12,7 @@ import {
   Sparkles,
   SunMoon,
   Type,
+  Wand2,
   Wrench,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -23,6 +24,7 @@ export function CommandPalette() {
   const setOpen = useWorkbenchStore((s) => s.setCommandOpen);
   const setTab = useWorkbenchStore((s) => s.setTab);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const openHarnessWizard = useWorkbenchStore((s) => s.openHarnessWizard);
   const cycleTheme = useWorkbenchStore((s) => s.cycleTheme);
   const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
   const pickWorkspaceDir = useWorkbenchStore((s) => s.pickWorkspaceDir);
@@ -99,6 +101,13 @@ export function CommandPalette() {
               >
                 <ArrowLeftRight className="size-4" />
                 <span>切换 AI Harness CLI 账号 / 查看配额与模型</span>
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => openHarnessWizard())}
+                className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"
+              >
+                <Wand2 className="size-4" />
+                <span>AI Harness CLI 安装与配置向导（agy / Codex / DeepSeek）</span>
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openSettingsSection("appearance"))}

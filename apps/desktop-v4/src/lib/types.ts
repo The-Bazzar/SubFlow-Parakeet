@@ -333,3 +333,63 @@ export interface HarnessAccountInfo {
   current_effort?: string;
   auth_session?: HarnessAuthSession | null;
 }
+
+export interface HarnessPrereqItem {
+  id: string;
+  label: string;
+  ok: boolean;
+  warn?: boolean;
+  version?: string | null;
+  detail: string;
+  download_url?: string;
+  install_hint?: string;
+}
+
+export interface HarnessManualCommand {
+  label: string;
+  command: string;
+}
+
+export interface HarnessInstallSession {
+  id: string;
+  provider: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  message: string;
+  logs: string[];
+  started_at?: string;
+  finished_at?: string | null;
+}
+
+export interface HarnessInstallGuide {
+  provider: string;
+  display_name: string;
+  tagline: string;
+  package_name?: string | null;
+  docs_url: string;
+  path_env_key: string;
+  configured_path?: string;
+  platform: "windows" | "macos" | "linux";
+  installed: boolean;
+  executable?: string | null;
+  version?: string | null;
+  authenticated: boolean;
+  account?: string | null;
+  prereqs: HarnessPrereqItem[];
+  can_auto_install: boolean;
+  auto_install_label: string;
+  auto_install_command_display: string;
+  auto_install_blocked_reason?: string;
+  manual_commands: HarnessManualCommand[];
+  auth_step: {
+    mode: "oauth" | "oauth_or_key" | "api_key";
+    title: string;
+    description: string;
+    env_key?: string | null;
+    env_key_configured: boolean;
+    portal_url: string;
+    portal_label: string;
+  };
+  proxy_active: boolean;
+  proxy_url?: string | null;
+  install_session?: HarnessInstallSession | null;
+}

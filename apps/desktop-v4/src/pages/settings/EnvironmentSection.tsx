@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Sliders,
   Sparkles,
+  Wand2,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,6 +20,7 @@ import { getPlatform } from "@/lib/platform";
 import type { ModelOption, ToolInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
+import { HarnessInstallWizard } from "@/pages/settings/HarnessInstallWizard";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -40,6 +42,7 @@ export function EnvironmentSection() {
   const pickWorkspaceDir = useWorkbenchStore((s) => s.pickWorkspaceDir);
   const pickProjectDir = useWorkbenchStore((s) => s.pickProjectDir);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const openHarnessWizard = useWorkbenchStore((s) => s.openHarnessWizard);
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
   const setTab = useWorkbenchStore((s) => s.setTab);
 
@@ -318,7 +321,17 @@ export function EnvironmentSection() {
 
       {/* AI Translation Engine & Live Model Discovery */}
       <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎与模型在线发现</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎与模型在线发现</h3>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => openHarnessWizard(harnessProvider)}
+          >
+            <Wand2 className="size-3.5" />
+            CLI 安装与配置向导
+          </Button>
+        </div>
         <Card className="p-4 flex flex-col gap-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -517,6 +530,10 @@ export function EnvironmentSection() {
           )}
         </Card>
       </section>
+
+      <HarnessInstallWizard
+        onEnvUpdated={(updates) => setEnvVals((prev) => ({ ...prev, ...updates }))}
+      />
     </div>
   );
 }

@@ -9,7 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from .. import config_api, harness_account, model_discovery, tool_updater
+from .. import config_api, harness_account, harness_installer, model_discovery, tool_updater
 from ..ass_style_parser import (
     ASS_STYLE_PRESETS,
     apply_preset_to_document,
@@ -502,6 +502,79 @@ def cancel_harness_auth(provider: str, request: Request) -> dict[str, Any]:
     session = st.harness_auth.cancel(canonical)
     if session is not None:
         st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session})
+    return {"ok": True, "session": session}
+
+
+@router.get("/api/harness/{provider}/install-guide")
+def get_harness_install_guide(provider: str, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
+    guide = harness_installer.inspect_harness_install_guide(st.project_dir, st.workspace_dir, canonical)
+    guide["install_session"] = st.harness_installer.get_session(canonical)
+    return guide
+
+
+@router.post("/api/harness/{provider}/install")
+def trigger_harness_install(provider: str, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
+
+    if st.harness_installer.is_running(canonical):
+        raise HTTPException(status_code=409, detail="该 Harness CLI 正在安装中，请稍候或先取消当前安装")
+
+    def _on_update(session_snap: dict[str, Any]) -> None:
+        st.broadcast({"type": "harness_install_session", "provider": canonical, "session": session_snap})
+
+    def _on_complete(done_provider: str, session_snap: dict[str, Any]) -> None:
+        refreshed = harness_account.inspect_harness_account(
+            st.project_dir,
+            st.workspace_dir,
+            done_provider,
+            include_models=(done_provider == "antigravity"),
+            force_refresh=True,
+        )
+        refreshed["auth_session"] = st.harness_auth.get_session(done_provider)
+        st.broadcast(
+            {
+                "type": "harness_install_done",
+                "provider": done_provider,
+                "session": session_snap,
+                "account": refreshed,
+            }
+        )
+        st.trigger_health_refresh()
+
+    try:
+        session = st.harness_installer.start_install(
+            st.project_dir,
+            st.workspace_dir,
+            canonical,
+            on_update=_on_update,
+            on_complete=_on_complete,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="缺少必要的前置运行时，请先安装前置依赖或参考手动命令") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail="该 Harness CLI 正在安装中，请稍候") from exc
+    return {"ok": True, "session": session}
+
+
+@router.post("/api/harness/{provider}/install/cancel")
+def cancel_harness_install(provider: str, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
+    session = st.harness_installer.cancel(canonical)
+    if session is not None:
+        st.broadcast({"type": "harness_install_session", "provider": canonical, "session": session})
     return {"ok": True, "session": session}
 
 

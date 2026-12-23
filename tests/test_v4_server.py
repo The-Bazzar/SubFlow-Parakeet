@@ -615,6 +615,117 @@ class V4ServerTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertEqual(final_status, "succeeded")
 
+    def test_harness_install_guide_and_background_installer(self) -> None:
+        import time
+
+        from subtitle_translation.gui import harness_installer
+        from subtitle_translation.process import CommandResult
+
+        fake_node = str(self.root / "node.exe")
+        fake_npm = str(self.root / "npm.cmd")
+        Path(fake_node).write_text("", encoding="utf-8")
+        Path(fake_npm).write_text("", encoding="utf-8")
+
+        def _fake_capture(cmd: list[str], **_kwargs: object) -> CommandResult:
+            exe_name = Path(cmd[0]).name.lower()
+            if "node" in exe_name:
+                return CommandResult(tuple(cmd), 0, "v24.14.1\n", "")
+            if "npm" in exe_name:
+                return CommandResult(tuple(cmd), 0, "11.11.0\n", "")
+            return CommandResult(tuple(cmd), 1, "", "not found")
+
+        class _FakeInstallProc:
+            def __init__(self) -> None:
+                self.pid = 888888
+                self.stdout = io.BytesIO(b"added 1 package in 2s\n@openai/codex@0.180.0\n")
+                self._rc: int | None = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._rc = 0
+                return 0
+
+            def kill(self) -> None:
+                self._rc = 1
+
+        def _fake_which(name: str) -> str | None:
+            if name in {"npm", "npm.cmd"}:
+                return fake_npm
+            if name == "node":
+                return fake_node
+            return None
+
+        with (
+            mock.patch.object(harness_installer.shutil, "which", side_effect=_fake_which),
+            mock.patch.object(harness_installer, "capture_command", side_effect=_fake_capture),
+            mock.patch.object(
+                harness_installer,
+                "inspect_harness_account",
+                return_value={
+                    "provider": "codex",
+                    "display_name": "OpenAI Codex CLI (codex)",
+                    "installed": False,
+                    "executable": None,
+                    "version": None,
+                    "authenticated": False,
+                    "account": None,
+                    "auth_method": None,
+                    "status_text": "not installed",
+                    "supports_browser_login": True,
+                    "supports_no_browser_login": False,
+                    "supports_logout": True,
+                    "usage": {"available": False, "description": "", "groups": []},
+                    "models": [],
+                },
+            ),
+            TestClient(self.app) as client,
+        ):
+            bad = client.get("/api/harness/bad-cli/install-guide", headers=self.headers)
+            self.assertEqual(bad.status_code, 400)
+
+            guide_res = client.get("/api/harness/codex/install-guide", headers=self.headers)
+            self.assertEqual(guide_res.status_code, 200)
+            guide = guide_res.json()
+            self.assertEqual(guide["provider"], "codex")
+            self.assertEqual(guide["package_name"], "@openai/codex")
+            self.assertTrue(guide["can_auto_install"])
+            self.assertEqual(guide["prereqs"][0]["id"], "node")
+            self.assertTrue(guide["prereqs"][0]["ok"])
+            self.assertEqual(guide["auth_step"]["env_key"], "OPENAI_API_KEY")
+
+            ds_res = client.get("/api/harness/deepseek/install-guide", headers=self.headers)
+            self.assertEqual(ds_res.status_code, 200)
+            self.assertEqual(ds_res.json()["package_name"], "@deepseek-ai/dsh")
+            self.assertEqual(ds_res.json()["auth_step"]["env_key"], "DEEPSEEK_API_KEY")
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **_kwargs: object) -> _FakeInstallProc:
+                captured_cmds.append(list(cmd))
+                return _FakeInstallProc()
+
+            with mock.patch.object(harness_installer.subprocess, "Popen", side_effect=_fake_popen):
+                start_res = client.post("/api/harness/codex/install", headers=self.headers)
+                self.assertEqual(start_res.status_code, 200)
+                self.assertTrue(start_res.json()["ok"])
+
+                done_session = None
+                for _ in range(50):
+                    polled = client.get("/api/harness/codex/install-guide", headers=self.headers).json()
+                    sess = polled.get("install_session") or {}
+                    if sess.get("status") in {"succeeded", "failed", "cancelled"}:
+                        done_session = sess
+                        break
+                    time.sleep(0.04)
+
+                self.assertIsNotNone(done_session)
+                self.assertEqual(done_session["status"], "succeeded")
+                self.assertTrue(any("@openai/codex" in line for line in done_session["logs"]))
+                self.assertEqual(len(captured_cmds), 1)
+                self.assertEqual(captured_cmds[0][-3:], ["install", "-g", "@openai/codex"])
+
 
 if __name__ == "__main__":
     unittest.main()

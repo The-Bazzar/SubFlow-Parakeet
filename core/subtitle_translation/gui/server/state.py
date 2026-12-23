@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import config_api
 from ..harness_account import HarnessAuthManager
+from ..harness_installer import HarnessInstallManager
 from ..jobs import JobManager, default_gui_state_dir
 from ..settings import (
     DesktopSettings,
@@ -56,6 +57,7 @@ class ServerState:
         effective_state_dir = state_dir or default_gui_state_dir()
         self.job_manager = JobManager(state_dir=effective_state_dir)
         self.harness_auth = HarnessAuthManager()
+        self.harness_installer = HarnessInstallManager()
 
         self.health_snapshot: dict[str, Any] = {}
         self.health_loading: bool = False
@@ -101,6 +103,7 @@ class ServerState:
 
         routes_media.close_all_preview_streams()
         self.harness_auth.cancel_all()
+        self.harness_installer.cancel_all()
         self.job_manager.shutdown()
 
     def request_server_exit(self) -> None:

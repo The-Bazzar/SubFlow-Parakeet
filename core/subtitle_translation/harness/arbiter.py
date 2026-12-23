@@ -58,7 +58,8 @@ _SPOKEN_SUBREDDIT_RE = re.compile(r"\br(?:\s+slash\s+|/slash\s*)[A-Za-z0-9_-]+",
 _CAMEL_LOWER_PREFIX_RE = re.compile(r"^[a-z][A-Z]")
 _WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
 _ZH_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("「", "」"), ("《", "》"), ("（", "）"))
-_MAX_ZH_EVENT_CHARS = 36
+_ZH_TRAILING_BAD_PUNC_RE = re.compile(r"[。，,]+(?=[」』》）\"'”’\s]*$)")
+_MAX_ZH_EVENT_CHARS = 30
 
 
 def lint_bundle_deliverables(
@@ -116,6 +117,8 @@ def lint_bundle_deliverables(
 
         if check_zh:
             whole = str(row.get("whole") or "")
+            target_parts = [str(p) for p in (row.get("target_parts") or [])]
+            zh_texts = target_parts if target_parts else ([whole] if whole else [])
             for left, right in _ZH_BRACKET_PAIRS:
                 if whole.count(left) != whole.count(right):
                     warnings.append(
@@ -126,9 +129,28 @@ def lint_bundle_deliverables(
                         }
                     )
                     break
-            target_parts = row.get("target_parts") or []
+            if any("『" in z or "』" in z for z in zh_texts):
+                warnings.append(
+                    {
+                        "code": "double_corner_brackets_in_zh",
+                        "sentence_id": sid,
+                        "message": f"Sentence #{sid} Chinese subtitle uses 『』 instead of 「」",
+                    }
+                )
             for idx, part in enumerate(target_parts):
-                compact_len = len(re.sub(r"\s+", "", str(part)))
+                stripped_part = part.strip()
+                if stripped_part and _ZH_TRAILING_BAD_PUNC_RE.search(stripped_part):
+                    warnings.append(
+                        {
+                            "code": "trailing_zh_punctuation",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle ends with trailing period/comma ({stripped_part[-6:]!r})",
+                        }
+                    )
+                    break
+            for idx, part in enumerate(target_parts):
+                compact_len = len(re.sub(r"\s+", "", part))
                 if compact_len > _MAX_ZH_EVENT_CHARS:
                     warnings.append(
                         {

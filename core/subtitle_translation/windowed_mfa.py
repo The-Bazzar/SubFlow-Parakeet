@@ -21,12 +21,11 @@ import wave
 from pathlib import Path
 from typing import Any
 
-import pysbd
-
 from .aligned_transcript import map_display_words, map_expanded_mfa_words, prepare_mfa_lab
 from .artifacts import file_sha256, json_sha256, read_json_object, text_sha256
 from .mfa import CORPUS_POLICY, MFA_WSL_HF_PROFILE, align_window_corpus, canonical_audio_duration, validate_alignment
 from .mfa_pipeline import canonical_audio
+from .sentence_segmenter import segment_spoken_sentences
 from .source_review import compose_adopted_text
 from .project_logging import log, logged_stage
 
@@ -84,7 +83,7 @@ def text_source(review, source):
         raise ValueError("invalid adopted text for windowed MFA")
     segments = []
     covered = 0
-    for span in pysbd.Segmenter(language="en", clean=False, char_span=True).segment(text):
+    for span in segment_spoken_sentences(text, language="en"):
         if text[covered:span.start].strip():
             raise ValueError("sentence contexts lost source text")
         start = span.start + len(span.sent) - len(span.sent.lstrip())

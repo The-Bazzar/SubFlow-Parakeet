@@ -290,9 +290,9 @@ export function SubtitleCueTable({ showReplace, onCloseReplace }: Props) {
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedCueUid(cue.uid, "list");
-                          requestSeek(cue.start);
+                          requestSeek(cue.start, true);
                         }}
-                        title={`点击跳至 ${formatCueTimestamp(cue.start)} 播放`}
+                        title={`点击跳至 ${formatCueTimestamp(cue.start)} 并连续播放`}
                         className="inline-flex items-center gap-1 rounded bg-subtle px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted hover:bg-accent-soft hover:text-accent-ink transition-colors cursor-pointer tabular-nums w-fit"
                       >
                         <Play className="size-2.5 fill-current shrink-0" />

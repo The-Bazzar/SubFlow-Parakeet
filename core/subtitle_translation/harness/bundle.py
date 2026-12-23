@@ -214,14 +214,15 @@ You are responsible for the complete semantic translation workflow inside this i
 ## Workspace Rules (Strictly Enforced)
 - `input/` is read-only. Never modify anything in `input/` or `work/`.
 - Write your deliverables ONLY inside `out/`.
+- **Context Discipline Rule**: Stay strictly inside this job workspace — NEVER inspect repository source code outside this job directory, and NEVER read `job_manifest.json` (it is an internal integrity file for local gate scripts). Keeping your context focused on the prompt rules, glossary, and current chunk directly preserves translation quality.
 - Perform natural language translation and subtitle splitting semantically yourself (you may organize work across files or subagents as you see fit, but NEVER write mechanical regex/script translators or naive comma-splitting scripts to substitute for semantic translation/splitting).
 - **Subagent Prompt Forwarding Rule**: If you delegate any `work/sentences_part_*.json` to subagents, EVERY subagent MUST read `input/prompts/translate_prompt.md`, `input/prompts/split_prompt.md`,{(' `input/prompts/proofread_prompt.md`,' if has_proofread_prompt else '')} and `out/glossary.md` before writing a single line — never let a subagent translate without the full prompt rules.
 - Preserve full terminology consistency with `out/glossary.md` across every part and metadata.
 {visual_section}
 {phase_one}
 ## Phase 2: Translation, Subtitle Splitting, and Metadata
-1. Read `input/prompts/translate_prompt.md` and `input/prompts/split_prompt.md` (and `out/glossary.md` if present).
-{zh_style_guard}2. Read every frozen sentence file `work/sentences_part_001.json`, `work/sentences_part_002.json`, ...
+1. Right as you begin Phase 2 (after `commit-review` succeeds), **re-read** `input/prompts/translate_prompt.md`, `input/prompts/split_prompt.md`, and `out/glossary.md` (if present) so all style, splitting, and punctuation rules are fresh at the top of your working context.
+{zh_style_guard}2. Process frozen sentence chunks **one part at a time** (do NOT bulk-read every `work/sentences_part_*.json` upfront before writing `out/subtitles_part_001.json`): read `work/sentences_part_001.json` -> write `out/subtitles_part_001.json`, then read `work/sentences_part_002.json` -> write `out/subtitles_part_002.json`, and repeat until all parts are complete.
 3. For each `work/sentences_part_NNN.json`, write the matching `out/subtitles_part_NNN.json`:
 {subtitle_item_schema}
 {metadata_section}

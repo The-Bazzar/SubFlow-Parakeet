@@ -472,6 +472,42 @@ class WindowedMfaTests(unittest.TestCase):
         self.assertEqual(last.segments[0].words[0].start, 1)
         self.assertEqual(last.segments[0].words[0].end, 1.4)
 
+    def test_spoken_sentence_segmentation_preserves_trailing_numbers_and_letters(self):
+        review = self.review(
+            [
+                "We played Half-Life 1. Then Half-Life 2. Everyone wants Half-Life 3. I feel like they tried.",
+                "Even Dota 2. And Episode 2. Plus Epistle 3. Next up is Portal 2.",
+                "Plan a. First we wait. Plan b. Then we act. Look at season 1. Season 2. Season 3.",
+                "In 2024. It cost $3.50 for v2.0. Mr. Newell spoke in the U.S. about Dr. Breen.",
+            ],
+            [[0, 6], [6, 12], [12, 18], [18, 24]],
+        )
+        source = self.source(review)
+        texts = [seg.text for seg in source.segments]
+        self.assertEqual(
+            texts,
+            [
+                "We played Half-Life 1.",
+                "Then Half-Life 2.",
+                "Everyone wants Half-Life 3.",
+                "I feel like they tried.",
+                "Even Dota 2.",
+                "And Episode 2.",
+                "Plus Epistle 3.",
+                "Next up is Portal 2.",
+                "Plan a.",
+                "First we wait.",
+                "Plan b.",
+                "Then we act.",
+                "Look at season 1.",
+                "Season 2.",
+                "Season 3.",
+                "In 2024.",
+                "It cost $3.50 for v2.0.",
+                "Mr. Newell spoke in the U.S. about Dr. Breen.",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

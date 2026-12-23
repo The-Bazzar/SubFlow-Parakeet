@@ -57,7 +57,7 @@ interface MonitorState {
   currentTime: number;
   duration: number;
   isPlaying: boolean;
-  seekRequest: { time: number; seq: number } | null;
+  seekRequest: { time: number; autoPlay?: boolean; seq: number } | null;
   playWindow: { start: number; end: number; loop: boolean; cueUid: string; seq: number } | null;
   peaks: WaveformPeaksResponse | null;
   peaksLoading: boolean;
@@ -82,7 +82,7 @@ interface MonitorState {
   isArtifactDirty: () => boolean;
 
   setPlaybackState: (time: number, duration?: number, isPlaying?: boolean) => void;
-  requestSeek: (time: number) => void;
+  requestSeek: (time: number, autoPlay?: boolean) => void;
   playCueRange: (cueUid: string, start: number, end: number, loop?: boolean) => void;
   playSelectedCue: (loop?: boolean) => void;
   clearPlayWindow: () => void;
@@ -460,12 +460,12 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
     });
   },
 
-  requestSeek(time) {
+  requestSeek(time, autoPlay) {
     const safe = Math.max(0, time);
     set((s) => ({
       currentTime: safe,
       playWindow: null,
-      seekRequest: { time: safe, seq: (s.seekRequest?.seq || 0) + 1 },
+      seekRequest: { time: safe, autoPlay, seq: (s.seekRequest?.seq || 0) + 1 },
     }));
   },
 

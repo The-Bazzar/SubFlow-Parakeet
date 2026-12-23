@@ -20,18 +20,28 @@ import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 const RATES = [0.75, 1, 1.25, 1.5];
 const NATIVE_WEB_EXTS = new Set([".mp4", ".m4v", ".webm", ".mov", ".mp3", ".wav", ".m4a", ".ogg"]);
+const IN_STREAM_SEEK_TOLERANCE_SEC = 0.35;
 
-function isBufferedTime(video: HTMLVideoElement, relTime: number): boolean {
-  if (relTime < 0) return false;
-  const ranges = video.buffered;
+function isInTimeRanges(ranges: TimeRanges, time: number, leadPad = 0.02, trailPad = 0.2): boolean {
+  if (time < 0 || !ranges || ranges.length === 0) return false;
   for (let i = 0; i < ranges.length; i++) {
     const start = ranges.start(i);
     const end = ranges.end(i);
-    if (relTime >= start - 0.05 && relTime <= end - 0.1) {
+    if (time >= start - leadPad && time <= end - trailPad) {
       return true;
     }
   }
   return false;
+}
+
+function canSeekInStream(video: HTMLVideoElement, relTime: number): boolean {
+  if (relTime < 0 || video.readyState < 2) return false;
+  // Require the target to sit inside BOTH seekable and buffered ranges so live HTTP 200 fMP4 streams never silently clamp.
+  const trailPad = relTime <= 0.05 ? 0.05 : 0.25;
+  return (
+    isInTimeRanges(video.seekable, relTime, 0.02, trailPad) &&
+    isInTimeRanges(video.buffered, relTime, 0.02, trailPad)
+  );
 }
 
 export function VideoPreviewPlayer() {
@@ -57,13 +67,21 @@ export function VideoPreviewPlayer() {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const [transcodeFallback, setTranscodeFallback] = React.useState(false);
   const [streamOffset, setStreamOffset] = React.useState(0);
+  const [streamNonce, setStreamNonce] = React.useState(0);
   const [streamSeeking, setStreamSeeking] = React.useState(false);
   const [rate, setRate] = React.useState(1);
   const [muted, setMuted] = React.useState(false);
   const [showOverlay, setShowOverlay] = React.useState(true);
 
   const streamOffsetRef = React.useRef(0);
+  const streamSeekingRef = React.useRef(false);
   const resumeOnLoadRef = React.useRef(false);
+  const pendingNativeSeekRef = React.useRef<{ target: number; autoPlay: boolean | "preserve" } | null>(null);
+  const pendingInStreamSeekRef = React.useRef<{
+    target: number;
+    relTarget: number;
+    shouldPlay: boolean;
+  } | null>(null);
   const rateRef = React.useRef(1);
   const playWindowRef = React.useRef(playWindow);
   rateRef.current = rate;
@@ -84,9 +102,13 @@ export function VideoPreviewPlayer() {
   React.useEffect(() => {
     setTranscodeFallback(false);
     setStreamOffset(0);
+    setStreamNonce(0);
     setStreamSeeking(false);
     streamOffsetRef.current = 0;
+    streamSeekingRef.current = false;
     resumeOnLoadRef.current = false;
+    pendingNativeSeekRef.current = null;
+    pendingInStreamSeekRef.current = null;
   }, [mediaPath]);
 
   const displayDuration = React.useMemo(() => {
@@ -101,6 +123,38 @@ export function VideoPreviewPlayer() {
     }
   }, [activeTab, activeView]);
 
+  const safePlay = React.useCallback(
+    (v: HTMLVideoElement, fallbackTime: number) => {
+      const p = v.play();
+      if (p && typeof p.catch === "function") {
+        void p.catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setPlaybackState(fallbackTime, undefined, false);
+        });
+      }
+    },
+    [setPlaybackState]
+  );
+
+  // Cleanly reload the FFmpeg fMP4 preview stream at `target` without stale raf/timeupdate/pause races
+  const reloadStreamAt = React.useCallback(
+    (target: number, shouldPlay: boolean) => {
+      const v = videoRef.current;
+      streamSeekingRef.current = true;
+      setStreamSeeking(true);
+      resumeOnLoadRef.current = shouldPlay;
+      pendingInStreamSeekRef.current = null;
+      if (v && !v.paused) {
+        v.pause();
+      }
+      streamOffsetRef.current = target;
+      setStreamOffset(target);
+      setStreamNonce((n) => n + 1);
+      setPlaybackState(target, undefined, false);
+    },
+    [setPlaybackState]
+  );
+
   // Seek helper supporting both native Range streams and FFmpeg fMP4 transcoded streams
   const seekVideoTo = React.useCallback(
     (targetSec: number, autoPlay: boolean | "preserve") => {
@@ -109,38 +163,66 @@ export function VideoPreviewPlayer() {
       const target = Math.max(0, targetSec);
 
       if (!isStreamed) {
+        if (v.readyState === 0) {
+          pendingNativeSeekRef.current = { target, autoPlay };
+          setPlaybackState(target);
+          if (autoPlay === true) {
+            safePlay(v, target);
+          }
+          return;
+        }
+        pendingNativeSeekRef.current = null;
         if (Math.abs(v.currentTime - target) > 0.04) {
           v.currentTime = target;
         }
+        setPlaybackState(target);
         if (autoPlay === true && v.paused) {
-          void v.play().catch(() => {});
+          safePlay(v, target);
         }
         return;
       }
 
+      const shouldPlay = autoPlay === "preserve" ? !v.paused || resumeOnLoadRef.current : autoPlay;
       const relTarget = target - streamOffsetRef.current;
-      if (isBufferedTime(v, relTarget)) {
-        if (Math.abs(v.currentTime - relTarget) > 0.04) {
-          v.currentTime = relTarget;
-        }
-        if (autoPlay === true && v.paused) {
-          void v.play().catch(() => {});
+
+      // Already aligned to this stream position (e.g. clicking Play on the currently paused frame)
+      if (!streamSeekingRef.current && v.readyState >= 2 && Math.abs(v.currentTime - relTarget) <= 0.12) {
+        pendingInStreamSeekRef.current = null;
+        setPlaybackState(target);
+        if (shouldPlay && v.paused) {
+          safePlay(v, target);
         }
         return;
       }
 
-      resumeOnLoadRef.current = autoPlay === "preserve" ? !v.paused : autoPlay;
-      streamOffsetRef.current = target;
-      setStreamOffset(target);
-      setStreamSeeking(true);
+      // Only attempt local in-stream seek when strictly inside BOTH seekable & buffered ranges;
+      // verify after seeked (and immediately) so GOP keyframe snaps > 0.35s fall back to exact FFmpeg reload.
+      if (!streamSeekingRef.current && canSeekInStream(v, relTarget)) {
+        pendingInStreamSeekRef.current = { target, relTarget, shouldPlay };
+        v.currentTime = relTarget;
+        if (!v.seeking && Math.abs(v.currentTime - relTarget) > IN_STREAM_SEEK_TOLERANCE_SEC) {
+          reloadStreamAt(target, shouldPlay);
+          return;
+        }
+        if (!v.seeking) {
+          pendingInStreamSeekRef.current = null;
+          setPlaybackState(streamOffsetRef.current + v.currentTime);
+          if (shouldPlay && v.paused) {
+            safePlay(v, target);
+          }
+        }
+        return;
+      }
+
+      reloadStreamAt(target, shouldPlay);
     },
-    [isStreamed]
+    [isStreamed, reloadStreamAt, safePlay, setPlaybackState]
   );
 
   // Apply explicit seek requests from waveform / cue table / description chapter timestamps
   React.useEffect(() => {
     if (!seekRequest) return;
-    seekVideoTo(seekRequest.time, "preserve");
+    seekVideoTo(seekRequest.time, seekRequest.autoPlay ?? "preserve");
   }, [seekRequest, seekVideoTo]);
 
   // Apply Aegisub-style single-cue playback / loop window
@@ -155,26 +237,27 @@ export function VideoPreviewPlayer() {
     let raf = 0;
     const tick = () => {
       const v = videoRef.current;
-      if (v && !v.paused) {
-        const realTime = (isStreamed ? streamOffsetRef.current : 0) + v.currentTime;
-        const win = playWindowRef.current;
-        if (win && realTime >= win.end - 0.025) {
-          if (win.loop) {
-            seekVideoTo(win.start, true);
+      if (!v || v.paused || streamSeekingRef.current || pendingInStreamSeekRef.current) return;
+      const realTime = (isStreamed ? streamOffsetRef.current : 0) + v.currentTime;
+      const win = playWindowRef.current;
+      if (win && realTime >= win.end - 0.025) {
+        if (win.loop) {
+          seekVideoTo(win.start, true);
+          if (!streamSeekingRef.current) {
             setPlaybackState(win.start, undefined, true);
             raf = requestAnimationFrame(tick);
-            return;
           }
-          v.pause();
-          setPlaybackState(win.end, undefined, false);
-          clearPlayWindow();
           return;
         }
-        const reportedDuration =
-          !isStreamed && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : undefined;
-        setPlaybackState(realTime, reportedDuration, true);
-        raf = requestAnimationFrame(tick);
+        v.pause();
+        setPlaybackState(win.end, undefined, false);
+        clearPlayWindow();
+        return;
       }
+      const reportedDuration =
+        !isStreamed && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : undefined;
+      setPlaybackState(realTime, reportedDuration, true);
+      raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
@@ -184,12 +267,20 @@ export function VideoPreviewPlayer() {
     const v = videoRef.current;
     if (!v) return;
     clearPlayWindow();
+    if (streamSeekingRef.current) {
+      resumeOnLoadRef.current = !resumeOnLoadRef.current;
+      return;
+    }
     if (v.paused) {
-      void v.play().catch(() => {});
+      if (isStreamed && v.readyState < 2) {
+        reloadStreamAt(useMonitorStore.getState().currentTime, true);
+        return;
+      }
+      safePlay(v, useMonitorStore.getState().currentTime);
     } else {
       v.pause();
     }
-  }, [clearPlayWindow]);
+  }, [clearPlayWindow, isStreamed, reloadStreamAt, safePlay]);
 
   // Aegisub / CapCut Studio Keyboard Hotkeys for Monitor Subtitles view
   React.useEffect(() => {
@@ -286,7 +377,9 @@ export function VideoPreviewPlayer() {
   }, [cues, currentTime]);
 
   const streamUrl =
-    api && mediaPath ? api.mediaStreamUrl(mediaPath, isStreamed, isStreamed ? streamOffset : 0) : "";
+    api && mediaPath
+      ? api.mediaStreamUrl(mediaPath, isStreamed, isStreamed ? streamOffset : 0, isStreamed ? streamNonce : 0)
+      : "";
 
   const openExternalMpv = async () => {
     if (!api || !mediaPath) return;
@@ -318,11 +411,22 @@ export function VideoPreviewPlayer() {
           ref={videoRef}
           src={streamUrl}
           muted={muted}
-          preload={streamOffset > 0 ? "auto" : "metadata"}
+          preload={streamOffset > 0 || streamNonce > 0 ? "auto" : "metadata"}
           playsInline
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             v.playbackRate = rateRef.current;
+            if (!isStreamed && pendingNativeSeekRef.current) {
+              const pending = pendingNativeSeekRef.current;
+              pendingNativeSeekRef.current = null;
+              v.currentTime = pending.target;
+              setPlaybackState(pending.target, Number.isFinite(v.duration) && v.duration > 0 ? v.duration : undefined, !v.paused);
+              if (pending.autoPlay === true && v.paused) {
+                safePlay(v, pending.target);
+              }
+              return;
+            }
+            if (streamSeekingRef.current) return;
             const realTime = (isStreamed ? streamOffsetRef.current : 0) + v.currentTime;
             const reportedDuration =
               !isStreamed && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : undefined;
@@ -331,31 +435,64 @@ export function VideoPreviewPlayer() {
           onCanPlay={(e) => {
             const v = e.currentTarget;
             v.playbackRate = rateRef.current;
-            if (streamSeeking) setStreamSeeking(false);
+            const wasStreamSeeking = streamSeekingRef.current;
+            if (wasStreamSeeking) {
+              streamSeekingRef.current = false;
+              setStreamSeeking(false);
+            }
+            const realTime = (isStreamed ? streamOffsetRef.current : 0) + v.currentTime;
             if (resumeOnLoadRef.current) {
               resumeOnLoadRef.current = false;
-              void v.play().catch(() => {});
+              safePlay(v, realTime);
+              return;
+            }
+            if (wasStreamSeeking) {
+              setPlaybackState(realTime, undefined, !v.paused);
+            }
+          }}
+          onSeeked={(e) => {
+            const v = e.currentTarget;
+            const pending = pendingInStreamSeekRef.current;
+            if (!pending) return;
+            pendingInStreamSeekRef.current = null;
+            if (Math.abs(v.currentTime - pending.relTarget) > IN_STREAM_SEEK_TOLERANCE_SEC) {
+              reloadStreamAt(pending.target, pending.shouldPlay);
+              return;
+            }
+            const realTime = streamOffsetRef.current + v.currentTime;
+            setPlaybackState(realTime, undefined, !v.paused);
+            if (pending.shouldPlay && v.paused) {
+              safePlay(v, realTime);
             }
           }}
           onPlay={() => {
+            if (streamSeekingRef.current) return;
             const v = videoRef.current;
             const realTime = (isStreamed ? streamOffsetRef.current : 0) + (v?.currentTime || 0);
             setPlaybackState(realTime, undefined, true);
           }}
           onPause={() => {
+            if (streamSeekingRef.current) return;
             const v = videoRef.current;
             const realTime = (isStreamed ? streamOffsetRef.current : 0) + (v?.currentTime || 0);
             setPlaybackState(realTime, undefined, false);
           }}
           onTimeUpdate={(e) => {
+            if (streamSeekingRef.current || pendingInStreamSeekRef.current) return;
             if (!isPlaying) {
               const realTime = (isStreamed ? streamOffsetRef.current : 0) + e.currentTarget.currentTime;
               setPlaybackState(realTime);
             }
           }}
-          onError={() => {
+          onError={(e) => {
+            const errCode = e.currentTarget.error?.code;
+            // Ignore MEDIA_ERR_ABORTED (code 1) emitted when rapidly switching cues/src
+            if (errCode === 1) return;
+            streamSeekingRef.current = false;
+            resumeOnLoadRef.current = false;
+            pendingInStreamSeekRef.current = null;
             setStreamSeeking(false);
-            if (!transcodeFallback) {
+            if (!transcodeFallback && !isStreamed) {
               setTranscodeFallback(true);
             }
           }}

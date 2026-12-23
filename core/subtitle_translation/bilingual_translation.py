@@ -132,7 +132,7 @@ def split_row_events(row, segment, ctx, plan_key):
 
     if len(ranges) == 1:
         disp = display_parts[0] if display_parts else ""
-        return [whole_event(segment, segment.translation, plan_key, display_en=disp)]
+        return [whole_event(segment, target[0], plan_key, display_en=disp)]
     if segment.segment_timing.get("quality") == "pending":
         events = []
         for idx, ((a, b), zh) in enumerate(zip(ranges, target)):

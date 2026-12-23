@@ -42,6 +42,7 @@ export function WaveformTimeline({ compact = false }: { compact?: boolean }) {
   const currentTime = useMonitorStore((s) => s.currentTime);
   const storeDuration = useMonitorStore((s) => s.duration);
   const requestSeek = useMonitorStore((s) => s.requestSeek);
+  const playCueRange = useMonitorStore((s) => s.playCueRange);
   const setSelectedCueUid = useMonitorStore((s) => s.setSelectedCueUid);
   const editCue = useMonitorStore((s) => s.editCue);
 
@@ -521,6 +522,18 @@ export function WaveformTimeline({ compact = false }: { compact?: boolean }) {
     if (hitCue) setSelectedCueUid(hitCue.uid, "timeline");
   };
 
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (hitTestEdge(e.clientX)) return;
+    const rect = canvas.getBoundingClientRect();
+    const t = xToTime(e.clientX - rect.left, rect.width);
+    const hitCue = cues.find((c) => t >= c.start && t <= c.end);
+    if (hitCue) {
+      playCueRange(hitCue.uid, hitCue.start, hitCue.end, false);
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -742,6 +755,7 @@ export function WaveformTimeline({ compact = false }: { compact?: boolean }) {
         ref={canvasRef}
         style={{ height: `${canvasSize.height}px` }}
         onPointerDown={handlePointerDown}
+        onDoubleClick={handleDoubleClick}
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => finishDrag(e.pointerId)}
         onPointerCancel={(e) => finishDrag(e.pointerId)}

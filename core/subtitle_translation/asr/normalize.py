@@ -7,8 +7,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-import pysbd
-
+from ..sentence_segmenter import SpokenTranscriptSegmenter
 from .schema import SegmentTiming, SourceResult, WordTiming
 
 
@@ -198,7 +197,7 @@ def _sentence_char_spans(text: str, language: str) -> list[tuple[int, int]]:
     segmenter = None
     for candidate in (lang, "en"):
         try:
-            segmenter = pysbd.Segmenter(language=candidate, clean=False, char_span=True)
+            segmenter = SpokenTranscriptSegmenter(language=candidate, char_span=True)
             break
         except (ValueError, KeyError):
             continue

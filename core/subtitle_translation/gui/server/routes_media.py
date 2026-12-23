@@ -307,6 +307,7 @@ def stream_media(
     path: str = Query(...),
     transcode: bool = Query(default=False),
     start: float = Query(default=0.0, ge=0.0),
+    _s: int = Query(default=0, ge=0),
 ) -> StreamingResponse:
     """Serve local video/audio with HTTP 206 byte ranges or FFmpeg fMP4 fallback."""
     st = _state(request)

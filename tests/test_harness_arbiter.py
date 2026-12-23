@@ -558,16 +558,16 @@ class HarnessArbiterTests(unittest.TestCase):
             (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
             self.assertTrue(run_commit_review(job_dir)["ok"])
 
-            # Uncleaned display + unbalanced Chinese brackets + very long Chinese event -> ok=True with warnings
+            # Uncleaned display + unbalanced/double corner brackets + trailing punctuation + very long Chinese event -> ok=True with warnings
             (job_dir / "out" / "subtitles_part_001.json").write_text(
                 json.dumps(
                     {
                         "items": [
                             {
                                 "id": 1,
-                                "zh": "「大多数人在 r/antiwork 发了关于那句引语的超级长而且没有闭合括号的一整句话用来测试超长分屏告警",
+                                "zh": "「大多数人在 r/antiwork 发了关于『那句引语』的超级长而且没有闭合括号的一整句话用来测试超长分屏告警。",
                                 "source_parts": ['Well, Most people posted on r slash anti-work about the the "quote.'],
-                                "target_parts": ["「大多数人在 r/antiwork 发了关于那句引语的超级长而且没有闭合括号的一整句话用来测试超长分屏告警"],
+                                "target_parts": ["「大多数人在 r/antiwork 发了关于『那句引语』的超级长而且没有闭合括号的一整句话用来测试超长分屏告警。"],
                             }
                         ]
                     },
@@ -583,6 +583,8 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertIn("mid_sentence_cap_in_display", codes)
             self.assertIn("unbalanced_quotes_in_display", codes)
             self.assertIn("unbalanced_zh_brackets", codes)
+            self.assertIn("double_corner_brackets_in_zh", codes)
+            self.assertIn("trailing_zh_punctuation", codes)
             self.assertIn("overlong_target_event", codes)
 
             # Fix via display_source_parts + balanced concise Chinese -> zero quality_warnings
@@ -592,7 +594,7 @@ class HarnessArbiterTests(unittest.TestCase):
                         "items": [
                             {
                                 "id": 1,
-                                "zh": "「大多数人在 r/antiwork 发了那句引语」",
+                                "zh": "「大多数人在 r/antiwork 发了那句引语」。",
                                 "source_parts": ['Well, Most people posted on r slash anti-work about the the "quote.'],
                                 "display_source_parts": ['Well, most people posted on r/antiwork about the "quote."'],
                                 "target_parts": ["「大多数人在 r/antiwork 发了那句引语」"],
@@ -606,6 +608,16 @@ class HarnessArbiterTests(unittest.TestCase):
             clean = run_verify_bundle(job_dir)
             self.assertTrue(clean["ok"])
             self.assertNotIn("quality_warnings", clean)
+
+            # Verify single-part import preserves clean target_parts[0] rather than overwriting with prose zh
+            ctx = t.TranscriptContext.from_json(str(source_path), source_lang="en", target_lang="zh")
+            imported = import_verified_bundle(
+                job_dir,
+                t.load_transcript(str(source_path)),
+                ctx,
+                {"provider": "deepseek", "model": "deepseek-v4-pro"},
+            )
+            self.assertEqual(imported.transcript.segments[0].split_events[0].zh, "「大多数人在 r/antiwork 发了那句引语」")
 
 
 if __name__ == "__main__":

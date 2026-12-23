@@ -67,10 +67,11 @@ export class SubFlowApiClient {
     return parsed as T;
   }
 
-  mediaStreamUrl(filePath: string, transcode = false, start = 0): string {
+  mediaStreamUrl(filePath: string, transcode = false, start = 0, nonce = 0): string {
     const qs = new URLSearchParams({ path: filePath, token: this.token });
     if (transcode) qs.set("transcode", "1");
     if (start > 0.05) qs.set("start", start.toFixed(3));
+    if (transcode && nonce > 0) qs.set("_s", String(nonce));
     return `${this.baseUrl}/api/media/stream?${qs.toString()}`;
   }
 

@@ -724,7 +724,7 @@ class V4ServerTests(unittest.TestCase):
                 self.assertEqual(done_session["status"], "succeeded")
                 self.assertTrue(any("@openai/codex" in line for line in done_session["logs"]))
                 self.assertEqual(len(captured_cmds), 1)
-                self.assertEqual(captured_cmds[0][-3:], ["install", "-g", "@openai/codex"])
+                self.assertEqual(captured_cmds[0][-3:], ["install", "-g", "@openai/codex@latest"])
 
 
 if __name__ == "__main__":

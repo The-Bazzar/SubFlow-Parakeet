@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _NODE_VER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
-_INSTALL_TIMEOUT_SEC = 300.0
+_INSTALL_TIMEOUT_SEC = 480.0
 _MAX_LOG_LINES = 140
 
 _PROVIDER_INSTALL_META: dict[str, dict[str, Any]] = {
@@ -168,7 +168,7 @@ def _build_manual_commands(provider: str, plat: str) -> list[dict[str, str]]:
         return [{"label": "官方 Shell 安装脚本", "command": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}]
 
     if provider == "codex":
-        cmds = [{"label": "npm 全局安装（推荐）", "command": "npm install -g @openai/codex"}]
+        cmds = [{"label": "npm 全局安装（推荐）", "command": "npm install -g @openai/codex@latest"}]
         if plat == "windows":
             cmds.append(
                 {
@@ -185,7 +185,7 @@ def _build_manual_commands(provider: str, plat: str) -> list[dict[str, str]]:
 
     # deepseek
     return [
-        {"label": "npm 全局安装（推荐，需 Node.js 24+）", "command": "npm install -g @deepseek-ai/dsh"},
+        {"label": "npm 全局安装（推荐，需 Node.js 24+）", "command": "npm install -g @deepseek-ai/dsh@latest"},
         {"label": "验证安装版本", "command": "dsh --version"},
     ]
 
@@ -274,9 +274,10 @@ def inspect_harness_install_guide(
             }
         )
         pkg = str(meta["package_name"])
+        pkg_spec = f"{pkg}@latest"
         can_auto_install = bool(npm_ok and npm_exe)
         auto_install_label = f"一键安装 {pkg}" if not account_info["installed"] else f"通过 npm 更新 {pkg}"
-        auto_install_cmd_display = f"npm install -g {pkg}"
+        auto_install_cmd_display = f"npm install -g {pkg_spec}"
         if not can_auto_install:
             auto_install_blocked_reason = "请先安装 Node.js / npm，再点击一键安装或使用下方官方脚本"
     else:
@@ -479,10 +480,11 @@ class HarnessInstallManager:
 
                 if meta["package_name"] and npm_exe:
                     pkg = str(meta["package_name"])
-                    cmd = [*normalize_cli_command(npm_exe), "install", "-g", pkg]
+                    pkg_spec = f"{pkg}@latest"
+                    cmd = [*normalize_cli_command(npm_exe), "install", "-g", pkg_spec]
                     with self._lock:
-                        session.message = f"正在通过 npm 安装 {pkg}..."
-                    _append_log(f"$ npm install -g {pkg}")
+                        session.message = f"正在通过 npm 安装 {pkg_spec}..."
+                    _append_log(f"$ npm install -g {pkg_spec}")
                 else:
                     script_url = str(meta["script_url_win"] if plat == "windows" else meta["script_url_posix"])
                     suffix = ".ps1" if plat == "windows" else ".sh"

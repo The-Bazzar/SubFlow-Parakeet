@@ -371,6 +371,7 @@ export interface HarnessInstallGuide {
   docs_url: string;
   path_env_key: string;
   configured_path?: string;
+  auto_detected_path?: string | null;
   platform: "windows" | "macos" | "linux";
   installed: boolean;
   executable?: string | null;

@@ -712,6 +712,26 @@ class V4ServerTests(unittest.TestCase):
             self.assertEqual(ds_res.json()["package_name"], "@deepseek-ai/dsh")
             self.assertEqual(ds_res.json()["auth_step"]["env_key"], "DEEPSEEK_API_KEY")
 
+            # Quoted Windows paths with spaces round-trip cleanly without doubling backslashes
+            spaced_win_path = r"C:\Users\Demo User\Program Files\demo cli.exe"
+            put_env = client.put(
+                "/api/config/env",
+                json={"updates": {"DSH_PATH": spaced_win_path}},
+                headers=self.headers,
+            )
+            self.assertEqual(put_env.status_code, 200)
+            self.assertEqual(put_env.json()["values"]["DSH_PATH"], spaced_win_path)
+            # Re-saving preserves exact single backslashes
+            put_env2 = client.put(
+                "/api/config/env",
+                json={"updates": {"HARNESS_EFFORT": "high"}},
+                headers=self.headers,
+            )
+            self.assertEqual(put_env2.status_code, 200)
+            self.assertEqual(put_env2.json()["values"]["DSH_PATH"], spaced_win_path)
+            # Reset DSH_PATH back to empty
+            client.put("/api/config/env", json={"updates": {"DSH_PATH": ""}}, headers=self.headers)
+
             captured_cmds: list[list[str]] = []
 
             def _fake_popen(cmd: list[str], **_kwargs: object) -> _FakeInstallProc:

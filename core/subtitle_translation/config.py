@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -82,6 +83,18 @@ def resolve_positive_int(values: Mapping[str, str], key: str, default: int) -> i
     return parsed
 
 
+_DOUBLE_QUOTED_UNESCAPE_RE = re.compile(r'\\(["\\])')
+
+
+def _unquote_env_value(raw_value: str) -> str:
+    trimmed = raw_value.strip()
+    if len(trimmed) >= 2 and trimmed[0] == '"' and trimmed[-1] == '"':
+        return _DOUBLE_QUOTED_UNESCAPE_RE.sub(r"\1", trimmed[1:-1])
+    if len(trimmed) >= 2 and trimmed[0] == "'" and trimmed[-1] == "'":
+        return trimmed[1:-1]
+    return trimmed
+
+
 def _read_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     if not path.is_file():
@@ -92,7 +105,7 @@ def _read_env_file(path: Path) -> dict[str, str]:
             continue
         key, value = stripped.split("=", 1)
         key = key.strip()
-        value = value.strip().strip('"').strip("'")
+        value = _unquote_env_value(value)
         if key and key not in values:
             values[key] = value
     return values

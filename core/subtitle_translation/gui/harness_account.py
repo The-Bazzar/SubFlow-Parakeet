@@ -236,6 +236,21 @@ def _resolve_provider_launcher(config: ProjectConfig, provider: str) -> tuple[st
             "",
         )
     except ValueError:
+        path_key = (
+            ("AGY_PATH_WIN" if os.name == "nt" else "AGY_PATH_LINUX")
+            if provider == "antigravity"
+            else ("CODEX_PATH" if provider == "codex" else "DSH_PATH")
+        )
+        configured = config.get(path_key, "").strip() or (
+            config.get("AGY_PATH", "").strip() if provider == "antigravity" else ""
+        )
+        if configured:
+            return (
+                None,
+                [],
+                {},
+                f".env 中的自定义路径 {path_key} 无效，已阻止自动探测；请在安装向导中清除自定义路径",
+            )
         return None, [], {}, f"未检测到 {_DISPLAY_NAMES[provider]} 可执行文件，请先安装或配置路径"
 
 

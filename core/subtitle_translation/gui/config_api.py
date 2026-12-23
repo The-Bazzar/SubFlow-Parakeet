@@ -21,6 +21,7 @@ from ..artifacts import atomic_write_json, atomic_write_text, read_json_object
 from ..config import (
     ProjectConfig,
     _read_env_file,
+    _unquote_env_value,
     resolve_asr_engine,
     resolve_harness_provider,
     resolve_mfa_backend,
@@ -523,7 +524,7 @@ def save_env_values(
             key, val = stripped.split("=", 1)
             key = key.strip()
             if key and key not in parsed:
-                parsed[key] = val.strip().strip('"').strip("'")
+                parsed[key] = _unquote_env_value(val)
         errors = validate_env_updates(parsed)
         if errors:
             raise ValueError(json.dumps(errors, ensure_ascii=False))

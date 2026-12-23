@@ -67,26 +67,30 @@ export function HarnessInstallWizard({ onEnvUpdated }: HarnessInstallWizardProps
   }, [open, initialProvider]);
 
   const fetchGuide = React.useCallback(
-    async (prov: string) => {
+    async (prov: string, syncAccount = false) => {
       if (!api) return;
       setLoading(true);
       try {
         const res = await api.getHarnessInstallGuide(prov);
         setGuides((prev) => ({ ...prev, [prov]: res }));
+        if (syncAccount) {
+          await refreshHarnessAccount(prov, { includeModels: true, refresh: true });
+          void refreshHealth();
+        }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
     },
-    [api]
+    [api, refreshHarnessAccount, refreshHealth]
   );
 
   React.useEffect(() => {
     if (!open) return;
     setApiKeyInput("");
     setAuthCode("");
-    void fetchGuide(selected);
+    void fetchGuide(selected, true);
   }, [open, selected, fetchGuide, harnessInstallTick]);
 
   // Refresh guide when auth finishes inside wizard
@@ -108,10 +112,10 @@ export function HarnessInstallWizard({ onEnvUpdated }: HarnessInstallWizardProps
   }, [liveInstallSession?.logs?.length]);
 
   const guide = guides[selected];
-  const installed = liveAccount ? liveAccount.installed : Boolean(guide?.installed);
-  const authenticated = liveAccount ? liveAccount.authenticated : Boolean(guide?.authenticated);
-  const versionText = liveAccount?.version || guide?.version || "";
-  const executablePath = liveAccount?.executable || guide?.executable || "";
+  const installed = guide ? Boolean(guide.installed) : Boolean(liveAccount?.installed);
+  const authenticated = guide ? Boolean(guide.authenticated || liveAccount?.authenticated) : Boolean(liveAccount?.authenticated);
+  const versionText = guide?.version || liveAccount?.version || "";
+  const executablePath = guide?.executable || liveAccount?.executable || "";
   const isInstalling = liveInstallSession?.status === "running";
   const isAuthActive = liveAuthSession?.status === "running" || liveAuthSession?.status === "waiting_code";
   const allPrereqsOk = Boolean(guide && guide.prereqs.every((p) => p.ok));
@@ -157,12 +161,21 @@ export function HarnessInstallWizard({ onEnvUpdated }: HarnessInstallWizardProps
       const updates = { [guide.path_env_key]: picked };
       await api.saveEnvConfig({ updates });
       onEnvUpdated?.(updates);
-      await Promise.all([
-        fetchGuide(selected),
-        refreshHarnessAccount(selected, { includeModels: selected === "antigravity", refresh: true }),
-      ]);
-      void refreshHealth();
+      await fetchGuide(selected, true);
       toast.success(`已将 ${guide.path_env_key} 设为指定路径并重新检测`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClearCustomPath = async () => {
+    if (!api || !guide) return;
+    try {
+      const updates = { [guide.path_env_key]: "" };
+      await api.saveEnvConfig({ updates });
+      onEnvUpdated?.(updates);
+      await fetchGuide(selected, true);
+      toast.success(`已清除 ${guide.path_env_key} 自定义覆盖，改为自动探测系统 CLI`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -314,7 +327,7 @@ export function HarnessInstallWizard({ onEnvUpdated }: HarnessInstallWizardProps
                     variant="ghost"
                     size="xs"
                     disabled={loading}
-                    onClick={() => void fetchGuide(selected)}
+                    onClick={() => void fetchGuide(selected, true)}
                   >
                     <RefreshCw className={cn("size-3.5", loading ? "animate-spin" : "")} />
                     重新检测
@@ -446,7 +459,35 @@ export function HarnessInstallWizard({ onEnvUpdated }: HarnessInstallWizardProps
                     <FolderSearch className="size-3.5" />
                     已安装？选择可执行文件
                   </Button>
+
+                  {guide.configured_path ? (
+                    <Button variant="ghost" size="sm" onClick={() => void handleClearCustomPath()}>
+                      <X className="size-3.5" />
+                      清除自定义路径
+                    </Button>
+                  ) : null}
                 </div>
+
+                {guide.configured_path && !installed ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/40 bg-warn-soft/50 px-3 py-2 text-xs">
+                    <div className="min-w-0 flex-1 text-ink">
+                      <div className="font-medium">
+                        检测到 .env 中配置了失效的自定义路径 <code className="font-mono">{guide.path_env_key}</code>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-ink-muted" title={guide.configured_path}>
+                        当前值：{guide.configured_path}
+                      </div>
+                      {guide.auto_detected_path ? (
+                        <div className="mt-0.5 truncate text-[11px] text-ok">
+                          本机已检测到可用 CLI：{guide.auto_detected_path}
+                        </div>
+                      ) : null}
+                    </div>
+                    <Button variant="tonal" size="xs" onClick={() => void handleClearCustomPath()}>
+                      清除覆盖并自动探测
+                    </Button>
+                  </div>
+                ) : null}
 
                 {!guide.can_auto_install && guide.auto_install_blocked_reason ? (
                   <div className="text-xs text-warn">{guide.auto_install_blocked_reason}</div>

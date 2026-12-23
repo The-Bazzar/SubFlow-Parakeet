@@ -23,7 +23,11 @@ from typing import Any, Callable
 
 from ..config import ProjectConfig
 from ..harness.adapter import is_placeholder_api_key, normalize_cli_command, sanitized_subprocess_env
+from ..harness.antigravity import resolve_agy_executable
+from ..harness.codex import resolve_codex_executable
+from ..harness.deepseek import resolve_dsh_executable
 from ..process import _windows_creationflags, capture_command, terminate_process_tree
+from . import config_api
 from .harness_account import inspect_harness_account, normalize_harness_provider
 from .tool_updater import USER_AGENT, active_proxy_from_env
 
@@ -311,6 +315,24 @@ def inspect_harness_install_guide(
         env_key_configured = bool(raw_val and not is_placeholder_api_key(raw_val))
 
     path_env_key = meta["path_env_win"] if plat == "windows" else meta["path_env_posix"]
+    configured_path = config.get(path_env_key, "").strip()
+    auto_detected_path: str | None = None
+    if configured_path and not account_info["installed"]:
+        clean_values = {
+            k: v
+            for k, v in config.values.items()
+            if k not in {path_env_key, "AGY_PATH"}
+        }
+        probe_cfg = ProjectConfig(config.project_dir, clean_values, config.invocation_dir)
+        try:
+            if canonical == "antigravity":
+                auto_detected_path = resolve_agy_executable(probe_cfg)
+            elif canonical == "codex":
+                auto_detected_path = resolve_codex_executable(probe_cfg)
+            else:
+                auto_detected_path = resolve_dsh_executable(probe_cfg)
+        except ValueError:
+            auto_detected_path = None
 
     return {
         "provider": canonical,
@@ -319,7 +341,8 @@ def inspect_harness_install_guide(
         "package_name": meta["package_name"],
         "docs_url": meta["docs_url"],
         "path_env_key": path_env_key,
-        "configured_path": config.get(path_env_key, "").strip(),
+        "configured_path": configured_path,
+        "auto_detected_path": auto_detected_path,
         "platform": plat,
         "installed": account_info["installed"],
         "executable": account_info["executable"],
@@ -552,6 +575,14 @@ class HarnessInstallManager:
                         session.status = "cancelled"
                         session.message = "已取消安装"
                     elif rc == 0:
+                        # Clear any stale invalid custom path override in .env so the freshly installed CLI is picked up immediately
+                        path_key = meta["path_env_win"] if plat == "windows" else meta["path_env_posix"]
+                        if config.get(path_key, "").strip():
+                            fresh_probe = inspect_harness_account(project_dir, workspace_dir, canonical, include_models=False)
+                            if not fresh_probe["installed"]:
+                                with contextlib.suppress(OSError, ValueError):
+                                    config_api.save_env_values(project_dir, updates={path_key: ""})
+                                    _append_log(f"[Config] 已自动清除失效的 {path_key} 自定义覆盖，改为自动探测")
                         session.status = "succeeded"
                         session.message = f"{meta['display_name']} 安装完成，正在刷新检测..."
                     elif rc == 124:

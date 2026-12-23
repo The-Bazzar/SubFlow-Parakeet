@@ -37,6 +37,7 @@ SPLIT_PROMPT_FALLBACK = """Style preference:
 - Keep every split event readable as a complete thought.
 - For the source-language array, split by copying exact contiguous spans from the input source text. Do not correct, remove, add, or paraphrase source-language words.
 - Avoid splitting names, fixed terms, quoted titles, or tightly bound phrases.
+- Avoid overusing em-dashes (`——` / `—`): split parentheticals, appositives, and explanations into natural flowing clauses instead of chaining dashes.
 - Preserve or adjust punctuation according to Netflix Timed Text conventions for ${TARGET_LANG}; for Simplified Chinese / zh-Hans / zh-CN, avoid commas and periods."""
 
 SPLIT_PROTOCOL = """SUBTITLE SPLIT (the style preference above is authoritative):

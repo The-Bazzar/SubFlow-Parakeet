@@ -3526,7 +3526,7 @@ def main(argv: Sequence[str] | None = None, *, admission_guard=None, stage_overr
         args.semantic_backend = resolve_semantic_backend(env)
         if args.semantic_backend == "harness":
             resolve_positive_int(env, "HARNESS_TIMEOUT", 1800)
-            resolve_positive_int(env, "HARNESS_SENTENCE_PART_SIZE", 100)
+            resolve_positive_int(env, "HARNESS_SENTENCE_PART_SIZE", 40)
             resolve_positive_int(env, "HARNESS_MAX_CONCURRENCY", 1)
         args.batch_size = int(env.get("TRANSLATE_BATCH_SIZE", "20") or "20")
         args.scene_threshold = float(env.get("SCENE_THRESHOLD", "0.15") or "0.15")

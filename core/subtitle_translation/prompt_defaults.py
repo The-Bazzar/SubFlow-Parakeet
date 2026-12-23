@@ -66,13 +66,19 @@ Rules:
 - Translate each item object to natural, fluent ${TARGET_LANG} subtitles.
 - The input items are complete transcript sentences/segments, not subtitle fragments.
 - Preserve meaning and tone. Do not omit, merge, split, or add items.
+- Judge inter-clause logic before picking connectors/function words, use natural target verbs and concrete imagery, complete dangling elliptical predicates when needed, and avoid overusing em-dashes (`——` / `—`).
+- For titles, catchphrases, or puns, weigh 2–3 constrained candidates before choosing the sharpest one.
 - Keep proper nouns, brand names, and technical terms in original form unless a standard ${TARGET_LANG} translation exists.
 - Follow natural subtitle formatting for ${TARGET_LANG}."""
 
 _PROOFREAD_PROMPT_FALLBACK = """Review only the ${TARGET_LANG} subtitle translation against the frozen ${SOURCE_LANG} source.
 Fix clear mistranslations, omissions, unsupported additions and terminology errors.
 Keep already-correct natural wording. Avoid cosmetic rewrites, unnecessary filler
-or expansions that make short subtitles harder to read. Preserve jokes and tone.
+or expansions that make short subtitles harder to read. When a line reads stiffly or
+feels anchored to source syntax (wrong small connectors, stiff collocations, dangling
+omissions, or em-dash overuse), step back from the draft, re-express the meaning freshly
+as natural spoken ${TARGET_LANG}, and back-check facts, subjects, and qualifiers against
+the source. Preserve jokes and tone.
 Do not edit source text, event IDs, event count or timing. If uncertain, retain
 the existing translation. Follow the full glossary and target subtitle style."""
 
@@ -112,7 +118,7 @@ _GLOSSARY_PROMPT_FALLBACK = """You are a terminology expert. Build a rigorous gl
 Glossary core:
 - Background: identify the real topic, domain, works, people, and context in ${TARGET_LANG}.
 - Core terminology: source term, corrected form if ASR is likely wrong, recommended ${TARGET_LANG} translation, and concise rationale.
-- Tone: practical guidance for preserving speaker attitude and register in ${TARGET_LANG}.
+- Tone: practical guidance for preserving speaker attitude and register in ${TARGET_LANG}; for titles, recurring catchphrases, or wordplay/puns, note 2–3 constrained candidate renderings with tone notes and mark the preferred choice.
 - Key arguments: only the claims needed to keep translation choices consistent.
 
 Evidence rules:

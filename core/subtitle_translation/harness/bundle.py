@@ -16,7 +16,7 @@ from ..source_review import SourceUnit, validate_units
 
 BUNDLE_SCHEMA = 1
 JOB_MANIFEST_NAME = "job_manifest.json"
-DEFAULT_SENTENCE_PART_SIZE = 100
+DEFAULT_SENTENCE_PART_SIZE = 40
 
 
 def _normalized_relpath(root: Path, path: Path) -> str:
@@ -171,8 +171,9 @@ def render_task_markdown(
 ### 中文本位与去翻译腔硬红线（每条字幕必守）
 - **先写自然中文，再配分片**：`zh` 整句必须先按成熟中文口语语序自然表达，禁止为了凑 `source_parts` 对齐而把 `zh` 写成英文倒装句。
 - **消除欧化结构**：禁止机械直译英文后置定语、后置时间/原因/条件状语（如「他在2019年被捕 / 在警方发现证据之后 / 在一台废弃十年的服务器上」）；拆分时改用**中文顺译流水句**（如「2019年他落网了 / 当时警方挖出了关键证据 / 而那台服务器其实早就荒废了十年」），既贴合说话时间线，又完全像母语者口播。
+- **小词逻辑、画面与语义自检**：`and / while / so / only to` 等虚词按真实句间逻辑重选中文小词（转折不硬翻「还」）；补实英文悬空省略（忌干瘪的「便已足够」），避免「以 + 名词 + 同义动词」叠床架屋、多成语连缀作定语及字面违和画面（如 `满身肥皂` → `满身肥皂泡`）；标题与核心双关先在内部比选 2–3 个候选再定稿。
 - **杜绝翻译腔高频词**：警惕多余的「被」「进行」「该」「其」「以及」「使得」「有着」「位于」「……的……的……」「对于……而言」「作为一个……」「通过……来……」。
-- **标点规范**：中文全角、英文/数字半角、引号用直角引号「」，省略号用单字符 `…`，**删除每条字幕末尾逗号和句号**。
+- **标点规范**：中文全角、英文/数字半角、引号用直角引号「」，省略号用单字符 `…`，**严控破折号「——」（仅限话语突然打断，解释/插入语改用自然停顿或拆短句）**，**删除每条字幕末尾逗号和句号**。
 """
         if target_lang_code == "zh"
         else ""
@@ -181,14 +182,14 @@ def render_task_markdown(
     proofread_step = (
         f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
 Before running `verify-bundle`, read `input/prompts/proofread_prompt.md` and do a dedicated **read-through and bilingual back-check** of every `out/subtitles_part_*.json`:
-1. Read `target_parts` (or `{target_lang_code}`) sequentially like a native viewer watching the video **without looking at English syntax**, and distinguish three cases: **translation errors** (mistranslation, omission, unsupported addition, shifted negation/scope/epistemic modality — MUST fix), **expression issues** (stiff/inverted syntax, translationese, unclear referent, broken pacing — fix when genuinely improved), and **pure preference** (keep already-accurate, natural lines; do not ban words mechanically when natural in context).
-2. **Back-check every substantive target rewrite against the source** so polishing never alters facts, subjects/objects, negation, certainty boundaries (`allegedly`/`might`/`unconfirmed`), glossary terms, or comedic/reveal timing.
+1. Read `target_parts` (or `{target_lang_code}`) sequentially like a native viewer watching the video **without looking at English syntax**, and distinguish three cases: **translation errors** (mistranslation, omission, unsupported addition, shifted negation/scope/epistemic modality — MUST fix), **expression issues** (stiff/inverted syntax, misleading small words/connectors, translationese, dangling omissions, unnatural literal imagery, em-dash overuse, unclear referent, broken pacing — fix when genuinely improved), and **pure preference** (keep already-accurate, natural lines; do not ban words mechanically when natural in context).
+2. **Anti-anchoring rewrite & source back-check**: when a line reads stiffly or feels contaminated by source syntax/connectors/em-dashes, **do not patch word-by-word on top of the draft** — set the draft aside, re-express the meaning freshly as natural spoken {target_lang_name}, then **back-check every substantive target rewrite against the source** so polishing never alters facts, subjects/objects, negation, certainty boundaries (`allegedly`/`might`/`unconfirmed`), glossary terms, or comedic/reveal timing.
 3. **Sync source display track when needed**: if you notice a residual source punctuation, capitalization, spoken-symbol (`r slash X` -> `r/X`), or unmistakable ASR typo that the target line already got right, set optional `"display_source_parts"` (matching `len(source_parts)`) instead of editing `source_parts`.
 4. Never modify `source_parts` during polish; keep `len(target_parts) == len(source_parts)` and ensure `{target_lang_code}` stays consistent with the polished `target_parts`.
 """
         if has_proofread_prompt
         else f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
-Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at source syntax, fix genuine translation errors and stiff/inverted phrasing (keeping already-natural lines intact), back-check substantive edits against the source so facts/modality/timing never drift, and use optional `"display_source_parts"` if any source line still has residual punctuation/casing/ASR display glitches while keeping `source_parts` untouched.
+Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at source syntax, fix genuine translation errors and stiff/inverted phrasing (when a line feels anchored to source syntax or overuses em-dashes, set the draft aside and rewrite freshly in natural spoken {target_lang_name} rather than patching word-by-word, while keeping already-natural lines intact), back-check substantive edits against the source so facts/modality/timing never drift, and use optional `"display_source_parts"` if any source line still has residual punctuation/casing/ASR display glitches while keeping `source_parts` untouched.
 """
     )
 
@@ -222,7 +223,7 @@ You are responsible for the complete semantic translation workflow inside this i
 {phase_one}
 ## Phase 2: Translation, Subtitle Splitting, and Metadata
 1. Right as you begin Phase 2 (after `commit-review` succeeds), **re-read** `input/prompts/translate_prompt.md`, `input/prompts/split_prompt.md`, and `out/glossary.md` (if present) so all style, splitting, and punctuation rules are fresh at the top of your working context.
-{zh_style_guard}2. Process frozen sentence chunks **one part at a time** (do NOT bulk-read every `work/sentences_part_*.json` upfront before writing `out/subtitles_part_001.json`): read `work/sentences_part_001.json` -> write `out/subtitles_part_001.json`, then read `work/sentences_part_002.json` -> write `out/subtitles_part_002.json`, and repeat until all parts are complete.
+{zh_style_guard}2. Process frozen sentence chunks **one part at a time** (do NOT bulk-read every `work/sentences_part_*.json` upfront before writing `out/subtitles_part_001.json`): read `work/sentences_part_001.json` -> write `out/subtitles_part_001.json`, then read `work/sentences_part_002.json` -> write `out/subtitles_part_002.json`, and repeat until all parts are complete. If there are more than 3 parts, briefly re-check the core rules in `input/prompts/translate_prompt.md` and `out/glossary.md` every 3 parts so style discipline never decays in later chunks.
 3. For each `work/sentences_part_NNN.json`, write the matching `out/subtitles_part_NNN.json`:
 {subtitle_item_schema}
 {metadata_section}

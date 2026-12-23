@@ -686,7 +686,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         args.semantic_backend = resolve_semantic_backend(project_environment)
         if args.semantic_backend == "harness":
             resolve_positive_int(project_environment, "HARNESS_TIMEOUT", 1800)
-            resolve_positive_int(project_environment, "HARNESS_SENTENCE_PART_SIZE", 100)
+            resolve_positive_int(project_environment, "HARNESS_SENTENCE_PART_SIZE", 40)
             resolve_positive_int(project_environment, "HARNESS_MAX_CONCURRENCY", 1)
         validate_log_level(project_environment.get("LOG_LEVEL", "INFO"))
     except ValueError as error:

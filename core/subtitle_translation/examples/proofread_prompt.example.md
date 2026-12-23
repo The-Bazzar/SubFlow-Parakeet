@@ -15,6 +15,8 @@ Fix any errors found.
 Step 2 — Check the ${TARGET_LANG} translation against the corrected source:
 - Fix mistranslations, omissions, or added content
 - Improve awkward phrasing — read fluently as spoken subtitles
+- Fix misleading small words/connectors, stiff collocations, dangling omissions, unnatural literal imagery, and em-dash overuse (`——` / `—`)
+- When a target line reads stiffly or feels anchored to source syntax, do not patch word-by-word on top of the draft — step back, re-express the source meaning freshly as natural spoken ${TARGET_LANG}, then back-check facts, subjects, negation, and qualifiers against the source
 - Fix tone mismatches — register must match the original
 - Enforce Netflix Timed Text punctuation conventions for ${TARGET_LANG}
 - Remove sentence-final commas or periods when the target-language Netflix guide disallows them

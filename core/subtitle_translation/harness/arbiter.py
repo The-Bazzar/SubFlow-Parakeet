@@ -60,6 +60,9 @@ _WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
 _ZH_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("「", "」"), ("《", "》"), ("（", "）"))
 _ZH_TRAILING_BAD_PUNC_RE = re.compile(r"[。，,]+(?=[」』》）\"'”’\s]*$)")
 _MAX_ZH_EVENT_CHARS = 30
+_MIN_ZH_EM_DASH_SENTENCES = 10
+_MIN_ZH_EM_DASH_COUNT = 4
+_MAX_ZH_EM_DASH_RATIO = 0.08
 
 
 def lint_bundle_deliverables(
@@ -74,6 +77,8 @@ def lint_bundle_deliverables(
     check_en = (source_lang_code or "").strip().lower().startswith("en")
     check_zh = (target_lang_code or "").strip().lower().startswith("zh")
     total_en_quotes = 0
+    zh_sentence_count = 0
+    zh_em_dash_sentences = 0
 
     for sid in sorted(parsed_rows):
         row = parsed_rows[sid]
@@ -119,6 +124,19 @@ def lint_bundle_deliverables(
             whole = str(row.get("whole") or "")
             target_parts = [str(p) for p in (row.get("target_parts") or [])]
             zh_texts = target_parts if target_parts else ([whole] if whole else [])
+            if zh_texts:
+                zh_sentence_count += 1
+                em_dash_total = sum(z.count("——") for z in zh_texts)
+                if em_dash_total > 0:
+                    zh_em_dash_sentences += 1
+                if em_dash_total >= 2:
+                    warnings.append(
+                        {
+                            "code": "paired_em_dash_in_zh",
+                            "sentence_id": sid,
+                            "message": f"Sentence #{sid} Chinese subtitle uses multiple em-dashes (—— x{em_dash_total}); prefer natural clause breaks over parenthetical dashes",
+                        }
+                    )
             for left, right in _ZH_BRACKET_PAIRS:
                 if whole.count(left) != whole.count(right):
                     warnings.append(
@@ -161,6 +179,23 @@ def lint_bundle_deliverables(
                         }
                     )
                     break
+
+    if (
+        check_zh
+        and zh_sentence_count >= _MIN_ZH_EM_DASH_SENTENCES
+        and zh_em_dash_sentences >= _MIN_ZH_EM_DASH_COUNT
+        and (zh_em_dash_sentences / zh_sentence_count) >= _MAX_ZH_EM_DASH_RATIO
+    ):
+        pct = int(round((zh_em_dash_sentences / zh_sentence_count) * 100))
+        warnings.append(
+            {
+                "code": "excessive_em_dash_in_zh",
+                "message": (
+                    f"Chinese subtitles overuse em-dashes (—— appears in {zh_em_dash_sentences}/"
+                    f"{zh_sentence_count} sentences, {pct}%); reserve —— for abrupt interruptions"
+                ),
+            }
+        )
 
     if check_en and total_en_quotes % 2 == 1:
         warnings.append(

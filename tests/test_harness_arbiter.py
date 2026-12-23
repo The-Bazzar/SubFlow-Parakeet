@@ -10,11 +10,16 @@ from subtitle_translation import cli
 from subtitle_translation.chapters import Chapter
 from subtitle_translation.harness.arbiter import (
     import_verified_bundle,
+    lint_bundle_deliverables,
     run_commit_review,
     run_verify_bundle,
     write_translated_metadata,
 )
-from subtitle_translation.harness.bundle import prepare_job_bundle, verify_input_integrity
+from subtitle_translation.harness.bundle import (
+    DEFAULT_SENTENCE_PART_SIZE,
+    prepare_job_bundle,
+    verify_input_integrity,
+)
 from subtitle_translation.source_review import SourceUnit, load_review
 
 
@@ -618,6 +623,84 @@ class HarnessArbiterTests(unittest.TestCase):
                 {"provider": "deepseek", "model": "deepseek-v4-pro"},
             )
             self.assertEqual(imported.transcript.segments[0].split_events[0].zh, "「大多数人在 r/antiwork 发了那句引语」")
+
+    def test_zh_em_dash_lint_and_prompt_freshness_defaults(self):
+        self.assertEqual(DEFAULT_SENTENCE_PART_SIZE, 40)
+
+        # Single legitimate abrupt interruption does not trigger em-dash warnings.
+        single_cut = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "等一下——你刚才说什么",
+                    "source_parts": ["Wait—what did you just say?"],
+                    "target_parts": ["等一下——你刚才说什么"],
+                }
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual([w["code"] for w in single_cut], [])
+
+        # Paired parenthetical em-dashes in one sentence trigger paired_em_dash_in_zh.
+        paired = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "这件事——说实话——挺离谱的",
+                    "source_parts": ["This thing, honestly, is pretty absurd."],
+                    "target_parts": ["这件事——说实话——挺离谱的"],
+                }
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertIn("paired_em_dash_in_zh", {w["code"] for w in paired})
+
+        # Excessive bundle-wide em-dash density (>=10 sentences, >=4 and >=8%) triggers excessive_em_dash_in_zh.
+        many_rows = {}
+        for sid in range(1, 13):
+            zh_line = f"第{sid}句——硬塞破折号" if sid <= 4 else f"第{sid}句正常表达"
+            many_rows[sid] = {
+                "whole": zh_line,
+                "source_parts": [f"Sentence {sid}."],
+                "target_parts": [zh_line],
+            }
+        excessive = lint_bundle_deliverables(
+            many_rows,
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertIn("excessive_em_dash_in_zh", {w["code"] for w in excessive})
+
+        # TASK.md includes periodic prompt refresh, small-word/imagery guard, and anti-anchoring rewrite.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = _write_sample_whisper_json(root)
+            units = [SourceUnit(id=1, start=0.0, end=2.0, text="Hello world.", source_id="parakeet:1")]
+            job_dir = prepare_job_bundle(
+                project_dir=root,
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=True,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                proofread_prompt="Proofread.",
+                metadata={"title": "Demo", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            task_text = (job_dir / "TASK.md").read_text(encoding="utf-8")
+            self.assertIn("every 3 parts", task_text)
+            self.assertIn("do not patch word-by-word on top of the draft", task_text)
+            self.assertIn("严控破折号", task_text)
 
 
 if __name__ == "__main__":

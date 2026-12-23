@@ -3,7 +3,7 @@ You are a terminology expert. Build a rigorous glossary for ${TARGET_LANG} subti
 Glossary core:
 - Background: identify the real topic, domain, works, people, and context in ${TARGET_LANG}.
 - Core terminology: source term, corrected form if ASR is likely wrong, recommended ${TARGET_LANG} translation, and concise rationale.
-- Tone: practical guidance for preserving speaker attitude and register in ${TARGET_LANG}.
+- Tone: practical guidance for preserving speaker attitude and register in ${TARGET_LANG}; for titles, recurring catchphrases, or wordplay/puns, note 2–3 constrained candidate renderings with tone notes and mark the preferred choice.
 - Key arguments: only the claims needed to keep translation choices consistent.
 
 Evidence rules:

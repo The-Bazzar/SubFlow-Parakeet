@@ -70,6 +70,63 @@ def resolve_harness_provider(values: Mapping[str, str]) -> str:
     return value or "antigravity"
 
 
+def canonical_harness_provider(provider: str | None) -> str:
+    raw = str(provider or "").strip().lower()
+    if raw in {"", "antigravity", "agy"}:
+        return "antigravity"
+    if raw in {"codex", "openai"}:
+        return "codex"
+    if raw in {"deepseek", "dsh"}:
+        return "deepseek"
+    return raw
+
+
+_HARNESS_MODEL_ENV_KEYS: dict[str, str] = {
+    "antigravity": "AGY_MODEL",
+    "codex": "CODEX_MODEL",
+    "deepseek": "DSH_MODEL",
+}
+
+_INCOMPATIBLE_LEGACY_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
+    "antigravity": ("deepseek-", "gpt-", "codex-", "o1", "o3", "o4"),
+    "deepseek": ("gemini-", "claude-", "gpt-", "codex-", "o1", "o3", "o4"),
+    "codex": ("deepseek-", "gemini-", "claude-"),
+}
+
+
+def harness_model_env_key(provider: str | None) -> str:
+    """Return the provider-scoped .env model key (AGY_MODEL / CODEX_MODEL / DSH_MODEL)."""
+    return _HARNESS_MODEL_ENV_KEYS.get(canonical_harness_provider(provider), "HARNESS_MODEL")
+
+
+def is_legacy_harness_model_compatible(model: str, provider: str | None) -> bool:
+    """Return False when a shared legacy HARNESS_MODEL obviously belongs to a different CLI vendor."""
+    clean = str(model or "").strip().lower()
+    if not clean:
+        return True
+    canonical = canonical_harness_provider(provider)
+    blocked = _INCOMPATIBLE_LEGACY_MODEL_PREFIXES.get(canonical, ())
+    return not any(clean.startswith(prefix) for prefix in blocked)
+
+
+def resolve_harness_model(values: Mapping[str, str], provider: str | None = None) -> str:
+    """Resolve the model slug for one Harness provider without cross-provider leakage.
+
+    Lookup priority:
+    1. Provider-scoped key (``AGY_MODEL`` / ``CODEX_MODEL`` / ``DSH_MODEL``)
+    2. Shared legacy ``HARNESS_MODEL``, only if it does not clearly belong to another vendor.
+    """
+    canonical = canonical_harness_provider(provider or resolve_harness_provider(values))
+    scoped_key = harness_model_env_key(canonical)
+    scoped_value = str(values.get(scoped_key, "")).strip()
+    if scoped_value:
+        return scoped_value
+    legacy_value = str(values.get("HARNESS_MODEL", "")).strip()
+    if legacy_value and is_legacy_harness_model_compatible(legacy_value, canonical):
+        return legacy_value
+    return ""
+
+
 def resolve_positive_int(values: Mapping[str, str], key: str, default: int) -> int:
     raw = str(values.get(key, "")).strip()
     if not raw:

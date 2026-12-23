@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ProjectConfig
+from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import (
@@ -721,7 +721,7 @@ class DeepSeekHarnessAdapter:
             provider=self.provider,
             executable=executable,
             version=version,
-            model=config.get("HARNESS_MODEL", "").strip(),
+            model=resolve_harness_model(config.values, self.provider),
             effort=effort,
         )
 
@@ -729,7 +729,7 @@ class DeepSeekHarnessAdapter:
         return {
             "backend": "harness",
             "provider": self.provider,
-            "model": (runtime.model if runtime is not None else config.get("HARNESS_MODEL", "").strip()) or "default",
+            "model": (runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)) or "default",
             "effort": (runtime.effort if runtime is not None else config.get("HARNESS_EFFORT", "").strip().lower()),
             "cli_version": runtime.version if runtime is not None else "",
         }
@@ -761,7 +761,16 @@ class DeepSeekHarnessAdapter:
         stderr_path = job_dir / f"dsh_stderr_{attempt_tag}.log"
         trace_filename = f"trace_{attempt_tag}.md"
 
-        model = config.get("HARNESS_MODEL", "").strip()
+        model = resolve_harness_model(config.values, self.provider)
+        if not model:
+            legacy_model = config.get("HARNESS_MODEL", "").strip()
+            if legacy_model:
+                log(
+                    "INFO",
+                    f"Ignoring cross-provider HARNESS_MODEL={legacy_model!r} for {self.provider}; "
+                    f"using CLI default (use {harness_model_env_key(self.provider)} for per-provider models)",
+                    stage="harness",
+                )
         effort = config.get("HARNESS_EFFORT", "").strip().lower()
         patch_path: Path | None = None
         if (model and "--model" not in supported_flags) or effort:

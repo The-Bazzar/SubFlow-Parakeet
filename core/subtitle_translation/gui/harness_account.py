@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ProjectConfig
+from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
 from ..harness.adapter import is_placeholder_api_key, normalize_cli_command, sanitized_subprocess_env
 from ..harness.antigravity import resolve_agy_executable
 from ..harness.codex import _CODEX_PRESERVED_KEYS, _has_direct_codex_token, resolve_codex_executable
@@ -359,7 +359,8 @@ def inspect_harness_account(
         "model_hint": _MODEL_HINTS.get(canonical, ""),
         "effort_options": list(_EFFORT_OPTIONS.get(canonical, [])),
         "effort_hint": _EFFORT_HINTS.get(canonical, ""),
-        "current_model": config.get("HARNESS_MODEL", "").strip(),
+        "model_env_key": harness_model_env_key(canonical),
+        "current_model": resolve_harness_model(config.values, canonical),
         "current_effort": config.get("HARNESS_EFFORT", "").strip().lower(),
     }
 

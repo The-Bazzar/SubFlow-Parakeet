@@ -332,6 +332,7 @@ export interface HarnessAccountInfo {
   model_hint?: string;
   effort_options?: { value: string; label: string }[];
   effort_hint?: string;
+  model_env_key?: string;
   current_model?: string;
   current_effort?: string;
   auth_session?: HarnessAuthSession | null;

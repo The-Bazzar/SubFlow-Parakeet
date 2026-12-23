@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..artifacts import atomic_write_json
-from ..config import ProjectConfig
+from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
 from ..process import capture_command, run_command
+from ..project_logging import log
 from .adapter import HarnessRunResult, HarnessRuntimeInfo, sanitized_subprocess_env
 from .display import HarnessStreamDisplay
 
@@ -244,7 +245,7 @@ class AntigravityAdapter:
             provider=self.provider,
             executable=executable,
             version=version,
-            model=config.get("HARNESS_MODEL", "").strip(),
+            model=resolve_harness_model(config.values, self.provider),
             effort=effort,
         )
 
@@ -252,7 +253,7 @@ class AntigravityAdapter:
         return {
             "backend": "harness",
             "provider": self.provider,
-            "model": (runtime.model if runtime is not None else config.get("HARNESS_MODEL", "").strip()) or "default",
+            "model": (runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)) or "default",
             "effort": (runtime.effort if runtime is not None else config.get("HARNESS_EFFORT", "").strip().lower()),
             "cli_version": runtime.version if runtime is not None else "",
         }
@@ -283,7 +284,16 @@ class AntigravityAdapter:
         if resume_conversation_id:
             command.extend(["--resume", resume_conversation_id])
         command.extend(["-p", prompt])
-        model = config.get("HARNESS_MODEL", "").strip()
+        model = resolve_harness_model(config.values, self.provider)
+        if not model:
+            legacy_model = config.get("HARNESS_MODEL", "").strip()
+            if legacy_model:
+                log(
+                    "INFO",
+                    f"Ignoring cross-provider HARNESS_MODEL={legacy_model!r} for {self.provider}; "
+                    f"using CLI default (use {harness_model_env_key(self.provider)} for per-provider models)",
+                    stage="harness",
+                )
         if model:
             command.extend(["--model", model])
         effort = config.get("HARNESS_EFFORT", "").strip().lower()

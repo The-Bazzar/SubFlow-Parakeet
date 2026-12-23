@@ -74,6 +74,27 @@ function quotaTextColor(percent: number): string {
   return "text-ink";
 }
 
+const MODEL_ENV_KEY_MAP: Record<string, string> = {
+  antigravity: "AGY_MODEL",
+  codex: "CODEX_MODEL",
+  deepseek: "DSH_MODEL",
+};
+
+function isLegacyModelCompatible(model: string, provider: string): boolean {
+  const clean = model.trim().toLowerCase();
+  if (!clean) return true;
+  if (provider === "antigravity") {
+    return !["deepseek-", "gpt-", "codex-", "o1", "o3", "o4"].some((p) => clean.startsWith(p));
+  }
+  if (provider === "deepseek") {
+    return !["gemini-", "claude-", "gpt-", "codex-", "o1", "o3", "o4"].some((p) => clean.startsWith(p));
+  }
+  if (provider === "codex") {
+    return !["deepseek-", "gemini-", "claude-"].some((p) => clean.startsWith(p));
+  }
+  return true;
+}
+
 interface HarnessAccountCardProps {
   provider: string;
   envVals: Record<string, string>;
@@ -95,6 +116,11 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
 
   const account: HarnessAccountInfo | undefined = harnessAccounts[canonical];
   const liveSession = harnessAuthSessions[canonical] ?? account?.auth_session ?? null;
+  const modelEnvKey = account?.model_env_key || MODEL_ENV_KEY_MAP[canonical] || "HARNESS_MODEL";
+  const scopedModel = (envVals[modelEnvKey] || "").trim();
+  const legacyModel = (envVals.HARNESS_MODEL || "").trim();
+  const currentModel =
+    scopedModel || (legacyModel && isLegacyModelCompatible(legacyModel, canonical) ? legacyModel : "");
 
   const [loading, setLoading] = React.useState(false);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
@@ -102,7 +128,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const [submittingCode, setSubmittingCode] = React.useState(false);
   const [copiedUrl, setCopiedUrl] = React.useState(false);
 
-  const [customModel, setCustomModel] = React.useState(envVals.HARNESS_MODEL || "");
+  const [customModel, setCustomModel] = React.useState(currentModel);
   const [customModelMode, setCustomModelMode] = React.useState(false);
   const [savingModel, setSavingModel] = React.useState(false);
 
@@ -112,9 +138,9 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   );
 
   React.useEffect(() => {
-    setCustomModel(envVals.HARNESS_MODEL || "");
+    setCustomModel(currentModel);
     setCustomModelMode(false);
-  }, [envVals.HARNESS_MODEL, canonical]);
+  }, [currentModel, canonical]);
 
   const loadAccount = React.useCallback(
     async (force = false) => {
@@ -201,11 +227,21 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
     setSavingModel(true);
     try {
       const clean = nextModel.trim();
-      await api.saveEnvConfig({ updates: { HARNESS_MODEL: clean } });
-      onEnvUpdated({ HARNESS_MODEL: clean });
+      const updates: Record<string, string> = { [modelEnvKey]: clean };
+      if (
+        modelEnvKey !== "HARNESS_MODEL" &&
+        envVals.HARNESS_MODEL &&
+        isLegacyModelCompatible(envVals.HARNESS_MODEL, canonical)
+      ) {
+        updates.HARNESS_MODEL = "";
+      }
+      await api.saveEnvConfig({ updates });
+      onEnvUpdated(updates);
       setCustomModel(clean);
       setCustomModelMode(false);
-      toast.success(clean ? `Harness 模型已切换为 ${clean}` : "Harness 模型已恢复为 CLI 默认");
+      toast.success(
+        clean ? `${modelEnvKey} 已切换为 ${clean}（各引擎独立记忆）` : `${modelEnvKey} 已恢复为 CLI 默认`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -230,7 +266,6 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const isAuthenticated = Boolean(account?.authenticated);
   const isAuthActive = liveSession?.status === "running" || liveSession?.status === "waiting_code";
   const models = account?.models || [];
-  const currentModel = envVals.HARNESS_MODEL || "";
   const currentEffort = (envVals.HARNESS_EFFORT || "").toLowerCase();
   const usageGroups = account?.usage?.available ? account.usage.groups : [];
 
@@ -569,7 +604,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
         <div className="md:col-span-2 flex flex-col gap-1">
           <div className="flex items-center justify-between">
             <label className="text-xs text-ink-muted">
-              Harness 模型 (HARNESS_MODEL)
+              Harness 模型 ({modelEnvKey} · 独立记忆)
               {models.length > 0 ? ` · 已发现 ${models.length} 个` : ""}
             </label>
           </div>

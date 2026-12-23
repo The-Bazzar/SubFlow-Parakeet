@@ -360,6 +360,52 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertEqual(seen, ["line-1", "line-2"])
             self.assertEqual(archive.read_text(encoding="utf-8").splitlines(), ["line-1", "line-2"])
 
+    def test_per_provider_harness_models_never_cross_contaminate(self):
+        from subtitle_translation.config import ProjectConfig, harness_model_env_key, resolve_harness_model
+        from subtitle_translation.harness.antigravity import AntigravityAdapter
+        from subtitle_translation.harness.codex import CodexAdapter
+        from subtitle_translation.harness.deepseek import DeepSeekHarnessAdapter
+
+        self.assertEqual(harness_model_env_key("antigravity"), "AGY_MODEL")
+        self.assertEqual(harness_model_env_key("agy"), "AGY_MODEL")
+        self.assertEqual(harness_model_env_key("codex"), "CODEX_MODEL")
+        self.assertEqual(harness_model_env_key("deepseek"), "DSH_MODEL")
+        self.assertEqual(harness_model_env_key("dsh"), "DSH_MODEL")
+
+        # 1. Per-provider keys are strictly isolated across all three CLI vendors
+        scoped_env = {
+            "DSH_MODEL": "deepseek-v4-pro",
+            "AGY_MODEL": "gemini-4-carbon-high",
+            "CODEX_MODEL": "gpt-5.4",
+            "HARNESS_MODEL": "deepseek-flash",
+        }
+        self.assertEqual(resolve_harness_model(scoped_env, "deepseek"), "deepseek-v4-pro")
+        self.assertEqual(resolve_harness_model(scoped_env, "antigravity"), "gemini-4-carbon-high")
+        self.assertEqual(resolve_harness_model(scoped_env, "codex"), "gpt-5.4")
+
+        # 2. Setting only DSH_MODEL leaves agy and codex cleanly on their CLI defaults
+        dsh_only = {"DSH_MODEL": "deepseek-v4-pro"}
+        cfg_dsh_only = ProjectConfig(Path("."), dsh_only)
+        self.assertEqual(AntigravityAdapter().identity(cfg_dsh_only)["model"], "default")
+        self.assertEqual(CodexAdapter().identity(cfg_dsh_only)["model"], "default")
+        self.assertEqual(DeepSeekHarnessAdapter().identity(cfg_dsh_only)["model"], "deepseek-v4-pro")
+
+        # 3. Legacy HARNESS_MODEL guards prevent cross-vendor leakage on provider switches
+        legacy_dsh = {"HARNESS_MODEL": "deepseek-v4-pro"}
+        self.assertEqual(resolve_harness_model(legacy_dsh, "deepseek"), "deepseek-v4-pro")
+        self.assertEqual(resolve_harness_model(legacy_dsh, "antigravity"), "")
+        self.assertEqual(resolve_harness_model(legacy_dsh, "codex"), "")
+
+        legacy_agy = {"HARNESS_MODEL": "gemini-3.1-pro"}
+        self.assertEqual(resolve_harness_model(legacy_agy, "antigravity"), "gemini-3.1-pro")
+        self.assertEqual(resolve_harness_model(legacy_agy, "deepseek"), "")
+        self.assertEqual(resolve_harness_model(legacy_agy, "codex"), "")
+
+        legacy_codex = {"HARNESS_MODEL": "gpt-5.4"}
+        self.assertEqual(resolve_harness_model(legacy_codex, "codex"), "gpt-5.4")
+        self.assertEqual(resolve_harness_model(legacy_codex, "antigravity"), "")
+        self.assertEqual(resolve_harness_model(legacy_codex, "deepseek"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

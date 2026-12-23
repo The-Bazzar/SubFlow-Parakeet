@@ -403,7 +403,7 @@ def get_harness_account(
     try:
         canonical = harness_account.normalize_harness_provider(provider)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
     info = harness_account.inspect_harness_account(
         st.project_dir,
         st.workspace_dir,
@@ -421,7 +421,7 @@ def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Re
     try:
         canonical = harness_account.normalize_harness_provider(provider)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
 
     if payload.action in {"logout", "switch"} and _has_active_running_job(st):
         raise HTTPException(
@@ -433,9 +433,9 @@ def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Re
         try:
             account = st.harness_auth.logout(st.project_dir, st.workspace_dir, canonical)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail="当前提供商不支持 CLI 退出或未检测到可执行文件") from exc
         except RuntimeError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail="执行 CLI 退出登录失败，请稍后重试") from exc
         account["auth_session"] = st.harness_auth.get_session(canonical)
         st.broadcast({"type": "harness_account_updated", "provider": canonical, "account": account})
         st.trigger_health_refresh()
@@ -474,7 +474,7 @@ def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Re
             on_complete=_on_complete,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="当前提供商不支持浏览器登录或未检测到 CLI 可执行文件") from exc
     return {"ok": True, "session": session}
 
 
@@ -485,9 +485,9 @@ def submit_harness_auth_code(provider: str, payload: HarnessAuthCodePayload, req
         canonical = harness_account.normalize_harness_provider(provider)
         session = st.harness_auth.submit_code(canonical, payload.code)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="无效的授权码或当前没有等待授权码的登录会话") from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="提交授权码失败，登录进程可能已关闭") from exc
     st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session})
     return {"ok": True, "session": session}
 
@@ -498,7 +498,7 @@ def cancel_harness_auth(provider: str, request: Request) -> dict[str, Any]:
     try:
         canonical = harness_account.normalize_harness_provider(provider)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
     session = st.harness_auth.cancel(canonical)
     if session is not None:
         st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session})

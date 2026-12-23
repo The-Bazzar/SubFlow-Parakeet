@@ -181,8 +181,8 @@ def _resolve_provider_launcher(config: ProjectConfig, provider: str) -> tuple[st
             sanitized_subprocess_env(config.values, preserve_keys=_DSH_PRESERVED_KEYS),
             "",
         )
-    except ValueError as exc:
-        return None, [], {}, str(exc)
+    except ValueError:
+        return None, [], {}, f"未检测到 {_DISPLAY_NAMES[provider]} 可执行文件，请先安装或配置路径"
 
 
 def _load_agy_models(launcher: list[str], env: dict[str, str], cache_key: tuple[str, str], force_refresh: bool) -> list[dict[str, str]]:
@@ -535,10 +535,10 @@ class HarnessAuthManager:
                         session.status = "failed"
                         session.message = last_line or f"登录未完成（退出码 {rc}）"
                     session.finished_at = _utc_now_iso()
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError):
                 with self._lock:
                     session.status = "failed"
-                    session.message = f"启动 CLI 登录失败：{exc}"
+                    session.message = "启动 CLI 登录进程失败，请确认 CLI 已正确安装并重试"
                     session.finished_at = _utc_now_iso()
             finally:
                 with self._lock:

@@ -562,6 +562,18 @@ class V4ServerTests(unittest.TestCase):
             self.assertEqual(body["usage"]["groups"][0]["buckets"][0]["remaining_percent"], 91)
             self.assertEqual(len(body["models"]), 2)
             self.assertEqual(body["models"][0]["id"], "gemini-4-neon-high")
+            self.assertTrue(len(body["effort_options"]) >= 5)
+
+            # DeepSeek & Codex always expose curated model presets and provider-specific effort guidance
+            ds_acc = client.get("/api/harness/deepseek/account", headers=self.headers).json()
+            self.assertIn("deepseek-flash", [m["id"] for m in ds_acc["models"]])
+            self.assertIn("deepseek-v4-pro", [m["id"] for m in ds_acc["models"]])
+            self.assertTrue(ds_acc["model_hint"])
+            self.assertIn("max", [o["value"] for o in ds_acc["effort_options"]])
+
+            cx_acc = client.get("/api/harness/codex/account", headers=self.headers).json()
+            self.assertIn("gpt-6.2-sol", [m["id"] for m in cx_acc["models"]])
+            self.assertIn("minimal", [o["value"] for o in cx_acc["effort_options"]])
 
             # Active running job blocks logout / switch with 409 Conflict
             with mock.patch.object(

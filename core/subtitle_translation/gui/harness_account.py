@@ -10,6 +10,8 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -23,6 +25,7 @@ from ..harness.antigravity import resolve_agy_executable
 from ..harness.codex import _CODEX_PRESERVED_KEYS, _has_direct_codex_token, resolve_codex_executable
 from ..harness.deepseek import _DSH_PRESERVED_KEYS, _has_dsh_credentials, resolve_dsh_executable
 from ..process import _windows_creationflags, capture_command, terminate_process_tree
+from .tool_updater import USER_AGENT, active_proxy_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,57 @@ _DISPLAY_NAMES: dict[str, str] = {
     "antigravity": "Antigravity CLI (agy)",
     "codex": "OpenAI Codex CLI (codex)",
     "deepseek": "DeepSeek Harness CLI (dsh)",
+}
+_PRESET_MODELS: dict[str, list[dict[str, str]]] = {
+    "antigravity": [],
+    "codex": [
+        {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol (默认均衡 · gpt-6.2-sol)"},
+        {"id": "gpt-6.3-astra", "label": "GPT-6.3 Astra (旗舰深度推理 · gpt-6.3-astra)"},
+        {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol (gpt-6.1-sol)"},
+        {"id": "gpt-6-luna", "label": "GPT-6 Luna (轻量快速 · gpt-6-luna)"},
+    ],
+    "deepseek": [
+        {"id": "deepseek-flash", "label": "DeepSeek-V4.1-Flash (默认推荐 · deepseek-flash)"},
+        {"id": "deepseek-v4-pro", "label": "DeepSeek-V4-Pro (旗舰深度推理 · deepseek-v4-pro)"},
+    ],
+}
+_RETIRED_DEEPSEEK_MODELS = frozenset({"deepseek-chat", "deepseek-reasoner"})
+_MODEL_HINTS: dict[str, str] = {
+    "antigravity": "留空跟随 agy CLI 默认；下拉列表由 agy models 实时读取",
+    "codex": "留空跟随 Codex 默认目录（~/.codex/config.toml 或账号默认）",
+    "deepseek": "留空默认 deepseek-flash；自定义 provider 可写 provider/模型ID（请勿填已下线的 deepseek-chat）",
+}
+_EFFORT_OPTIONS: dict[str, list[dict[str, str]]] = {
+    "antigravity": [
+        {"value": "", "label": "默认（跟随 CLI）"},
+        {"value": "none", "label": "none（关闭推理）"},
+        {"value": "low", "label": "low（快速）"},
+        {"value": "medium", "label": "medium（均衡）"},
+        {"value": "high", "label": "high（深度）"},
+        {"value": "xhigh", "label": "xhigh（超高）"},
+        {"value": "max", "label": "max（极限）"},
+    ],
+    "codex": [
+        {"value": "", "label": "默认（跟随 CLI）"},
+        {"value": "none", "label": "none（关闭推理）"},
+        {"value": "minimal", "label": "minimal（极速）"},
+        {"value": "low", "label": "low（快速）"},
+        {"value": "medium", "label": "medium（均衡）"},
+        {"value": "high", "label": "high（深度）"},
+        {"value": "xhigh", "label": "xhigh（超高）"},
+    ],
+    "deepseek": [
+        {"value": "", "label": "默认（跟随 CLI · high）"},
+        {"value": "none", "label": "none（关闭思考）"},
+        {"value": "low", "label": "low（轻量思考）"},
+        {"value": "high", "label": "high（深度思考 · 推荐）"},
+        {"value": "max", "label": "max（极限深度）"},
+    ],
+}
+_EFFORT_HINTS: dict[str, str] = {
+    "antigravity": "可选推理深度取决于当前所选模型",
+    "codex": "Codex 支持 none / minimal / low / medium / high / xhigh",
+    "deepseek": "DeepSeek 官方档位为 none / low / high / max（xhigh 会自动按 high 处理）",
 }
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _SIGNED_IN_RE = re.compile(r"Signed in as\s+([^\s()]+)(?:\s*\(([^)]+)\))?", re.IGNORECASE)
@@ -202,6 +256,63 @@ def _load_agy_models(launcher: list[str], env: dict[str, str], cache_key: tuple[
     return parsed
 
 
+def _fetch_deepseek_models(config: ProjectConfig, force_refresh: bool) -> list[dict[str, str]]:
+    presets = list(_PRESET_MODELS["deepseek"])
+    api_key = ""
+    for src in (config.values, os.environ):
+        cand = str(src.get("DEEPSEEK_API_KEY", "")).strip()
+        if cand and not is_placeholder_api_key(cand):
+            api_key = cand
+            break
+    if not api_key:
+        return presets
+
+    cache_key = ("https://api.deepseek.com/models", "deepseek")
+    now = time.monotonic()
+    if not force_refresh:
+        with _models_cache_lock:
+            cached = _models_cache.get(cache_key)
+            if cached and (now - cached[0]) < _MODELS_CACHE_TTL_SEC:
+                return list(cached[1])
+
+    proxy_url = active_proxy_from_env(config.values)
+    handlers: list[Any] = []
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(
+        "https://api.deepseek.com/models",
+        headers={"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT},
+    )
+    try:
+        with opener.open(req, timeout=6.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, TimeoutError):
+        return presets
+
+    raw_items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list):
+        return presets
+
+    preset_labels = {item["id"]: item["label"] for item in presets}
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for preset in presets:
+        seen.add(preset["id"])
+        merged.append(preset)
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in seen or mid in _RETIRED_DEEPSEEK_MODELS:
+            continue
+        seen.add(mid)
+        merged.append({"id": mid, "label": preset_labels.get(mid, f"{mid} (DeepSeek API 在线)")})
+    with _models_cache_lock:
+        _models_cache[cache_key] = (now, merged)
+    return merged
+
+
 def inspect_harness_account(
     project_dir: Path,
     workspace_dir: Path,
@@ -229,12 +340,17 @@ def inspect_harness_account(
         "supports_no_browser_login": canonical == "antigravity",
         "supports_logout": canonical in {"antigravity", "codex"},
         "usage": {"available": False, "description": "", "groups": []},
-        "models": [],
+        "models": list(_PRESET_MODELS.get(canonical, [])),
+        "model_hint": _MODEL_HINTS.get(canonical, ""),
+        "effort_options": list(_EFFORT_OPTIONS.get(canonical, [])),
+        "effort_hint": _EFFORT_HINTS.get(canonical, ""),
         "current_model": config.get("HARNESS_MODEL", "").strip(),
         "current_effort": config.get("HARNESS_EFFORT", "").strip().lower(),
     }
 
     if not exe or not launcher:
+        if canonical == "deepseek" and include_models:
+            base["models"] = _fetch_deepseek_models(config, force_refresh)
         return base
 
     if canonical == "antigravity":
@@ -304,6 +420,8 @@ def inspect_harness_account(
     # deepseek (dsh)
     ver_res = capture_command([*launcher, "--version"], env=env, timeout=8)
     base["version"] = _first_non_empty_line(ver_res.stdout or ver_res.stderr) or None
+    if include_models:
+        base["models"] = _fetch_deepseek_models(config, force_refresh)
     has_env_key = any(
         bool(str(src.get("DEEPSEEK_API_KEY", "")).strip())
         and not is_placeholder_api_key(str(src.get("DEEPSEEK_API_KEY", "")).strip())

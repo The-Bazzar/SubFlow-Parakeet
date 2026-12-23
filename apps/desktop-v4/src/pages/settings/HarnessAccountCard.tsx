@@ -26,7 +26,7 @@ import type { HarnessAccountInfo, HarnessUsageBucket } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
-const EFFORT_OPTIONS: { value: string; label: string }[] = [
+const DEFAULT_EFFORT_OPTIONS: { value: string; label: string }[] = [
   { value: "__default__", label: "默认（跟随 CLI）" },
   { value: "none", label: "none（关闭推理）" },
   { value: "low", label: "low（快速）" },
@@ -103,6 +103,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const [copiedUrl, setCopiedUrl] = React.useState(false);
 
   const [customModel, setCustomModel] = React.useState(envVals.HARNESS_MODEL || "");
+  const [customModelMode, setCustomModelMode] = React.useState(false);
   const [savingModel, setSavingModel] = React.useState(false);
 
   const hasActiveJob = React.useMemo(
@@ -112,18 +113,19 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
 
   React.useEffect(() => {
     setCustomModel(envVals.HARNESS_MODEL || "");
-  }, [envVals.HARNESS_MODEL]);
+    setCustomModelMode(false);
+  }, [envVals.HARNESS_MODEL, canonical]);
 
   const loadAccount = React.useCallback(
     async (force = false) => {
       setLoading(true);
       try {
         const res = await refreshHarnessAccount(canonical, {
-          includeModels: canonical === "antigravity",
+          includeModels: true,
           refresh: force,
         });
         if (force && res) {
-          toast.success(res.authenticated ? `已刷新 ${res.display_name} 账号与配额` : `已刷新 ${res.display_name} 状态`);
+          toast.success(res.authenticated ? `已刷新 ${res.display_name} 账号与模型列表` : `已刷新 ${res.display_name} 状态`);
         }
       } finally {
         setLoading(false);
@@ -133,8 +135,8 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   );
 
   React.useEffect(() => {
-    const needModels = canonical === "antigravity" && (!account || (account.models?.length ?? 0) === 0);
-    if (!account || needModels) {
+    const needModels = !account || (account.models?.length ?? 0) === 0 || !account.effort_options?.length;
+    if (needModels) {
       void loadAccount(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -202,6 +204,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
       await api.saveEnvConfig({ updates: { HARNESS_MODEL: clean } });
       onEnvUpdated({ HARNESS_MODEL: clean });
       setCustomModel(clean);
+      setCustomModelMode(false);
       toast.success(clean ? `Harness 模型已切换为 ${clean}` : "Harness 模型已恢复为 CLI 默认");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -228,14 +231,31 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const isAuthActive = liveSession?.status === "running" || liveSession?.status === "waiting_code";
   const models = account?.models || [];
   const currentModel = envVals.HARNESS_MODEL || "";
-  const currentEffort = envVals.HARNESS_EFFORT || "";
+  const currentEffort = (envVals.HARNESS_EFFORT || "").toLowerCase();
   const usageGroups = account?.usage?.available ? account.usage.groups : [];
 
-  const modelSelectValue = !currentModel
-    ? "__default__"
-    : models.some((m) => m.id === currentModel)
-      ? currentModel
-      : "__custom__";
+  const effortOptions = React.useMemo(() => {
+    const base =
+      account?.effort_options && account.effort_options.length > 0
+        ? account.effort_options.map((opt) => ({
+            value: opt.value || "__default__",
+            label: opt.label,
+          }))
+        : DEFAULT_EFFORT_OPTIONS;
+    if (currentEffort && !base.some((o) => o.value === currentEffort)) {
+      const suffix = canonical === "deepseek" && currentEffort === "xhigh" ? "（自动映射为 high）" : "（当前已设）";
+      return [...base, { value: currentEffort, label: `${currentEffort}${suffix}` }];
+    }
+    return base;
+  }, [account?.effort_options, currentEffort, canonical]);
+
+  const modelSelectValue = customModelMode
+    ? "__custom__"
+    : !currentModel
+      ? "__default__"
+      : models.some((m) => m.id === currentModel)
+        ? currentModel
+        : "__custom__";
 
   return (
     <div className="rounded-xl border border-line bg-canvas/60 p-3.5 flex flex-col gap-3.5">
@@ -558,8 +578,15 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
               <Select
                 value={modelSelectValue}
                 onValueChange={(v) => {
-                  if (v === "__default__") void saveHarnessModel("");
-                  else if (v !== "__custom__") void saveHarnessModel(v);
+                  if (v === "__default__") {
+                    setCustomModelMode(false);
+                    void saveHarnessModel("");
+                  } else if (v === "__custom__") {
+                    setCustomModelMode(true);
+                  } else {
+                    setCustomModelMode(false);
+                    void saveHarnessModel(v);
+                  }
                 }}
               >
                 <SelectTrigger className="flex-1 min-w-[200px]">
@@ -573,7 +600,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
                         {m.label || m.id}
                       </SelectItem>
                     ))}
-                    <SelectItem value="__custom__">自定义模型 ID（右侧输入）</SelectItem>
+                    <SelectItem value="__custom__">自定义模型 ID（手动输入）</SelectItem>
                   </SelectGroup>
                 </SelectContent>
               </Select>
@@ -582,6 +609,9 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
                   <Input
                     value={customModel}
                     onChange={(e) => setCustomModel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void saveHarnessModel(customModel);
+                    }}
                     placeholder="输入自定义模型 ID"
                     mono
                     className="flex-1"
@@ -602,6 +632,9 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
               <Input
                 value={customModel}
                 onChange={(e) => setCustomModel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveHarnessModel(customModel);
+                }}
                 placeholder="留空跟随 CLI 默认，或输入指定模型 ID"
                 mono
                 className="flex-1"
@@ -616,6 +649,9 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
               </Button>
             </div>
           )}
+          {account?.model_hint ? (
+            <div className="text-[11px] text-ink-subtle leading-snug">{account.model_hint}</div>
+          ) : null}
         </div>
 
         <div className="flex flex-col gap-1">
@@ -629,7 +665,7 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                {EFFORT_OPTIONS.map((opt) => (
+                {effortOptions.map((opt) => (
                   <SelectItem key={opt.value} value={opt.value}>
                     {opt.label}
                   </SelectItem>
@@ -637,6 +673,9 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
               </SelectGroup>
             </SelectContent>
           </Select>
+          {account?.effort_hint ? (
+            <div className="text-[11px] text-ink-subtle leading-snug">{account.effort_hint}</div>
+          ) : null}
         </div>
       </div>
     </div>

@@ -100,7 +100,7 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "EMBEDDING_STORE": ["chroma"],
     "SEMANTIC_BACKEND": ["api", "harness"],
     "HARNESS_PROVIDER": ["antigravity", "codex", "deepseek"],
-    "HARNESS_EFFORT": ["", "none", "low", "medium", "high", "xhigh", "max"],
+    "HARNESS_EFFORT": ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
     "CODEX_SANDBOX_MODE": ["workspace-write", "danger-full-access"],
     "DSH_PERMISSION_MODE": ["workspace-write", "danger-full-access"],
 }
@@ -467,8 +467,8 @@ def validate_env_updates(updates: Mapping[str, str]) -> list[dict[str, str]]:
             if trimmed.lower() not in {"workspace-write", "danger-full-access"}:
                 errors.append({"key": key, "message": "必须是 workspace-write 或 danger-full-access"})
         elif key == "HARNESS_EFFORT":
-            if trimmed.lower() not in {"none", "low", "medium", "high", "xhigh", "max"}:
-                errors.append({"key": key, "message": "必须留空或为 none / low / medium / high / xhigh / max"})
+            if trimmed.lower() not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+                errors.append({"key": key, "message": "必须留空或为 none / minimal / low / medium / high / xhigh / max"})
     return errors
 
 

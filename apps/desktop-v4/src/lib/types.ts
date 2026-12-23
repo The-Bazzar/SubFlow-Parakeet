@@ -329,6 +329,9 @@ export interface HarnessAccountInfo {
     groups: HarnessUsageGroup[];
   };
   models: ModelOption[];
+  model_hint?: string;
+  effort_options?: { value: string; label: string }[];
+  effort_hint?: string;
   current_model?: string;
   current_effort?: string;
   auth_session?: HarnessAuthSession | null;

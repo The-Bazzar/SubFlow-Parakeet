@@ -1,12 +1,69 @@
 import * as React from "react";
-import { ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
+import { AlertTriangle, ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+
+// Strip ANSI CSI escapes (e.g. ESC[32m, ESC[0m) without triggering no-control-regex lint rules.
+const ANSI_CSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
+
+function cleanLogText(input: string | undefined): string {
+  if (!input) return "";
+  return input.replace(ANSI_CSI_RE, "");
+}
+
+function formatShortTime(timestamp: string | undefined): string {
+  if (!timestamp) return "";
+  const match = /\b(\d{2}:\d{2}:\d{2})/.exec(timestamp);
+  return match ? match[1] : timestamp.slice(0, 8);
+}
+
+function linePlainText(line: LogLine): string {
+  const base = line.text || cleanLogText(line.raw);
+  return cleanLogText(base);
+}
+
+function levelBadgeStyle(level: string): { label: string; badge: string; text: string } {
+  switch (level) {
+    case "ERROR":
+    case "CRITICAL":
+      return {
+        label: level === "CRITICAL" ? "CRIT" : "ERR",
+        badge: "bg-[#fb7185]/18 text-[#fda4af] border-[#fb7185]/35",
+        text: "text-[#fda4af]",
+      };
+    case "WARNING":
+      return {
+        label: "WARN",
+        badge: "bg-[#f59e0b]/18 text-[#fcd34d] border-[#f59e0b]/35",
+        text: "text-[#fde68a]",
+      };
+    case "SUCCESS":
+      return {
+        label: "OK",
+        badge: "bg-[#22c55e]/18 text-[#86efac] border-[#22c55e]/35",
+        text: "text-[#86efac]",
+      };
+    case "DEBUG":
+    case "TRACE":
+      return {
+        label: level === "TRACE" ? "TRC" : "DBG",
+        badge: "bg-white/[0.06] text-[#94a3b8] border-white/[0.08]",
+        text: "text-[#94a3b8]",
+      };
+    default:
+      return {
+        label: "INFO",
+        badge: "bg-[#38bdf8]/12 text-[#7dd3fc] border-[#38bdf8]/25",
+        text: "text-[#dbe4f0]",
+      };
+  }
+}
 
 export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
   const selectedJobId = useWorkbenchStore((s) => s.selectedJobId);
@@ -16,6 +73,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
   const updateSettings = useWorkbenchStore((s) => s.updateSettings);
 
   const [filter, setFilter] = React.useState("");
+  const [onlyIssues, setOnlyIssues] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const rawLines = selectedJobId ? logsByJob[selectedJobId] || [] : [];
@@ -27,11 +85,27 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, selectedJobId]);
+
+  const issueCount = React.useMemo(
+    () =>
+      rawLines.reduce((acc, l) => {
+        const lvl = (l.level || "").toUpperCase();
+        return acc + (lvl === "WARNING" || lvl === "ERROR" || lvl === "CRITICAL" ? 1 : 0);
+      }, 0),
+    [rawLines]
+  );
+
   const filtered = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return rawLines;
-    return rawLines.filter((l) => (l.text || l.raw || "").toLowerCase().includes(q));
-  }, [rawLines, filter]);
+    return rawLines.filter((l) => {
+      if (onlyIssues) {
+        const lvl = (l.level || "").toUpperCase();
+        if (lvl !== "WARNING" && lvl !== "ERROR" && lvl !== "CRITICAL") return false;
+      }
+      if (!q) return true;
+      return linePlainText(l).toLowerCase().includes(q);
+    });
+  }, [rawLines, filter, onlyIssues]);
 
   React.useEffect(() => {
     if (expanded && autoScroll && scrollRef.current) {
@@ -40,10 +114,10 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
   }, [filtered.length, expanded, autoScroll]);
 
   const copyLogs = async () => {
-    const text = filtered.map((l) => l.raw || l.text).join("\n");
+    const text = filtered.map((l) => linePlainText(l)).join("\n");
     if (!text) return;
     await navigator.clipboard.writeText(text);
-    toast.success("已复制当前日志到剪贴板");
+    toast.success("已复制干净日志到剪贴板");
   };
 
   return (
@@ -60,6 +134,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
           {selectedJobId ? (
             <span className="truncate font-mono text-xs text-ink-subtle">
               任务 {selectedJobId.slice(0, 10)} · {rawLines.length} 行
+              {issueCount > 0 ? ` · ${issueCount} 条警告/错误` : ""}
             </span>
           ) : null}
         </div>
@@ -82,7 +157,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
       <div className="sf-accordion" data-open={expanded ? "true" : "false"}>
         <div>
           <div className="border-t border-line p-3 flex flex-col gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
@@ -90,7 +165,17 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                 placeholder="筛选日志关键字（如 ERROR / MFA / Parakeet）..."
                 clearable
                 onClear={() => setFilter("")}
+                className="flex-1 min-w-[200px]"
               />
+              <Button
+                variant={onlyIssues ? "tonal" : "outline"}
+                size="sm"
+                onClick={() => setOnlyIssues((v) => !v)}
+                title="仅显示 WARNING / ERROR 日志"
+              >
+                <AlertTriangle className={cn("size-3.5", onlyIssues ? "text-warn" : "")} />
+                仅看警告{issueCount > 0 ? ` (${issueCount})` : ""}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -109,24 +194,58 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
 
             <div
               ref={scrollRef}
-              className="h-64 overflow-y-auto rounded-lg border border-line bg-[#0d1016] p-3 font-mono text-[12px] leading-relaxed text-[#d7dfec]"
+              className="h-64 overflow-y-auto rounded-lg border border-line bg-[#0d1016] px-3 py-2.5 font-mono text-[12px] leading-[1.6] text-[#dbe4f0]"
             >
               {filtered.length === 0 ? (
-                <div className="py-12 text-center text-xs text-[#6f7c91]">暂无可显示的日志输出</div>
+                <div className="py-12 text-center text-xs text-[#6f7c91]">
+                  {onlyIssues ? "当前任务暂无警告或错误日志" : "暂无可显示的日志输出"}
+                </div>
               ) : (
                 filtered.map((line, i) => {
-                  const lvl = (line.level || "").toUpperCase();
-                  const color =
-                    lvl === "ERROR"
-                      ? "text-[#fb7185]"
-                      : lvl === "WARNING"
-                        ? "text-[#fbbf24]"
-                        : lvl === "SUCCESS"
-                          ? "text-[#4ade80]"
-                          : "text-[#d7dfec]";
+                  const lvl = (line.level || "INFO").toUpperCase();
+                  const style = levelBadgeStyle(lvl);
+                  const shortTime = formatShortTime(line.timestamp);
+                  const stage = (line.stage || "").trim();
+                  const structured = Boolean(shortTime);
+                  const body = structured
+                    ? cleanLogText(line.message || line.text || line.raw)
+                    : linePlainText(line);
+
+                  if (!structured) {
+                    return (
+                      <div
+                        key={`${line.index ?? i}-${i}`}
+                        className={cn("whitespace-pre-wrap break-all py-[1px]", style.text)}
+                      >
+                        {body}
+                      </div>
+                    );
+                  }
+
                   return (
-                    <div key={`${line.index ?? i}-${i}`} className={cn("whitespace-pre-wrap break-all", color)}>
-                      {line.raw || line.text}
+                    <div
+                      key={`${line.index ?? i}-${i}`}
+                      className="flex items-start gap-2 py-[1.5px] hover:bg-white/[0.03] rounded px-1 -mx-1"
+                    >
+                      <span className="shrink-0 text-[11px] text-[#64748b] tabular-nums select-none pt-[1px]">
+                        {shortTime}
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 inline-flex items-center justify-center rounded border px-1 py-0 text-[10px] font-semibold tracking-tight leading-[1.45] w-[38px] select-none mt-[1px]",
+                          style.badge
+                        )}
+                      >
+                        {style.label}
+                      </span>
+                      {stage && stage !== "-" ? (
+                        <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0 text-[10.5px] text-[#c4b5fd] leading-[1.5] select-none mt-[0.5px]">
+                          {stage}
+                        </span>
+                      ) : null}
+                      <span className={cn("min-w-0 flex-1 whitespace-pre-wrap break-words", style.text)}>
+                        {body}
+                      </span>
                     </div>
                   );
                 })

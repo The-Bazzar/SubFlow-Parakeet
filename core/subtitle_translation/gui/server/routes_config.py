@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from .. import config_api, model_discovery, tool_updater
+from .. import config_api, harness_account, model_discovery, tool_updater
 from ..ass_style_parser import (
     ASS_STYLE_PRESETS,
     apply_preset_to_document,
@@ -57,6 +57,15 @@ class ToolUpdatePayload(BaseModel):
 
 class UpdateSettingsPayload(BaseModel):
     patch: dict[str, Any] = Field(default_factory=dict)
+
+
+class HarnessAuthPayload(BaseModel):
+    action: Literal["login", "logout", "switch"]
+    no_browser: bool = False
+
+
+class HarnessAuthCodePayload(BaseModel):
+    code: str
 
 
 def _state(request: Request) -> ServerState:
@@ -371,6 +380,129 @@ def reset_ass_style(request: Request) -> dict[str, Any]:
     st = _state(request)
     res = config_api.reset_config_file(st.project_dir, st.workspace_dir, "template_ass")
     return _serialize_ass_state(str(res.get("content") or ""), target="__bilingual__")
+
+
+# ── Harness CLI Account & Quota Management ────────────────────────────────────
+
+
+def _has_active_running_job(st: ServerState) -> bool:
+    for job in st.job_manager.list_jobs():
+        if str(job.get("status") or "").lower() in {"running", "stopping"}:
+            return True
+    return False
+
+
+@router.get("/api/harness/{provider}/account")
+def get_harness_account(
+    provider: str,
+    request: Request,
+    include_models: bool = Query(default=False),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    info = harness_account.inspect_harness_account(
+        st.project_dir,
+        st.workspace_dir,
+        canonical,
+        include_models=include_models,
+        force_refresh=refresh,
+    )
+    info["auth_session"] = st.harness_auth.get_session(canonical)
+    return info
+
+
+@router.post("/api/harness/{provider}/auth")
+def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if payload.action in {"logout", "switch"} and _has_active_running_job(st):
+        raise HTTPException(
+            status_code=409,
+            detail="当前有运行中的任务，请等待任务完成或停止后再切换/退出 CLI 账号，以免中断当前翻译会话。",
+        )
+
+    if payload.action == "logout":
+        try:
+            account = st.harness_auth.logout(st.project_dir, st.workspace_dir, canonical)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        account["auth_session"] = st.harness_auth.get_session(canonical)
+        st.broadcast({"type": "harness_account_updated", "provider": canonical, "account": account})
+        st.trigger_health_refresh()
+        return {"ok": True, "account": account}
+
+    def _on_update(session_snap: dict[str, Any]) -> None:
+        st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session_snap})
+
+    def _on_complete(done_provider: str, session_snap: dict[str, Any]) -> None:
+        refreshed = harness_account.inspect_harness_account(
+            st.project_dir,
+            st.workspace_dir,
+            done_provider,
+            include_models=True,
+            force_refresh=True,
+        )
+        refreshed["auth_session"] = session_snap
+        st.broadcast(
+            {
+                "type": "harness_account_updated",
+                "provider": done_provider,
+                "account": refreshed,
+                "session": session_snap,
+            }
+        )
+        st.trigger_health_refresh()
+
+    try:
+        session = st.harness_auth.start_login(
+            st.project_dir,
+            st.workspace_dir,
+            canonical,
+            switch=(payload.action == "switch"),
+            no_browser=payload.no_browser,
+            on_update=_on_update,
+            on_complete=_on_complete,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "session": session}
+
+
+@router.post("/api/harness/{provider}/auth/code")
+def submit_harness_auth_code(provider: str, payload: HarnessAuthCodePayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+        session = st.harness_auth.submit_code(canonical, payload.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session})
+    return {"ok": True, "session": session}
+
+
+@router.post("/api/harness/{provider}/auth/cancel")
+def cancel_harness_auth(provider: str, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        canonical = harness_account.normalize_harness_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    session = st.harness_auth.cancel(canonical)
+    if session is not None:
+        st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session})
+    return {"ok": True, "session": session}
 
 
 # ── Tool Updater & Proxy Tester ───────────────────────────────────────────────

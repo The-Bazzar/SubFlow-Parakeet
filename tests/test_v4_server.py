@@ -459,6 +459,162 @@ class V4ServerTests(unittest.TestCase):
             self.assertEqual(tbody["lines"], body["lines"][-2:])
             self.assertEqual(tbody["offset"], tbody["lines"][0]["index"])
 
+    def test_harness_account_inspection_and_auth_controls(self) -> None:
+        import time
+
+        from subtitle_translation.gui import harness_account
+        from subtitle_translation.process import CommandResult
+
+        fake_agy = str(self.root / "agy.exe")
+        Path(fake_agy).write_text("", encoding="utf-8")
+        usage_json = json.dumps(
+            {
+                "status": "SUCCESS",
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "description": "Quota summary",
+                        "groups": [
+                            {
+                                "name": "Gemini Models",
+                                "buckets": [
+                                    {
+                                        "id": "gemini-5h",
+                                        "name": "Five Hour Limit Remaining",
+                                        "window": "5h",
+                                        "remaining_fraction": 0.912,
+                                        "reset_time": "2026-12-23T13:00:00Z",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                },
+            }
+        )
+        models_tsv = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+
+        def _fake_capture(cmd: list[str], **_kwargs: object) -> CommandResult:
+            args = list(cmd)[1:]
+            if args == ["--version"]:
+                return CommandResult(tuple(cmd), 0, "1.6.2\n", "")
+            if args == ["login", "--status"]:
+                return CommandResult(tuple(cmd), 0, "Signed in as demo-user@example.com (Google OAuth).\n", "")
+            if args == ["usage", "--json"]:
+                return CommandResult(tuple(cmd), 0, usage_json, "")
+            if args == ["models"]:
+                return CommandResult(tuple(cmd), 0, models_tsv, "")
+            if args == ["logout"]:
+                return CommandResult(tuple(cmd), 0, "Signed out.\n", "")
+            return CommandResult(tuple(cmd), 1, "", "unexpected command")
+
+        class _FakeAuthProc:
+            def __init__(self) -> None:
+                self.pid = 999999
+                self.stdout = io.BytesIO(
+                    b"Open this URL to authorize:\nhttps://accounts.example.com/oauth?state=abc\nPaste code: "
+                )
+                self.stdin = io.BytesIO()
+                self._done = False
+                self._rc: int | None = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                deadline = time.monotonic() + (timeout or 5.0)
+                while not self._done and time.monotonic() < deadline:
+                    if self.stdin.getvalue():
+                        self._done = True
+                        self._rc = 0
+                        return 0
+                    time.sleep(0.02)
+                self._rc = 0 if self._done else 1
+                return self._rc
+
+            def kill(self) -> None:
+                self._done = True
+                self._rc = 1
+
+        with (
+            mock.patch.object(harness_account, "resolve_agy_executable", return_value=fake_agy),
+            mock.patch.object(harness_account, "capture_command", side_effect=_fake_capture),
+            TestClient(self.app) as client,
+        ):
+            # Strict provider allowlist
+            bad = client.get("/api/harness/evil-bin/account", headers=self.headers)
+            self.assertEqual(bad.status_code, 400)
+
+            # Inspect account, usage, and live models
+            acc = client.get(
+                "/api/harness/antigravity/account",
+                params={"include_models": "true", "refresh": "true"},
+                headers=self.headers,
+            )
+            self.assertEqual(acc.status_code, 200)
+            body = acc.json()
+            self.assertTrue(body["installed"])
+            self.assertTrue(body["authenticated"])
+            self.assertEqual(body["account"], "demo-user@example.com")
+            self.assertEqual(body["auth_method"], "Google OAuth")
+            self.assertEqual(body["version"], "1.6.2")
+            self.assertTrue(body["usage"]["available"])
+            self.assertEqual(body["usage"]["groups"][0]["buckets"][0]["remaining_percent"], 91)
+            self.assertEqual(len(body["models"]), 2)
+            self.assertEqual(body["models"][0]["id"], "gemini-4-neon-high")
+
+            # Active running job blocks logout / switch with 409 Conflict
+            with mock.patch.object(
+                self.state.job_manager,
+                "list_jobs",
+                return_value=[{"id": "job-running", "status": "running"}],
+            ):
+                blocked = client.post(
+                    "/api/harness/antigravity/auth",
+                    json={"action": "switch", "no_browser": False},
+                    headers=self.headers,
+                )
+                self.assertEqual(blocked.status_code, 409)
+
+            # Manual --no-browser switch captures OAuth URL and accepts pasted auth code
+            fake_proc = _FakeAuthProc()
+            with mock.patch.object(harness_account.subprocess, "Popen", return_value=fake_proc):
+                started = client.post(
+                    "/api/harness/antigravity/auth",
+                    json={"action": "switch", "no_browser": True},
+                    headers=self.headers,
+                )
+                self.assertEqual(started.status_code, 200)
+                self.assertEqual(started.json()["session"]["action"], "switch")
+
+                url_seen = None
+                for _ in range(40):
+                    polled = client.get("/api/harness/antigravity/account", headers=self.headers).json()
+                    sess = polled.get("auth_session") or {}
+                    if sess.get("auth_url"):
+                        url_seen = sess["auth_url"]
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(url_seen, "https://accounts.example.com/oauth?state=abc")
+
+                code_res = client.post(
+                    "/api/harness/antigravity/auth/code",
+                    json={"code": "fake-auth-code-123"},
+                    headers=self.headers,
+                )
+                self.assertEqual(code_res.status_code, 200)
+                self.assertIn(b"fake-auth-code-123\n", fake_proc.stdin.getvalue())
+
+                final_status = None
+                for _ in range(50):
+                    polled = client.get("/api/harness/antigravity/account", headers=self.headers).json()
+                    sess = polled.get("auth_session") or {}
+                    if sess.get("status") in {"succeeded", "failed", "cancelled"}:
+                        final_status = sess["status"]
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(final_status, "succeeded")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,9 +32,9 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     id: "ai-engine-models",
     section: "env",
     sectionLabel: "环境与更新",
-    title: "AI 翻译引擎与模型在线发现",
-    description: "切换 AI Harness CLI 或直连 Gemini / DeepSeek / OpenAI 并刷新最新模型",
-    keywords: ["ai", "llm", "api", "harness", "agy", "antigravity", "codex", "deepseek", "gemini", "openai", "模型", "翻译"],
+    title: "AI 翻译引擎、CLI 账号切换与配额",
+    description: "查看 Antigravity/Codex 登录账号与剩余配额、一键切换账号，或直连 LLM API 刷新模型",
+    keywords: ["ai", "llm", "api", "harness", "agy", "antigravity", "codex", "deepseek", "gemini", "openai", "模型", "翻译", "账号", "切换账号", "登录", "退出", "配额", "quota", "oauth"],
   },
   {
     id: "media-tools-update",

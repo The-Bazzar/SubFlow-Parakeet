@@ -6,6 +6,8 @@ import { getPlatform } from "@/lib/platform";
 import { applyThemeAndAccent } from "@/lib/theme";
 import type {
   DesktopSettings,
+  HarnessAccountInfo,
+  HarnessAuthSession,
   JobProgress,
   JobRecord,
   LocalFontEntry,
@@ -61,6 +63,8 @@ interface WorkbenchState {
 
   health: Record<string, any>;
   healthLoading: boolean;
+  harnessAccounts: Record<string, HarnessAccountInfo>;
+  harnessAuthSessions: Record<string, HarnessAuthSession | null>;
   toolUpdateProgress: Record<string, ToolUpdateProgress>;
   toolsVersionTick: number;
 
@@ -95,6 +99,10 @@ interface WorkbenchState {
   pickProjectDir: () => Promise<void>;
 
   refreshHealth: () => Promise<void>;
+  refreshHarnessAccount: (
+    provider: string,
+    opts?: { includeModels?: boolean; refresh?: boolean }
+  ) => Promise<HarnessAccountInfo | null>;
   refreshFonts: (force?: boolean) => Promise<void>;
   refreshJobs: () => Promise<void>;
   selectJob: (jobId: string) => Promise<void>;
@@ -139,6 +147,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   health: {},
   healthLoading: false,
+  harnessAccounts: {},
+  harnessAuthSessions: {},
   toolUpdateProgress: {},
   toolsVersionTick: 0,
 
@@ -196,6 +206,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void get().selectJob(firstJobId);
       }
 
+      const initHarness = (healthRes.data as Record<string, any> | undefined)?.harness;
+      if (
+        !healthRes.loading &&
+        initHarness?.backend === "harness" &&
+        initHarness?.active_cli?.ok &&
+        initHarness?.provider
+      ) {
+        void get().refreshHarnessAccount(String(initHarness.provider).toLowerCase(), { includeModels: false });
+      }
+
       // Connect real-time WebSocket event stream with auto-reconnect
       const connectWs = () => {
         if (wsInstance && wsInstance.readyState <= WebSocket.OPEN) return;
@@ -219,6 +239,45 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 healthLoading: Boolean(msg.loading),
                 ...(msg.data ? { health: msg.data } : {}),
               });
+              const harnessData = msg.data?.harness;
+              if (
+                !msg.loading &&
+                harnessData?.backend === "harness" &&
+                harnessData?.active_cli?.ok &&
+                harnessData?.provider
+              ) {
+                const prov = String(harnessData.provider).toLowerCase();
+                if (!get().harnessAccounts[prov]) {
+                  void get().refreshHarnessAccount(prov, { includeModels: false });
+                }
+              }
+            } else if (t === "harness_auth_session") {
+              const prov = String(msg.provider || "").toLowerCase();
+              const sess = (msg.session ?? null) as HarnessAuthSession | null;
+              if (prov) {
+                set((s) => ({
+                  harnessAuthSessions: { ...s.harnessAuthSessions, [prov]: sess },
+                  harnessAccounts: s.harnessAccounts[prov]
+                    ? { ...s.harnessAccounts, [prov]: { ...s.harnessAccounts[prov], auth_session: sess } }
+                    : s.harnessAccounts,
+                }));
+              }
+            } else if (t === "harness_account_updated") {
+              const prov = String(msg.provider || "").toLowerCase();
+              const acc = msg.account as HarnessAccountInfo | undefined;
+              const sess = (msg.session ?? acc?.auth_session ?? null) as HarnessAuthSession | null;
+              if (prov && acc) {
+                set((s) => ({
+                  harnessAccounts: { ...s.harnessAccounts, [prov]: acc },
+                  harnessAuthSessions: { ...s.harnessAuthSessions, [prov]: sess },
+                }));
+                if (sess?.status === "succeeded") {
+                  const who = acc.account ? `（${acc.account}）` : "";
+                  toast.success(`${acc.display_name} 登录成功${who}`);
+                } else if (sess?.status === "failed" && sess.message) {
+                  toast.error(`${acc.display_name} 登录失败：${sess.message}`);
+                }
+              }
             } else if (t === "settings_updated" && msg.data) {
               const nextSettings = msg.data as DesktopSettings;
               const nextEff = applyVisualPrefs(nextSettings, get().localFonts);
@@ -433,6 +492,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!api) return;
     set({ healthLoading: true });
     await api.refreshEnvHealth();
+  },
+
+  async refreshHarnessAccount(provider, opts = {}) {
+    const api = get().api;
+    if (!api || !provider) return null;
+    try {
+      const info = await api.getHarnessAccount(provider, opts);
+      set((s) => ({
+        harnessAccounts: { ...s.harnessAccounts, [info.provider]: info },
+        harnessAuthSessions: { ...s.harnessAuthSessions, [info.provider]: info.auth_session ?? null },
+      }));
+      return info;
+    } catch {
+      return null;
+    }
   },
 
   async refreshFonts(force = false) {

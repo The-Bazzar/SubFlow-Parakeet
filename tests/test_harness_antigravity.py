@@ -312,6 +312,40 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertIn(long_thought.strip(), trace_content)
             self.assertEqual(summarize_thought("short thought"), "short thought")
 
+    def test_gate_invalid_json_logs_concise_error_snippet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job_gate_err"
+            (job_dir / "out").mkdir(parents=True)
+            display = HarnessStreamDisplay("antigravity", job_dir)
+            emitted: list[tuple[str, str]] = []
+            ps_error = (
+                "Exit code: 1\n"
+                "Command output:\n"
+                "\x1b[31mResourceUnavailable: An error occurred trying to start process 'python.exe': 拒绝访问。\x1b[0m\n"
+            )
+            with patch("subtitle_translation.harness.display.log", side_effect=lambda lvl, msg, **kw: emitted.append((lvl, msg))):
+                display.on_tool_finished(
+                    "run_command",
+                    {"CommandLine": 'python -m subtitle_translation _harness-tool commit-review --job-dir "x"'},
+                    state="DONE",
+                    duration_seconds=5.5,
+                    output=ps_error,
+                )
+                display.on_tool_finished(
+                    "run_command",
+                    {"CommandLine": 'python -m subtitle_translation _harness-tool verify-bundle --job-dir "x"'},
+                    state="DONE",
+                    duration_seconds=1.0,
+                    output="",
+                )
+
+            warn_msgs = [msg for lvl, msg in emitted if lvl == "WARNING"]
+            self.assertEqual(len(warn_msgs), 2)
+            self.assertIn("[Gate] commit-review exited without valid JSON report (5.5s):", warn_msgs[0])
+            self.assertIn("ResourceUnavailable", warn_msgs[0])
+            self.assertNotIn("\x1b[", warn_msgs[0])
+            self.assertEqual(warn_msgs[1], "[Gate] verify-bundle exited without valid JSON report (1.0s)")
+
     def test_managed_process_streams_stdout_lines_and_archives_raw_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "out.jsonl"

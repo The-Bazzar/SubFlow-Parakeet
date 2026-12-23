@@ -12,6 +12,7 @@ function dotTone(ok?: boolean, warn?: boolean): string {
 export function TelemetryBar() {
   const health = useWorkbenchStore((s) => s.health);
   const healthLoading = useWorkbenchStore((s) => s.healthLoading);
+  const harnessAccounts = useWorkbenchStore((s) => s.harnessAccounts);
   const jobs = useWorkbenchStore((s) => s.jobs);
   const jobProgress = useWorkbenchStore((s) => s.jobProgress);
   const settings = useWorkbenchStore((s) => s.settings);
@@ -31,8 +32,29 @@ export function TelemetryBar() {
   const mfaOk = Boolean(health?.mfa?.ready);
   const harnessProbing = Boolean(health?.harness?.probing) || (healthLoading && !health?.harness);
   const harnessIsApi = health?.harness?.backend === "api";
-  const harnessOk = Boolean(harnessIsApi || health?.harness?.active_cli?.ok);
+  const harnessProvider = String(health?.harness?.provider || "antigravity").toLowerCase();
+  const harnessAcc = harnessAccounts[harnessProvider];
+  const harnessCliOk = Boolean(health?.harness?.active_cli?.ok);
+  const harnessAuthKnown = Boolean(harnessAcc && harnessAcc.installed);
+  const harnessAuthed = harnessAuthKnown ? harnessAcc.authenticated : true;
+  const harnessOk = Boolean(harnessIsApi || (harnessCliOk && harnessAuthed));
   const gpuOk = Boolean(health?.gpu?.hevc_nvenc || health?.gpu?.ok);
+
+  const geminiGroup = harnessAcc?.usage?.groups?.[0];
+  const fiveHourBucket = geminiGroup?.buckets?.find((b) => b.window === "5h");
+  const weeklyBucket = geminiGroup?.buckets?.find((b) => b.window === "weekly");
+  const harnessTitle = harnessIsApi
+    ? "当前使用 LLM API 直连，点击打开引擎设置"
+    : harnessAcc?.authenticated
+      ? [
+          `${harnessAcc.display_name}：${harnessAcc.account || harnessAcc.status_text || "已登录"}`,
+          fiveHourBucket ? `5h 剩余 ${fiveHourBucket.remaining_percent}%` : "",
+          weeklyBucket ? `周配额剩余 ${weeklyBucket.remaining_percent}%` : "",
+          "点击管理账号或切换",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "点击配置或登录 AI Harness CLI 账号";
 
   const zoomPct = Math.round((settings?.ui_zoom ?? 1.0) * 100);
 
@@ -42,12 +64,14 @@ export function TelemetryBar() {
       label: pkProbing ? "ASR 探测中" : pkOk ? "Parakeet 就绪" : "ASR 未就绪",
       ok: pkOk,
       warn: !pkOk,
+      title: "点击查看语音识别环境",
     },
     {
       key: "mfa",
       label: mfaProbing ? "MFA 探测中" : mfaOk ? `MFA ${health?.mfa?.version || "就绪"}` : "MFA 未就绪",
       ok: mfaOk,
       warn: !mfaOk && Boolean(health?.mfa?.enabled),
+      title: "点击查看 MFA 声学对轴状态",
     },
     {
       key: "harness",
@@ -55,17 +79,23 @@ export function TelemetryBar() {
         ? "LLM API 直连"
         : harnessProbing
           ? "Harness 探测中"
-          : harnessOk
-            ? `${String(health?.harness?.provider || "Harness").toUpperCase()} 就绪`
-            : "Harness 未就绪",
+          : !harnessCliOk
+            ? "Harness 未就绪"
+            : harnessAuthKnown && !harnessAuthed
+              ? `${harnessProvider.toUpperCase()} 未登录`
+              : harnessAcc?.account
+                ? `${harnessProvider.toUpperCase()} · ${harnessAcc.account.split("@")[0]}`
+                : `${harnessProvider.toUpperCase()} 就绪`,
       ok: harnessOk,
       warn: !harnessOk,
+      title: harnessTitle,
     },
     {
       key: "gpu",
       label: health?.gpu?.hevc_nvenc ? "NVENC" : gpuOk ? "GPU 就绪" : "CPU 模式",
       ok: gpuOk,
       warn: false,
+      title: "点击查看 GPU 与硬件编码状态",
     },
   ];
 
@@ -77,6 +107,7 @@ export function TelemetryBar() {
           <button
             key={c.key}
             type="button"
+            title={c.title}
             onClick={() => openSettingsSection("env")}
             className="inline-flex items-center gap-1.5 hover:text-accent-ink transition-colors cursor-pointer whitespace-nowrap"
           >

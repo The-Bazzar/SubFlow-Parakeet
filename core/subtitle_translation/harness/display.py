@@ -54,6 +54,56 @@ def _extract_gate_name(command_line: str) -> str | None:
     return None
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_GATE_HINT_NOISE_PREFIXES = (
+    "exit code:",
+    "command output:",
+    "stderr:",
+    "stdout:",
+    "at line:",
+    "所在位置 ",
+    "+ ",
+    "categoryinfo",
+    "fullyqualifiederrorid",
+)
+_GATE_ERROR_MARKERS = (
+    "resourceunavailable",
+    "permissionerror",
+    "access is denied",
+    "拒绝访问",
+    "traceback",
+    "exception",
+    "error",
+    "failed",
+    "not found",
+    "no such file",
+    "timed out",
+    "oserror",
+)
+
+
+def _extract_gate_failure_hint(output_text: str, *, max_chars: int = 160) -> str:
+    """Pull a concise single-line diagnostic hint when a gate command produced no JSON report."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", output_text or "")
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    if not lines:
+        return ""
+
+    informative = [
+        line
+        for line in lines
+        if not any(line.lower().startswith(prefix) for prefix in _GATE_HINT_NOISE_PREFIXES)
+    ]
+    candidates = informative or lines
+    highlighted = [
+        line
+        for line in candidates
+        if any(marker in line.lower() for marker in _GATE_ERROR_MARKERS)
+    ]
+    chosen = highlighted[0] if highlighted else " | ".join(candidates[-2:])
+    return summarize_thought(chosen, max_chars=max_chars)
+
+
 def _extract_gate_json(output_text: str) -> dict[str, Any] | None:
     if not output_text:
         return None
@@ -234,8 +284,16 @@ class HarnessStreamDisplay:
                         f"- **Gate `{gate}`**: FAILED ({err_count} error(s), {duration_seconds:.1f}s) — {sample}\n"
                     )
                 else:
-                    self._emit("WARNING", f"[Gate] {gate} exited without valid JSON report ({duration_seconds:.1f}s)")
-                    self._trace_lines.append(f"- **Gate `{gate}`**: invalid output ({duration_seconds:.1f}s)\n")
+                    hint = _extract_gate_failure_hint(output)
+                    suffix = f": {hint}" if hint else ""
+                    self._emit(
+                        "WARNING",
+                        f"[Gate] {gate} exited without valid JSON report ({duration_seconds:.1f}s){suffix}",
+                    )
+                    trace_suffix = f" — {hint}" if hint else ""
+                    self._trace_lines.append(
+                        f"- **Gate `{gate}`**: invalid output ({duration_seconds:.1f}s){trace_suffix}\n"
+                    )
                 return
             self._emit("DEBUG", f"[Command] finished ({duration_seconds:.1f}s)")
             return

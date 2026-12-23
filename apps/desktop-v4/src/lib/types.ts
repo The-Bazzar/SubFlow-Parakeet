@@ -89,6 +89,8 @@ export interface LogLine {
   text: string;
   level?: string;
   stage?: string;
+  project?: string;
+  message?: string;
   timestamp?: string;
 }
 
@@ -278,4 +280,56 @@ export interface ProviderModelsResponse {
   models: ModelOption[];
   current_model?: string;
   default_model?: string;
+}
+
+export interface HarnessUsageBucket {
+  id: string;
+  name: string;
+  window: string;
+  remaining_percent: number;
+  remaining_fraction: number;
+  reset_time?: string | null;
+  description?: string;
+}
+
+export interface HarnessUsageGroup {
+  name: string;
+  description?: string;
+  buckets: HarnessUsageBucket[];
+}
+
+export interface HarnessAuthSession {
+  id: string;
+  provider: string;
+  action: "login" | "switch";
+  status: "running" | "waiting_code" | "succeeded" | "failed" | "cancelled";
+  no_browser: boolean;
+  auth_url?: string | null;
+  message?: string;
+  started_at?: string;
+  finished_at?: string | null;
+}
+
+export interface HarnessAccountInfo {
+  provider: string;
+  display_name: string;
+  installed: boolean;
+  executable?: string | null;
+  version?: string | null;
+  authenticated: boolean;
+  account?: string | null;
+  auth_method?: string | null;
+  status_text?: string | null;
+  supports_browser_login: boolean;
+  supports_no_browser_login: boolean;
+  supports_logout: boolean;
+  usage: {
+    available: boolean;
+    description?: string;
+    groups: HarnessUsageGroup[];
+  };
+  models: ModelOption[];
+  current_model?: string;
+  current_effort?: string;
+  auth_session?: HarnessAuthSession | null;
 }

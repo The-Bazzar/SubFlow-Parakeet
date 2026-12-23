@@ -2,7 +2,6 @@ import * as React from "react";
 import {
   Cpu,
   Download,
-  ExternalLink,
   FolderOpen,
   Mic,
   RefreshCw,
@@ -19,6 +18,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { getPlatform } from "@/lib/platform";
 import type { ModelOption, ToolInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -183,7 +183,6 @@ export function EnvironmentSection() {
 
   const pkOk = Boolean(health?.parakeet?.ok);
   const mfaOk = Boolean(health?.mfa?.ready);
-  const harnessCliOk = Boolean(health?.harness?.active_cli?.ok);
   const gpuOk = Boolean(health?.gpu?.hevc_nvenc || health?.gpu?.ok);
   const providerKeys = Object.keys(providers).length > 0 ? Object.keys(providers) : Object.keys(PROVIDER_LABELS);
 
@@ -435,22 +434,11 @@ export function EnvironmentSection() {
               </div>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5 text-xs text-ink-muted">
-              <span>
-                当前 Harness：{harnessProvider.toUpperCase()} ·{" "}
-                {harnessCliOk
-                  ? `CLI 已就绪 (${health?.harness?.active_cli?.version || "OK"})`
-                  : String(health?.harness?.active_cli?.detail || "未检测到 CLI，请在终端安装登录或切换至 LLM API 直连")}
-              </span>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => openSettingsSection("advanced", { envSearch: "HARNESS" })}
-              >
-                <ExternalLink className="size-3" />
-                查看 Harness 参数
-              </Button>
-            </div>
+            <HarnessAccountCard
+              provider={harnessProvider}
+              envVals={envVals}
+              onEnvUpdated={(updates) => setEnvVals((prev) => ({ ...prev, ...updates }))}
+            />
           )}
         </Card>
       </section>

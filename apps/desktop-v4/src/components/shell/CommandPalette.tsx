@@ -1,5 +1,6 @@
 import { Command } from "cmdk";
 import {
+  ArrowLeftRight,
   Clapperboard,
   FolderOpen,
   Palette,
@@ -92,6 +93,13 @@ export function CommandPalette() {
             </Command.Group>
 
             <Command.Group heading="常用快捷操作" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-ink-subtle">
+              <Command.Item
+                onSelect={() => run(() => openSettingsSection("env"))}
+                className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"
+              >
+                <ArrowLeftRight className="size-4" />
+                <span>切换 AI Harness CLI 账号 / 查看配额与模型</span>
+              </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openSettingsSection("appearance"))}
                 className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"

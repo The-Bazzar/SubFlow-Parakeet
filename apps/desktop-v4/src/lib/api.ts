@@ -5,6 +5,8 @@ import type {
   ConfigFileEntry,
   DesktopSettings,
   EnvConfigResponse,
+  HarnessAccountInfo,
+  HarnessAuthSession,
   JobProgress,
   JobRecord,
   LogLine,
@@ -263,6 +265,42 @@ export class SubFlowApiClient {
     return this.req<{ started: boolean; tool_id: string }>(`/api/tools/${encodeURIComponent(toolId)}/update`, {
       method: "POST",
       body: JSON.stringify({ force_standalone: forceStandalone }),
+    });
+  }
+
+  // Harness CLI Account & Quota Management
+  getHarnessAccount(
+    provider: string,
+    opts: { includeModels?: boolean; refresh?: boolean } = {}
+  ): Promise<HarnessAccountInfo> {
+    const qs = new URLSearchParams();
+    if (opts.includeModels) qs.set("include_models", "true");
+    if (opts.refresh) qs.set("refresh", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/account${suffix}`);
+  }
+  triggerHarnessAuth(
+    provider: string,
+    action: "login" | "logout" | "switch",
+    noBrowser = false
+  ): Promise<{ ok: boolean; account?: HarnessAccountInfo; session?: HarnessAuthSession }> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/auth`, {
+      method: "POST",
+      body: JSON.stringify({ action, no_browser: noBrowser }),
+    });
+  }
+  submitHarnessAuthCode(
+    provider: string,
+    code: string
+  ): Promise<{ ok: boolean; session: HarnessAuthSession }> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/auth/code`, {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+  }
+  cancelHarnessAuth(provider: string): Promise<{ ok: boolean; session: HarnessAuthSession | null }> {
+    return this.req(`/api/harness/${encodeURIComponent(provider)}/auth/cancel`, {
+      method: "POST",
     });
   }
 }

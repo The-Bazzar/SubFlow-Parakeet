@@ -137,6 +137,97 @@ class DownloadStageTests(unittest.TestCase):
                 self.assertEqual(args[args.index("--cookies") + 1], str(invocation.resolve() / "cookies.txt"))
                 self.assertEqual(call.kwargs["cwd"], invocation.resolve())
 
+    def test_download_reuses_local_url_cache_without_invoking_ytdlp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proj = root / "Sample Video"
+            proj.mkdir()
+            orig = proj / "Sample Video.original.mp4"
+            orig.write_bytes(b"already-downloaded-mp4")
+            (proj / "Sample Video.png").write_bytes(b"png")
+            (proj / "Sample Video.info.json").write_text(
+                '{"id": "IQ6nBjFrL6Q", "extractor_key": "Youtube", "webpage_url": "https://www.youtube.com/watch?v=IQ6nBjFrL6Q"}',
+                encoding="utf-8",
+            )
+            config = ProjectConfig(root, {}, root)
+            with (
+                mock.patch.object(stages, "run_command") as run_mock,
+                mock.patch.object(stages, "capture_command") as cap_mock,
+            ):
+                # Matches canonical watch URL, short youtu.be URL, and URL with timestamp query
+                for url in (
+                    "https://www.youtube.com/watch?v=IQ6nBjFrL6Q",
+                    "https://youtu.be/IQ6nBjFrL6Q?t=42",
+                    "https://m.youtube.com/watch?v=IQ6nBjFrL6Q&feature=share",
+                ):
+                    res = stages.download_video(url, config)
+                    self.assertTrue(res.success, res.diagnostics)
+                    self.assertEqual(Path(res.outputs["render_video"]), orig.resolve())
+                run_mock.assert_not_called()
+                cap_mock.assert_not_called()
+
+    def test_download_skips_redownload_for_non_mkv_existing_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proj = root / "Clip"
+            proj.mkdir()
+            orig = proj / "Clip.original.webm"
+            orig.write_bytes(b"existing-webm")
+            config = ProjectConfig(root, {}, root)
+            seen_cmds = []
+
+            def fake_cmd(args, **kwargs):
+                seen_cmds.append(list(args))
+                if "--get-title" in args:
+                    return CommandResult(tuple(args), 0, "Clip\n")
+                return CommandResult(tuple(args), 0)
+
+            with (
+                mock.patch.object(ProjectConfig, "resolve_tool", return_value="yt-dlp"),
+                mock.patch.object(stages, "capture_command", side_effect=fake_cmd),
+                mock.patch.object(stages, "run_command", side_effect=fake_cmd),
+            ):
+                res = stages.download_video("https://example.invalid/clip", config)
+
+            self.assertTrue(res.success, res.diagnostics)
+            self.assertEqual(Path(res.outputs["render_video"]), orig.resolve())
+            self.assertIn("--skip-download", seen_cmds[-1])
+
+    def test_prepare_video_reuses_valid_existing_edit_video_and_reencodes_when_corrupt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            orig = root / "Clip.original.mp4"
+            edit = root / "Clip.mkv"
+            orig.write_bytes(b"orig")
+            edit.write_bytes(b"valid-encoded-edit")
+            config = ProjectConfig(root, {}, root)
+
+            # Intact existing edit video skips FFmpeg completely
+            with (
+                mock.patch.object(ProjectConfig, "resolve_tool", return_value="ffmpeg"),
+                mock.patch.object(stages, "probe_video_stream", return_value={"codec_type": "video", "width": 1920}),
+                mock.patch.object(stages, "run_command") as run_mock,
+            ):
+                res = stages.prepare_video(orig, config)
+            self.assertTrue(res.success, res.diagnostics)
+            self.assertEqual(Path(res.outputs["edit_video"]), edit.resolve())
+            run_mock.assert_not_called()
+
+            # Corrupt existing edit video triggers clean re-encode
+            def fake_encode(args, **kwargs):
+                Path(args[-1]).write_bytes(b"fresh-reencoded")
+                return CommandResult(tuple(args), 0)
+
+            with (
+                mock.patch.object(ProjectConfig, "resolve_tool", return_value="ffmpeg"),
+                mock.patch.object(stages, "probe_video_stream", return_value=None),
+                mock.patch.object(stages, "run_command", side_effect=fake_encode) as run_mock,
+            ):
+                res2 = stages.prepare_video(orig, config)
+            self.assertTrue(res2.success, res2.diagnostics)
+            self.assertEqual(run_mock.call_count, 1)
+            self.assertEqual(edit.read_bytes(), b"fresh-reencoded")
+
 
 if __name__ == "__main__":
     unittest.main()

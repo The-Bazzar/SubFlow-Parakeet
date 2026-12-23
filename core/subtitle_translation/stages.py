@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import unicodedata
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -229,7 +230,145 @@ def trim_letterbox_thumbnail(image_path: Path) -> bool:
         return False
 
 
+_YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_ORIGINAL_VIDEO_SEARCH_ORDER = (".mkv", ".mp4", ".webm", ".m4v", ".mov", ".flv", ".avi")
+
+
+def _extract_youtube_video_id(url: str) -> str | None:
+    """Extract canonical 11-character YouTube video ID from standard watch/shorts/youtu.be URLs."""
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m."):
+        host = host[2:]
+    if host == "youtu.be":
+        cand = parsed.path.strip("/").split("/", 1)[0]
+        return cand if _YOUTUBE_ID_RE.match(cand) else None
+    if host in {"youtube.com", "youtube-nocookie.com"}:
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts and parts[0] == "watch":
+            vid = urllib.parse.parse_qs(parsed.query).get("v", [""])[0].strip()
+            return vid if _YOUTUBE_ID_RE.match(vid) else None
+        if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live", "v"}:
+            cand = parts[1].strip()
+            return cand if _YOUTUBE_ID_RE.match(cand) else None
+    return None
+
+
+def _normalize_compare_url(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except ValueError:
+        return (url or "").strip()
+    if not parsed.scheme or not parsed.netloc:
+        return (url or "").strip().rstrip("/")
+    path = parsed.path.rstrip("/")
+    normalized = parsed._replace(
+        scheme=parsed.scheme.lower(),
+        netloc=parsed.netloc.lower(),
+        path=path,
+        fragment="",
+    )
+    return urllib.parse.urlunparse(normalized)
+
+
+def _find_existing_original_video(folder: Path, folder_name: str) -> Path | None:
+    """Return an existing non-empty `<folder_name>.original.<ext>` across all supported video extensions."""
+    for ext in _ORIGINAL_VIDEO_SEARCH_ORDER:
+        candidate = folder / f"{folder_name}.original{ext}"
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _info_json_matches_url(info_path: Path, target_url: str, yt_id: str | None) -> bool:
+    """Fast check whether a yt-dlp `.info.json` belongs to the requested video URL."""
+    try:
+        with info_path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+
+    if yt_id:
+        id_tokens = (
+            f'"id": "{yt_id}"'.encode("utf-8"),
+            f'"id":"{yt_id}"'.encode("utf-8"),
+        )
+        if not any(tok in head for tok in id_tokens):
+            return False
+
+    try:
+        raw_text = info_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+    norm_target = _normalize_compare_url(target_url)
+    if not yt_id and norm_target and norm_target.split("://", 1)[-1].lower() not in raw_text.lower():
+        return False
+
+    try:
+        payload = json.loads(raw_text)
+    except (ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+
+    if yt_id:
+        info_id = str(payload.get("id") or "").strip()
+        extractor = str(payload.get("extractor_key") or payload.get("extractor") or "").lower()
+        webpage = str(payload.get("webpage_url") or payload.get("original_url") or "")
+        if info_id == yt_id and ("youtube" in extractor or _extract_youtube_video_id(webpage) == yt_id):
+            return True
+
+    for key in ("webpage_url", "original_url"):
+        val = str(payload.get(key) or "").strip()
+        if val and _normalize_compare_url(val) == norm_target:
+            return True
+    return False
+
+
+def _find_cached_download_for_url(output_dir: Path, url: str) -> Path | None:
+    """Locate an already-downloaded project folder for `url` without invoking yt-dlp."""
+    root = Path(output_dir)
+    if not root.is_dir():
+        return None
+    yt_id = _extract_youtube_video_id(url)
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return None
+
+    for folder in entries:
+        if not folder.is_dir():
+            continue
+        folder_name = folder.name
+        existing_video = _find_existing_original_video(folder, folder_name)
+        if existing_video is None:
+            continue
+        info_path = folder / f"{folder_name}.info.json"
+        if not info_path.is_file():
+            continue
+        has_sidecar = (folder / f"{folder_name}.png").is_file() or (folder / f"{folder_name}.description").is_file()
+        if not has_sidecar:
+            continue
+        if _info_json_matches_url(info_path, url, yt_id):
+            return existing_video
+    return None
+
+
 def download_video(url: str, config: ProjectConfig) -> StageResult:
+    cached_video = _find_cached_download_for_url(config.output_dir, url)
+    if cached_video is not None:
+        log("INFO", f"Reusing already downloaded video (skipping yt-dlp): {cached_video.name}", stage="download")
+        return StageResult.ok(render_video=str(cached_video.resolve()))
+
     ytdlp = config.resolve_tool("YTDLP_PATH_WIN" if os.name == "nt" else "YTDLP_PATH_LINUX", "yt-dlp")
     if not ytdlp:
         return StageResult.fail(127, "yt-dlp command not found")
@@ -258,9 +397,9 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
     folder_name = _safe_folder_name(title_lines[-1])
     folder = config.output_dir / folder_name
     folder.mkdir(parents=True, exist_ok=True)
-    existing = folder / f"{folder_name}.original.mkv"
+    existing = _find_existing_original_video(folder, folder_name)
     common = ["-o", str(folder / f"{folder_name}.%(ext)s"), *net_args, *cookie_args]
-    if existing.is_file():
+    if existing is not None:
         ytdlp_args = common + [
             "--skip-download",
             "--write-thumbnail",
@@ -380,7 +519,7 @@ def _prepare_args(
 
 
 @logged_stage("prepare_video")
-def prepare_video(original_video: str | Path, config: ProjectConfig) -> StageResult:
+def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_existing: bool = True) -> StageResult:
     original = _absolute(original_video)
     if not original.is_file():
         return StageResult.fail(1, f"original video not found: {original}")
@@ -391,6 +530,18 @@ def prepare_video(original_video: str | Path, config: ProjectConfig) -> StageRes
     output = original.with_name(f"{base}.mkv")
     if output.resolve() == original.resolve():
         return StageResult.fail(1, "prepared video would overwrite the original video")
+    if reuse_existing and output.is_file():
+        try:
+            out_stat = output.stat()
+            orig_stat = original.stat()
+        except OSError:
+            out_stat = None
+            orig_stat = None
+        if out_stat is not None and orig_stat is not None and out_stat.st_size > 0 and out_stat.st_mtime >= orig_stat.st_mtime:
+            if probe_video_stream(output, ffprobe=_ffprobe_path(ffmpeg)) is not None:
+                log("INFO", f"prepare-video: reusing existing edit video {output.name}")
+                return StageResult.ok(edit_video=str(output.resolve()))
+            log("WARNING", f"prepare-video: existing {output.name} failed ffprobe validation; re-encoding")
     temporary = output.with_name(f".{output.stem}.prepare.{uuid.uuid4().hex}.mkv")
     enc_pref = (config.get("PREPARE_VIDEO_ENCODER", "auto") or "auto").strip().lower()
     raw_cq = (config.get("PREPARE_VIDEO_CQ", "12") or "12").strip()
@@ -662,7 +813,7 @@ def main_prepare_video(argv: Sequence[str]) -> int:
     parser = _parser_with_project("Prepare an edit video", "prepare-video")
     parser.add_argument("original_video")
     args = parser.parse_args(argv)
-    result = prepare_video(args.original_video, _config_from_args(args))
+    result = prepare_video(args.original_video, _config_from_args(args), reuse_existing=False)
     if result.success:
         print(f"OUTPUT_VIDEO={result.outputs['edit_video']}")
     else:

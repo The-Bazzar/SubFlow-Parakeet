@@ -77,6 +77,7 @@ NON_NEGATIVE_INT_KEYS = frozenset({
     "TAVILY_MAX_QUERIES",
     "PREPARE_VIDEO_CQ",
     "HARNESS_MAX_INSPECT_FRAMES",
+    "HARNESS_STALL_TIMEOUT",
 })
 
 SELECT_OPTIONS: dict[str, list[str]] = {

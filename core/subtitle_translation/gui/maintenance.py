@@ -502,7 +502,7 @@ def _default_launch_v4(
     print(
         "未检测到已编译的 SubFlowParakeet-v4.exe 桌面端程序。\n"
         "请选择以下方式之一启动 v4 桌面工作台：\n"
-        "  1. Windows 用户：从 GitHub Releases 下载 SubFlow-Parakeet-4.0.0-x64-setup.exe 或 SubFlowParakeet-v4.exe\n"
+        "  1. Windows 用户：从 GitHub Releases 下载最新 SubFlow-Parakeet-*-x64-setup.exe 或 SubFlowParakeet-v4.exe\n"
         "  2. 源码开发模式：运行 .\\scripts\\dev_v4.ps1（或构建安装包 .\\scripts\\build_v4_tauri.ps1）\n"
         "  3. 仅启动本地 FastAPI 后端：subtitle-translation gui --server",
         file=sys.stderr,

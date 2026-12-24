@@ -12,7 +12,7 @@ from typing import Any, Callable
 from ..artifacts import file_sha256, read_json_object
 from ..bilingual_translation import SPLIT_PROMPT_FALLBACK
 from ..chapters import Chapter, read_original_chapters
-from ..config import ProjectConfig, resolve_harness_provider, resolve_positive_int
+from ..config import ProjectConfig, canonical_harness_provider, resolve_harness_provider, resolve_positive_int
 from ..project_logging import log, logged_stage
 from ..source_review import SourceUnit
 from .adapter import HarnessAdapter, HarnessRuntimeInfo
@@ -39,6 +39,7 @@ from .bundle import (
 
 DEFAULT_HARNESS_TIMEOUT = 1800
 MAX_REPAIR_ROUNDS = 2
+MAX_STALL_RECOVERIES = 2
 
 
 @dataclass(frozen=True)
@@ -248,9 +249,11 @@ def find_resumable_job_bundle(
     has_metadata: bool,
     existing_glossary_path: Path | None = None,
     reuse_glossary: bool = False,
+    provider: str | None = None,
     admission_guard: Callable[[], None] | None = None,
 ) -> tuple[Path, dict[str, Any]] | None:
-    """Return the newest incomplete harness job bundle with committed review or validated parts."""
+    """Return the newest incomplete harness job bundle with committed review, validated parts, or resumable Phase 1 session."""
+    target_provider = canonical_harness_provider(provider) if provider else ""
     best: tuple[int, int, Path, dict[str, Any]] | None = None
     for rank, candidate in enumerate(
         _matching_job_candidates(
@@ -277,12 +280,46 @@ def find_resumable_job_bundle(
         info = inspect_partial_bundle(candidate)
         if not info.get("resumable"):
             continue
-        score = len(info.get("completed_parts") or []) * 10 + (1 if info.get("review_committed") else 0) + (1 if info.get("metadata_ok") else 0)
+        has_deliverable_progress = (
+            bool(info.get("review_committed"))
+            or bool(info.get("completed_parts"))
+            or (has_metadata and bool(info.get("metadata_ok")))
+        )
+        if not has_deliverable_progress:
+            # Phase 1 session-only resume requires matching provider and a saved conversation_id.
+            sess = info.get("session") or {}
+            sess_prov = canonical_harness_provider(str(sess.get("provider") or ""))
+            if not sess.get("conversation_id") or (target_provider and sess_prov != target_provider):
+                continue
+            score = 1
+        else:
+            score = (
+                2
+                + len(info.get("completed_parts") or []) * 10
+                + (5 if info.get("review_committed") else 0)
+                + (1 if info.get("metadata_ok") else 0)
+            )
         if best is None or score > best[0] or (score == best[0] and rank < best[1]):
             best = (score, rank, candidate, info)
     if best is None:
         return None
     return best[2], best[3]
+
+
+def _phase1_resume_prompt(job_dir: Path) -> str:
+    return (
+        f"RESUME interrupted session in workspace ({job_dir.name}). "
+        "Your previous connection was interrupted before Phase 1 finished. "
+        "Do NOT repeat web searches you already completed — continue directly from your research to write "
+        "out/glossary.md and out/source_review.json, run commit-review, then complete Phase 2, Phase 2.5, "
+        "and verify-bundle until ok:true."
+    )
+
+
+def _stall_resume_prompt(job_dir: Path, partial_info: dict[str, Any]) -> str:
+    if partial_info.get("review_committed") or partial_info.get("completed_parts"):
+        return _resume_prompt(job_dir, partial_info)
+    return _phase1_resume_prompt(job_dir)
 
 
 def _resume_prompt(job_dir: Path, resume_info: dict[str, Any]) -> str:
@@ -454,17 +491,27 @@ def run_harness_semantic_workflow(
             has_metadata=has_metadata,
             existing_glossary_path=existing_glossary_path,
             reuse_glossary=reuse_glossary,
+            provider=runtime.provider,
             admission_guard=admission_guard,
         )
         if resumed is not None:
             job_dir, resumed_info = resumed
-            log(
-                "INFO",
-                f"Resuming partial harness bundle job={job_dir.name} "
-                f"(review_committed={resumed_info.get('review_committed', False)}, "
-                f"completed_parts={len(resumed_info.get('completed_parts') or [])}/{resumed_info.get('total_parts', 0)}, "
-                f"metadata_ok={resumed_info.get('metadata_ok', False)})",
-            )
+            if resumed_info.get("phase1_resumable") and not resumed_info.get("review_committed"):
+                sess = resumed_info.get("session") or {}
+                sid = str(sess.get("conversation_id") or "")
+                log(
+                    "INFO",
+                    f"Resuming interrupted Phase 1 harness session job={job_dir.name} "
+                    f"provider={runtime.provider} session={sid[:8] or '-'}",
+                )
+            else:
+                log(
+                    "INFO",
+                    f"Resuming partial harness bundle job={job_dir.name} "
+                    f"(review_committed={resumed_info.get('review_committed', False)}, "
+                    f"completed_parts={len(resumed_info.get('completed_parts') or [])}/{resumed_info.get('total_parts', 0)}, "
+                    f"metadata_ok={resumed_info.get('metadata_ok', False)})",
+                )
 
     if job_dir is None:
         job_dir = prepare_job_bundle(
@@ -503,21 +550,41 @@ def run_harness_semantic_workflow(
 
     deadline = time.monotonic() + timeout_seconds
     conversation_id: str | None = None
-    prompt = _resume_prompt(job_dir, resumed_info) if resumed_info is not None else _initial_prompt(job_dir)
-    last_report: dict[str, Any] = {}
+    resume_on_next_call = False
+    phase1_session_fallback_available = False
+    if resumed_info is not None:
+        if resumed_info.get("phase1_resumable") and not resumed_info.get("review_committed"):
+            sess = resumed_info.get("session") or {}
+            saved_cid = str(sess.get("conversation_id") or "").strip()
+            if saved_cid:
+                conversation_id = saved_cid
+                resume_on_next_call = True
+                phase1_session_fallback_available = True
+                prompt = _phase1_resume_prompt(job_dir)
+            else:
+                prompt = _initial_prompt(job_dir)
+        else:
+            prompt = _resume_prompt(job_dir, resumed_info)
+    else:
+        prompt = _initial_prompt(job_dir)
 
-    for attempt in range(1 + MAX_REPAIR_ROUNDS):
+    last_report: dict[str, Any] = {}
+    repair_rounds_used = 0
+    stall_recoveries_used = 0
+
+    while True:
         if admission_guard:
             admission_guard()
         remaining = deadline - time.monotonic()
         if remaining <= 1.0:
             raise TimeoutError("harness semantic workflow exceeded HARNESS_TIMEOUT")
 
+        used_resume_id = conversation_id if resume_on_next_call else None
         run_result = adapter.run_job(
             job_dir,
             prompt,
             config,
-            resume_conversation_id=conversation_id if attempt > 0 else None,
+            resume_conversation_id=used_resume_id,
             timeout_seconds=remaining,
             admission_guard=admission_guard,
         )
@@ -526,10 +593,10 @@ def run_harness_semantic_workflow(
 
         last_report = run_verify_bundle(job_dir)
         if last_report.get("ok"):
-            if run_result.timed_out:
+            if run_result.timed_out or run_result.stalled:
                 log(
                     "WARNING",
-                    f"Harness process timed out after producing a verified bundle "
+                    f"Harness process stopped after producing a verified bundle "
                     f"(sentences={last_report.get('sentence_count', 0)}, "
                     f"events={last_report.get('event_count', 0)}); accepting verified deliverables",
                 )
@@ -538,15 +605,49 @@ def run_harness_semantic_workflow(
         if run_result.timed_out:
             raise TimeoutError("harness process timed out")
 
+        if run_result.stalled:
+            stall_recoveries_used += 1
+            if stall_recoveries_used > MAX_STALL_RECOVERIES:
+                raise TimeoutError("harness process stalled repeatedly without progress")
+            partial = inspect_partial_bundle(job_dir)
+            prompt = _stall_resume_prompt(job_dir, partial)
+            # For Phase 2+ completed parts, a fresh session on remaining parts keeps context clean;
+            # for Phase 1 stalls, resume the existing conversation_id to preserve completed web research.
+            resume_on_next_call = bool(conversation_id and not partial.get("review_committed"))
+            log(
+                "WARNING",
+                f"[Watchdog] 检测到网络假死/长时间无响应，自动续跑 ({stall_recoveries_used}/{MAX_STALL_RECOVERIES}) "
+                f"(mode={'resume-session' if resume_on_next_call else 'fresh-from-checkpoint'})",
+            )
+            continue
+
+        # If a cross-run Phase 1 --resume failed (e.g. expired remote session), fall back cleanly to a fresh session once.
+        if phase1_session_fallback_available and used_resume_id and run_result.exit_code != 0:
+            phase1_session_fallback_available = False
+            partial = inspect_partial_bundle(job_dir)
+            if not partial.get("review_committed") and not partial.get("completed_parts"):
+                log(
+                    "WARNING",
+                    f"Resuming previous Phase 1 session ({used_resume_id[:8]}) failed (exit={run_result.exit_code}); "
+                    "starting a fresh session in the same workspace",
+                )
+                conversation_id = None
+                resume_on_next_call = False
+                prompt = _initial_prompt(job_dir)
+                continue
+        phase1_session_fallback_available = False
+
         summary = "; ".join(err.get("message", str(err)) for err in last_report.get("errors", [])[:5])
         log(
             "WARNING",
-            f"Harness verification attempt {attempt + 1}/{1 + MAX_REPAIR_ROUNDS} failed: "
+            f"Harness verification attempt {repair_rounds_used + 1}/{1 + MAX_REPAIR_ROUNDS} failed: "
             f"exit={run_result.exit_code} errors={last_report.get('error_count', 0)} ({summary})",
         )
-        if attempt >= MAX_REPAIR_ROUNDS or not conversation_id:
+        if repair_rounds_used >= MAX_REPAIR_ROUNDS or not conversation_id:
             detail = run_result.stderr_tail or summary
             raise ValueError(f"harness semantic workflow failed verification: {detail}")
+        repair_rounds_used += 1
+        resume_on_next_call = True
         prompt = _repair_prompt(last_report)
 
     imported = import_verified_bundle(

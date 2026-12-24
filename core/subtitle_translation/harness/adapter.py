@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..config import ProjectConfig
+from ..artifacts import atomic_write_json, read_json_object
+from ..config import ProjectConfig, canonical_harness_provider
 
 
 HARNESS_WHOLE_VERSION = "harness-whole-v1"
 HARNESS_SPLIT_VERSION = "harness-split-v1"
 HARNESS_REVIEW_POLICY = "harness-source-review-v1"
+SESSION_STATE_RELPATH = Path("work") / "session_state.json"
+DEFAULT_HARNESS_STALL_TIMEOUT = 360
+DEFAULT_HARNESS_HEARTBEAT_SECONDS = 30.0
 
 SENSITIVE_ENV_KEYS = frozenset(
     {
@@ -110,6 +116,111 @@ class HarnessRunResult:
     duration_seconds: float = 0.0
     stderr_tail: str = ""
     timed_out: bool = False
+    stalled: bool = False
+
+
+def resolve_harness_stall_timeout(config: ProjectConfig) -> float | None:
+    """Resolve idle-stall watchdog threshold in seconds (0 disables the watchdog)."""
+    raw = config.get("HARNESS_STALL_TIMEOUT", "").strip()
+    if not raw:
+        return float(DEFAULT_HARNESS_STALL_TIMEOUT)
+    try:
+        parsed = int(raw)
+    except ValueError as error:
+        raise ValueError("HARNESS_STALL_TIMEOUT must be a non-negative integer") from error
+    if parsed < 0:
+        raise ValueError("HARNESS_STALL_TIMEOUT must be a non-negative integer")
+    return None if parsed == 0 else float(parsed)
+
+
+def format_elapsed_brief(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    return f"{mins}m{rem:02d}s"
+
+
+def save_harness_session_state(
+    job_dir: Path,
+    *,
+    provider: str,
+    conversation_id: str,
+    model: str = "",
+) -> None:
+    """Persist the active CLI conversation/session ID so interrupted Phase 1 runs can resume."""
+    clean_id = str(conversation_id or "").strip()
+    if not clean_id or clean_id == "stateless-repair":
+        return
+    target = Path(job_dir) / SESSION_STATE_RELPATH
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(
+            target,
+            {
+                "provider": canonical_harness_provider(provider),
+                "conversation_id": clean_id,
+                "model": str(model or "").strip(),
+                "updated_at": round(time.time(), 3),
+            },
+        )
+    except OSError:
+        pass
+
+
+def load_harness_session_state(job_dir: Path) -> dict[str, str] | None:
+    """Load the persisted CLI session checkpoint (or recover it from stream JSONL logs)."""
+    job_root = Path(job_dir)
+    target = job_root / SESSION_STATE_RELPATH
+    if target.is_file():
+        try:
+            payload = read_json_object(target)
+            prov = canonical_harness_provider(str(payload.get("provider") or ""))
+            cid = str(payload.get("conversation_id") or "").strip()
+            if prov and cid and cid != "stateless-repair":
+                return {
+                    "provider": prov,
+                    "conversation_id": cid,
+                    "model": str(payload.get("model") or "").strip(),
+                }
+        except (OSError, ValueError):
+            pass
+
+    # Backward-compatible recovery for jobs interrupted before session_state.json existed
+    stream_patterns = (
+        ("antigravity", "agy_stream_*.jsonl", ("conversation_id",)),
+        ("codex", "codex_stream_*.jsonl", ("thread_id",)),
+        ("deepseek", "dsh_stream_*.jsonl", ("sessionId", "session_id")),
+    )
+    for prov, pattern, keys in stream_patterns:
+        files = sorted(job_root.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stream_file in files:
+            try:
+                with stream_file.open("r", encoding="utf-8", errors="replace") as handle:
+                    for idx, raw_line in enumerate(handle):
+                        if idx > 80:
+                            break
+                        line = raw_line.strip()
+                        if not line.startswith("{"):
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(obj, dict):
+                            continue
+                        sources = [obj]
+                        for nested in ("step_update", "data", "result", "init"):
+                            if isinstance(obj.get(nested), dict):
+                                sources.append(obj[nested])
+                        for src in sources:
+                            for key in keys:
+                                val = src.get(key)
+                                if isinstance(val, str) and val.strip():
+                                    return {"provider": prov, "conversation_id": val.strip(), "model": ""}
+            except OSError:
+                continue
+    return None
 
 
 class HarnessAdapter(Protocol):

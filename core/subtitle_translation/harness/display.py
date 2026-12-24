@@ -132,6 +132,14 @@ class HarnessStreamDisplay:
     def _emit(self, level: str, message: str) -> None:
         log(level, message, stage="harness")
 
+    def on_notice(self, level: str, message: str, *, record_trace: bool = False) -> None:
+        cleaned = (message or "").strip()
+        if not cleaned:
+            return
+        self._emit(level, cleaned)
+        if record_trace:
+            self._trace_lines.append(f"- **{level}**: {cleaned}\n")
+
     def on_start(self, *, model: str = "", conversation_id: str = "", resumed: bool = False) -> None:
         mode = "Resume" if resumed else "Start"
         if conversation_id.startswith("session-") and len(conversation_id) > 8:

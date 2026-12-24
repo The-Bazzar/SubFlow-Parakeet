@@ -69,10 +69,10 @@ export function Titlebar() {
           </span>
           <span
             data-tauri-drag-region
-            title={`SubFlow Parakeet v4 Workbench (Core v${appVersion})`}
+            title={`SubFlow Parakeet Workbench (v${appVersion})`}
             className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-ink"
           >
-            v4.0
+            v{String(appVersion || "4.1.0").split("-")[0]}
           </span>
         </div>
 

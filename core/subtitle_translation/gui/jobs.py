@@ -42,12 +42,15 @@ ALLOWED_COMMANDS = frozenset({
     "setup-asr",
 })
 
-ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 LOGURU_LINE_RE = re.compile(
     r"^(?P<time>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+[+-]\d{2}:\d{2})\s+\|\s+"
     r"(?P<level>[A-Z]+)\s*\|\s+(?P<project>[^|]+?)\s+\|\s+(?P<stage>[^|]+?)\s+\|\s+(?P<message>.*)$"
 )
 OUTPUT_MARKER_RE = re.compile(r"^(OUTPUT_[A-Z0-9_]+)=(.+)$")
+RUN_LOG_PATH_RE = re.compile(r"Run started;\s+log=(.+)$")
+GRACEFUL_STOP_ESCALATION_SECONDS = 5.0
 MAX_HISTORY = 200
 MAX_IN_MEMORY_LOGS = 4000
 
@@ -77,7 +80,7 @@ def default_gui_state_dir() -> Path:
 
 
 def strip_ansi(text: str) -> str:
-    return ANSI_ESCAPE_RE.sub("", text)
+    return CONTROL_CHAR_RE.sub("", ANSI_ESCAPE_RE.sub("", text))
 
 
 def parse_log_line(raw: str, index: int) -> dict[str, Any]:
@@ -744,6 +747,7 @@ class JobManager:
             "exit_code": None,
             "error": None,
             "outputs": {},
+            "output_dir": None,
             "log_file": str(log_file),
             "log_count": 0,
             "stop_requests": 0,
@@ -873,7 +877,25 @@ class JobManager:
                 terminate_process_tree(process_to_signal)
             else:
                 self._send_graceful_interrupt(process_to_signal)
+                self._schedule_stop_escalation(job_id, process_to_signal)
         return public_job
+
+    def _schedule_stop_escalation(self, job_id: str, process: subprocess.Popen) -> None:
+        """Escalate a stuck graceful stop to full process-tree termination after a short grace period."""
+        def _watch() -> None:
+            deadline = time.monotonic() + GRACEFUL_STOP_ESCALATION_SECONDS
+            while time.monotonic() < deadline:
+                if process.poll() is not None or self._shutdown.is_set():
+                    return
+                time.sleep(0.2)
+            if process.poll() is not None:
+                return
+            with self._lock:
+                still_same = self._active_job_id == job_id and self._active_process is process
+            if still_same:
+                terminate_process_tree(process)
+
+        threading.Thread(target=_watch, name=f"job-stop-escalate-{job_id}", daemon=True).start()
 
     @staticmethod
     def _send_graceful_interrupt(process: subprocess.Popen) -> None:
@@ -1043,8 +1065,35 @@ class JobManager:
 
             marker = OUTPUT_MARKER_RE.match(entry["text"].strip())
             if marker:
-                job["outputs"][marker.group(1)] = marker.group(2).strip()
+                out_key = marker.group(1)
+                out_val = marker.group(2).strip()
+                job["outputs"][out_key] = out_val
+                if out_val and out_key in {
+                    "OUTPUT_ASS",
+                    "OUTPUT_JSON",
+                    "OUTPUT_VIDEO",
+                    "OUTPUT_BURNED",
+                    "OUTPUT_GLOSSARY",
+                    "OUTPUT_SUBTITLE",
+                }:
+                    try:
+                        out_path = Path(out_val)
+                        derived_dir = str(out_path if out_path.is_dir() else out_path.parent)
+                        if derived_dir and job.get("output_dir") != derived_dir:
+                            job["output_dir"] = derived_dir
+                    except OSError:
+                        pass
                 output_changed = True
+            elif not job.get("output_dir"):
+                run_log_match = RUN_LOG_PATH_RE.search(entry.get("message") or "")
+                if run_log_match:
+                    try:
+                        log_target = Path(run_log_match.group(1).strip())
+                        if log_target.name == "subtitle-translation.log":
+                            job["output_dir"] = str(log_target.parent)
+                            output_changed = True
+                    except OSError:
+                        pass
             public_job = self._public_job_unlocked(job_id) if (stage_changed or output_changed or progress_emit) else None
 
         self._broadcast("job_log", {"job_id": job_id, "entry": entry})

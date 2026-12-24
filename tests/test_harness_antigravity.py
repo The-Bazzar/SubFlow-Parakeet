@@ -148,7 +148,7 @@ class AntigravityAdapterTests(unittest.TestCase):
                 },
             )
 
-            def fake_run(cmd, *, cwd, env, label, timeout, stdout_path, stderr_path, on_stdout_line=None):
+            def fake_run(cmd, *, cwd, env, label, timeout, stdout_path, stderr_path, on_stdout_line=None, **_extra):
                 line = json.dumps({"event": "result", "result": {"conversation_id": "conv-9", "response": "ok"}})
                 Path(stdout_path).write_text(line, encoding="utf-8")
                 if on_stdout_line is not None:
@@ -502,6 +502,59 @@ class AntigravityAdapterTests(unittest.TestCase):
             # Verify Codex/DeepSeek identity use scoped effort without cross-leaking
             self.assertEqual(CodexAdapter().identity(ProjectConfig(root, {"HARNESS_EFFORT": "max"}))["effort"], "")
             self.assertEqual(DeepSeekHarnessAdapter().identity(ProjectConfig(root, {"DSH_EFFORT": "max"}))["effort"], "max")
+
+    def test_stream_error_notice_session_callback_and_stall_watchdog(self):
+        from subtitle_translation.harness.antigravity import _InternalLogNetworkWatcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job_stream_err"
+            (job_dir / "out").mkdir(parents=True)
+            display = HarnessStreamDisplay("antigravity", job_dir)
+            captured_sessions: list[str] = []
+            emitted: list[tuple[str, str]] = []
+            consumer = AntigravityStreamConsumer(
+                display=display,
+                on_session_id=captured_sessions.append,
+            )
+            with patch("subtitle_translation.harness.display.log", side_effect=lambda lvl, msg, **kw: emitted.append((lvl, msg))):
+                consumer.feed_line(
+                    json.dumps(
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "conversation_id": "conv-net-err-1",
+                                "step_index": 33,
+                                "state": "ERROR",
+                                "step_type": "agent_response",
+                                "duration_seconds": 120.0,
+                            },
+                        }
+                    )
+                )
+            self.assertEqual(captured_sessions, ["conv-net-err-1"])
+            self.assertTrue(any(lvl == "WARNING" and "[Stream]" in msg for lvl, msg in emitted))
+
+            # Internal log watcher distinguishes proxy EOF retries from normal thinking
+            internal_log = job_dir / "agy_internal_initial.log"
+            internal_log.write_text("I1224 server.go] GetG1Credits: starting fetch\n", encoding="utf-8")
+            watcher = _InternalLogNetworkWatcher(internal_log)
+            self.assertFalse(watcher.had_recent_network_issue())
+            with internal_log.open("a", encoding="utf-8") as fh:
+                fh.write("I1224 machine_generate.go:599] Run: attempt 1 failed (unexpected EOF), retrying in 4s\n")
+            self.assertTrue(watcher.had_recent_network_issue())
+            self.assertFalse(watcher.had_recent_network_issue())
+
+            # Process heartbeat & stall watchdog terminates a hung child cleanly with exit code 125
+            heartbeats: list[float] = []
+            res = run_command(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=10,
+                heartbeat_interval=0.25,
+                on_heartbeat=heartbeats.append,
+                stall_timeout=0.7,
+            )
+            self.assertEqual(res.returncode, 125)
+            self.assertTrue(len(heartbeats) >= 1)
 
 
 if __name__ == "__main__":

@@ -664,7 +664,7 @@ def get_app_info(request: Request) -> dict[str, Any]:
     dirty = "*" if info.get("git_dirty") else ""
     commit_suffix = f" ({commit}{dirty})" if commit and commit != "unknown" else ""
     info["build_summary"] = (
-        f"v{info.get('version', '4.0.0')}{commit_suffix} · FastAPI · Python {info.get('python_version', '')}"
+        f"v{info.get('version', '4.1.0')}{commit_suffix} · FastAPI · Python {info.get('python_version', '')}"
     )
     return info
 

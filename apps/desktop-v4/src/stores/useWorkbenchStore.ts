@@ -122,6 +122,7 @@ interface WorkbenchState {
 
 let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let wsHasConnectedOnce = false;
 
 function applyVisualPrefs(settings: DesktopSettings, localFonts: LocalFontEntry[]): "light" | "dark" {
   const eff = applyThemeAndAccent(settings.theme, settings.accent_preset, settings.windows_accent);
@@ -135,7 +136,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   api: null,
   ready: false,
   bootError: null,
-  appVersion: "4.0.0",
+  appVersion: "4.1.0",
   wsConnected: false,
 
   activeTab: "deck",
@@ -180,7 +181,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const platform = getPlatform();
       const cfg = await platform.getBackendConfig();
       const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
-      set({ api, appVersion: cfg.version || "4.0.0" });
+      set({ api, appVersion: cfg.version || "4.1.0" });
 
       const [settings, fontsRes, jobsRes, healthRes, projRes] = await Promise.all([
         api.getSettings(),
@@ -227,12 +228,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void get().refreshHarnessAccount(String(initHarness.provider).toLowerCase(), { includeModels: false });
       }
 
-      // Connect real-time WebSocket event stream with auto-reconnect
+      // Connect real-time WebSocket event stream with auto-reconnect and missed-event resync
       const connectWs = () => {
         if (wsInstance && wsInstance.readyState <= WebSocket.OPEN) return;
         const ws = new WebSocket(api.wsEventsUrl());
         wsInstance = ws;
-        ws.onopen = () => set({ wsConnected: true });
+        ws.onopen = () => {
+          const isReconnect = wsHasConnectedOnce;
+          wsHasConnectedOnce = true;
+          set({ wsConnected: true });
+          if (isReconnect) {
+            void get().refreshJobs();
+            const curJob = get().selectedJobId;
+            if (curJob) void get().selectJob(curJob);
+          }
+        };
         ws.onclose = () => {
           set({ wsConnected: false });
           wsInstance = null;

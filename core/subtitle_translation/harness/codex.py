@@ -20,11 +20,15 @@ from ..config import (
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import (
+    DEFAULT_HARNESS_HEARTBEAT_SECONDS,
     HarnessRunResult,
     HarnessRuntimeInfo,
+    format_elapsed_brief,
     is_placeholder_api_key,
     normalize_cli_command,
+    resolve_harness_stall_timeout,
     sanitized_subprocess_env,
+    save_harness_session_state,
 )
 from .display import HarnessStreamDisplay
 
@@ -182,10 +186,13 @@ class CodexStreamConsumer:
         *,
         model: str = "",
         resumed: bool = False,
+        on_session_id: Callable[[str], None] | None = None,
     ) -> None:
         self.display = display
         self.model = model
         self.resumed = resumed
+        self._on_session_id = on_session_id
+        self._session_notified = False
         self.conversation_id = ""
         self.final_response = ""
         self.denied_actions: list[dict[str, Any]] = []
@@ -256,6 +263,12 @@ class CodexStreamConsumer:
             tid = event.get("thread_id")
             if isinstance(tid, str) and tid:
                 self.conversation_id = tid
+                if self._on_session_id is not None and not self._session_notified:
+                    self._session_notified = True
+                    try:
+                        self._on_session_id(tid)
+                    except OSError as error:
+                        log("DEBUG", f"Failed to persist codex session state: {type(error).__name__}", stage="harness")
             self._ensure_started()
             return
 
@@ -627,11 +640,24 @@ class CodexAdapter:
             ]
 
         display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
+
+        def _persist_session(cid: str) -> None:
+            save_harness_session_state(job_dir, provider=self.provider, conversation_id=cid, model=model)
+
         consumer = CodexStreamConsumer(
             display=display,
             model=model,
             resumed=bool(resume_conversation_id),
+            on_session_id=_persist_session,
         )
+        stall_timeout = resolve_harness_stall_timeout(config)
+
+        def _on_heartbeat(silent_seconds: float) -> None:
+            display.on_notice(
+                "INFO",
+                f"[Heartbeat] Codex 深度思考/处理中（已静默 {format_elapsed_brief(silent_seconds)}，CLI 进程活跃）",
+            )
+
         env = sanitized_subprocess_env(config.values, preserve_keys=_CODEX_PRESERVED_KEYS)
 
         started = time.monotonic()
@@ -646,6 +672,10 @@ class CodexAdapter:
             on_stdout_line=consumer.feed_line,
             on_stderr_line=consumer.feed_stderr_line,
             stdin_text=prompt,
+            heartbeat_interval=DEFAULT_HARNESS_HEARTBEAT_SECONDS,
+            on_heartbeat=_on_heartbeat,
+            stall_timeout=stall_timeout,
+            activity_paths=(stream_path, stderr_path, job_dir / "out"),
         )
         elapsed = time.monotonic() - started
         if admission_guard:
@@ -656,6 +686,8 @@ class CodexAdapter:
             stream_text = stream_path.read_text(encoding="utf-8", errors="replace")
             if stream_text.strip():
                 parsed = parse_codex_jsonl(stream_text, display=display, model=model)
+        if parsed["conversation_id"]:
+            _persist_session(parsed["conversation_id"])
 
         final_response = parsed["final_response"]
         if not final_response and last_msg_path.is_file():
@@ -682,4 +714,5 @@ class CodexAdapter:
             duration_seconds=elapsed,
             stderr_tail=stderr_tail,
             timed_out=(result.returncode == 124),
+            stalled=(result.returncode == 125),
         )

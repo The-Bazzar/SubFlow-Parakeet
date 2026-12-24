@@ -29,7 +29,7 @@ from ..source_review import (
     review_input_identity,
     validate_review,
 )
-from .adapter import HARNESS_SPLIT_VERSION, HARNESS_WHOLE_VERSION
+from .adapter import HARNESS_SPLIT_VERSION, HARNESS_WHOLE_VERSION, load_harness_session_state
 from .bundle import verify_input_integrity
 
 
@@ -840,25 +840,39 @@ def _validate_part_output(
 
 
 def inspect_partial_bundle(job_dir: Path) -> dict[str, Any]:
-    """Inspect a harness job directory and report which committed phases/parts can be safely resumed."""
+    """Inspect a harness job directory and report which committed phases/parts/sessions can be safely resumed."""
     import translate_srt as t
 
-    empty = {
+    empty: dict[str, Any] = {
         "resumable": False,
         "review_committed": False,
+        "phase1_resumable": False,
         "total_parts": 0,
         "completed_parts": [],
         "pending_parts": [],
         "metadata_ok": False,
+        "session": None,
     }
     try:
         manifest = verify_input_integrity(job_dir)
-        state = read_json_object(job_dir / "work" / "review_state.json")
     except (OSError, ValueError):
         return empty
 
+    saved_session = load_harness_session_state(job_dir)
+    phase1_only = {
+        **empty,
+        "session": saved_session,
+        "phase1_resumable": bool(saved_session and saved_session.get("conversation_id")),
+        "resumable": bool(saved_session and saved_session.get("conversation_id")),
+    }
+
+    try:
+        state = read_json_object(job_dir / "work" / "review_state.json")
+    except (OSError, ValueError):
+        return phase1_only
+
     if state.get("job_identity") != manifest["job_identity"]:
-        return empty
+        return phase1_only
 
     skip_knowledge = bool(manifest["skip_knowledge"])
     if not skip_knowledge:
@@ -871,14 +885,14 @@ def inspect_partial_bundle(job_dir: Path) -> dict[str, Any]:
                 or not review_path.is_file()
                 or file_sha256(review_path) != state.get("source_review_sha256")
             ):
-                return empty
+                return phase1_only
         except OSError:
-            return empty
+            return phase1_only
 
     try:
         transcript = _build_frozen_transcript(manifest, state["review"])
     except (OSError, ValueError):
-        return empty
+        return phase1_only
 
     ctx = t.TranscriptContext.from_json(
         manifest["source_json_path"],
@@ -911,14 +925,17 @@ def inspect_partial_bundle(job_dir: Path) -> dict[str, Any]:
     metadata_ok = len(meta_errors) == 0
     has_metadata = bool(manifest.get("has_metadata"))
     review_committed = not skip_knowledge
-    resumable = review_committed or bool(completed_parts) or (has_metadata and metadata_ok)
+    phase1_resumable = (not review_committed) and bool(saved_session and saved_session.get("conversation_id"))
+    resumable = review_committed or bool(completed_parts) or (has_metadata and metadata_ok) or phase1_resumable
     return {
         "resumable": resumable,
         "review_committed": review_committed,
+        "phase1_resumable": phase1_resumable,
         "total_parts": len(parts),
         "completed_parts": completed_parts,
         "pending_parts": pending_parts,
         "metadata_ok": metadata_ok,
+        "session": saved_session,
     }
 
 

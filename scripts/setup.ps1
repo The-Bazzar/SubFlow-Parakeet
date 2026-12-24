@@ -392,7 +392,7 @@ if ($Profile -ne "headless") {
     if ($ActiveV4Exe) {
         Write-Host "   桌面端：双击桌面快捷方式或 $ActiveV4Exe" -ForegroundColor White
     } else {
-        Write-Host "   桌面端：下载 Releases 中的 SubFlow-Parakeet-4.0.0-x64-setup.exe / SubFlowParakeet-v4.exe，或源码运行 .\scripts\dev_v4.ps1" -ForegroundColor White
+        Write-Host "   桌面端：下载 Releases 中的最新 SubFlow-Parakeet-*-x64-setup.exe / SubFlowParakeet-v4.exe，或源码运行 .\scripts\dev_v4.ps1" -ForegroundColor White
     }
 }
 Write-Host "   命令行：subtitle-translation help / doctor" -ForegroundColor White

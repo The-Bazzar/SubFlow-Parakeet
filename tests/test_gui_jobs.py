@@ -137,6 +137,28 @@ class GuiJobsUnitTests(unittest.TestCase):
         self.assertEqual(parsed["message"], "retry sentence #1")
         self.assertIn("\x1b[32m", parsed["raw"])
 
+        # Stray BEL (\x07) or OSC sequences at line start must be stripped so Loguru timestamps still parse cleanly
+        bell_raw = "\x07\x07\x1b]9;4;0;0\x07\x1b[32m2026-12-24 13:43:31.996 +08:00\x1b[0m | INFO    | Demo | run | Run closed"
+        bell_parsed = parse_log_line(bell_raw, 6)
+        self.assertEqual(bell_parsed["timestamp"], "2026-12-24 13:43:31.996 +08:00")
+        self.assertEqual(bell_parsed["level"], "INFO")
+        self.assertEqual(bell_parsed["message"], "Run closed")
+        self.assertNotIn("\x07", bell_parsed["text"])
+
+    def test_harness_progress_tracker_uses_exact_parts_and_surfaces_heartbeat_and_output_dir(self):
+        from subtitle_translation.gui.progress_tracker import StageProgressTracker
+
+        tracker = StageProgressTracker("pipeline", ["download", "harness", "export"])
+        tracker.feed_entry(parse_log_line("2026-12-24 14:00:00.000 +08:00 | INFO | Demo | harness | Launching harness provider=antigravity version=1.6.4 model=gemini-4-carbon-high units=205 job=abc", 0))
+        tracker.feed_entry(parse_log_line("2026-12-24 14:01:00.000 +08:00 | WARNING | Demo | harness | [Network] 检测到代理/网络抖动，agy 正在自动重连（已等待 1m00s）", 1))
+        snap_net = tracker.snapshot(job_status="running")
+        self.assertIn("代理/网络抖动", snap_net["current_detail"])
+
+        tracker.feed_entry(parse_log_line("2026-12-24 14:03:00.000 +08:00 | INFO | Demo | harness | [Gate] commit-review -> OK (sentences=205, parts=6, 2.0s)", 2))
+        tracker.feed_entry(parse_log_line("2026-12-24 14:05:00.000 +08:00 | INFO | Demo | harness | [Write] out/subtitles_part_003.json (4.1s)", 3))
+        snap_part = tracker.snapshot(job_status="running")
+        self.assertEqual(snap_part["current_detail"], "已完成翻译分片 3/6")
+
 
 class GuiJobManagerIntegrationTests(unittest.TestCase):
     def _wait_for_status(self, manager: JobManager, job_id: str, targets: set[str], timeout: float = 10.0) -> dict:

@@ -34,30 +34,38 @@ export function TaskQueueCard() {
   const selectedJobId = useWorkbenchStore((s) => s.selectedJobId);
   const selectJob = useWorkbenchStore((s) => s.selectJob);
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
+  const refreshProjects = useWorkbenchStore((s) => s.refreshProjects);
   const projects = useWorkbenchStore((s) => s.projects);
   const setTab = useWorkbenchStore((s) => s.setTab);
   const openProject = useMonitorStore((s) => s.openProject);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId);
   const activeProgress = selectedJob ? (jobProgress[selectedJob.id] || selectedJob.progress) : undefined;
+  const isStopping = selectedJob?.status === "stopping";
   const canStop = Boolean(selectedJob && ["running", "queued", "stopping"].includes(selectedJob.status));
   const NON_MEDIA_COMMANDS = new Set(["init", "setup-asr", "setup-mfa", "doctor"]);
   const canReview = Boolean(selectedJob && !NON_MEDIA_COMMANDS.has(selectedJob.command));
 
-  const openInMonitor = (job?: JobRecord) => {
+  const openInMonitor = async (job?: JobRecord) => {
     if (!job) return;
     setTab("monitor");
     if (job.output_dir) {
-      const matched = projects.find((p) => p.path.toLowerCase() === job.output_dir?.toLowerCase());
+      const target = job.output_dir.toLowerCase();
+      let matched = projects.find((p) => p.path.toLowerCase() === target);
+      if (!matched) {
+        await refreshProjects();
+        matched = useWorkbenchStore.getState().projects.find((p) => p.path.toLowerCase() === target);
+      }
       if (matched) void openProject(matched);
     }
   };
 
   const handleStop = async () => {
     if (!api || !selectedJobId) return;
+    const mode = isStopping ? "force" : "graceful";
     try {
-      await api.stopJob(selectedJobId, "graceful");
-      toast.info("已发送优雅停止指令");
+      await api.stopJob(selectedJobId, mode);
+      toast.info(mode === "force" ? "已强制终止任务进程树" : "已发送停止指令（5 秒未退出将自动强杀）");
       await refreshJobs();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -97,21 +105,27 @@ export function TaskQueueCard() {
 
         <div className="flex items-center gap-1.5">
           <Button
-            variant="outline"
+            variant={isStopping ? "danger" : "outline"}
             size="xs"
             disabled={!canStop}
-            title={canStop ? "优雅停止当前任务" : "仅运行中或排队中的任务可停止"}
+            title={
+              !canStop
+                ? "仅运行中或排队中的任务可停止"
+                : isStopping
+                  ? "立即强制终止任务进程树"
+                  : "停止当前任务（再次点击可立即强制终止）"
+            }
             onClick={() => void handleStop()}
           >
             <Square className="size-3" />
-            停止
+            {isStopping ? "强制终止" : "停止"}
           </Button>
           <Button
             variant="tonal"
             size="xs"
             disabled={!canReview}
             title={canReview ? "前往字幕审校工作台" : "当前选中的维护任务无对应字幕项目"}
-            onClick={() => openInMonitor(selectedJob)}
+            onClick={() => void openInMonitor(selectedJob)}
           >
             <Clapperboard className="size-3.5" />
             去审校
@@ -128,7 +142,13 @@ export function TaskQueueCard() {
           >
             <FolderOpen className="size-3.5" />
           </Button>
-          <Button variant="ghost" size="iconSm" disabled={!selectedJobId} title="重试任务" onClick={() => void handleRetry()}>
+          <Button
+            variant="ghost"
+            size="iconSm"
+            disabled={!selectedJobId}
+            title="继续 / 重试任务（Harness 已完成阶段与中断会话将自动续传）"
+            onClick={() => void handleRetry()}
+          >
             <RotateCw className="size-3.5" />
           </Button>
           <Button variant="ghost" size="iconSm" disabled={!selectedJobId} title="移除记录" onClick={() => void handleDelete()}>
@@ -161,7 +181,7 @@ export function TaskQueueCard() {
                 <div
                   key={job.id}
                   onClick={() => void selectJob(job.id)}
-                  onDoubleClick={() => openInMonitor(job)}
+                  onDoubleClick={() => void openInMonitor(job)}
                   className={cn(
                     "relative grid grid-cols-[92px_98px_112px_1fr_132px] items-center gap-2 px-3 py-2.5 text-[12.5px] transition-colors cursor-pointer select-none",
                     selected ? "bg-accent-soft/85" : "hover:bg-subtle/60"

@@ -21,13 +21,53 @@ from ..config import (
 )
 from ..process import capture_command, run_command
 from ..project_logging import log
-from .adapter import HarnessRunResult, HarnessRuntimeInfo, sanitized_subprocess_env
+from .adapter import (
+    DEFAULT_HARNESS_HEARTBEAT_SECONDS,
+    HarnessRunResult,
+    HarnessRuntimeInfo,
+    format_elapsed_brief,
+    resolve_harness_stall_timeout,
+    sanitized_subprocess_env,
+    save_harness_session_state,
+)
 from .display import HarnessStreamDisplay
 
 
 VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 _EMBEDDED_EFFORT_SUFFIX_RE = re.compile(r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE)
 _CARBON_OR_CLAUDE_NO_XHIGH_RE = re.compile(r"^(?:gemini-[0-9.-]*carbon|claude-)", re.IGNORECASE)
+_NETWORK_RETRY_HINTS = (
+    "unexpected eof",
+    "wsarecv",
+    "retrying in",
+    "connection reset",
+    "forcibly closed",
+    "deadline exceeded",
+    "connection aborted",
+    ": eof",
+)
+
+
+class _InternalLogNetworkWatcher:
+    """Incrementally scan agy internal log bytes to distinguish proxy/network retries from deep thinking."""
+
+    def __init__(self, log_path: Path) -> None:
+        self._path = log_path
+        self._offset = 0
+
+    def had_recent_network_issue(self) -> bool:
+        try:
+            size = self._path.stat().st_size
+            if size <= self._offset:
+                return False
+            with self._path.open("rb") as handle:
+                handle.seek(self._offset)
+                chunk = handle.read(min(size - self._offset, 65536))
+            self._offset = size
+        except OSError:
+            return False
+        text = chunk.decode("utf-8", errors="replace").lower()
+        return any(hint in text for hint in _NETWORK_RETRY_HINTS)
 _UNAUTH_HINTS = (
     "not logged in",
     "not authenticated",
@@ -88,9 +128,17 @@ def build_session_settings(job_dir: Path) -> dict[str, Any]:
 class AntigravityStreamConsumer:
     """Incrementally parse agy stream-json lines and forward events to HarnessStreamDisplay."""
 
-    def __init__(self, display: HarnessStreamDisplay | None = None, *, resumed: bool = False) -> None:
+    def __init__(
+        self,
+        display: HarnessStreamDisplay | None = None,
+        *,
+        resumed: bool = False,
+        on_session_id: Callable[[str], None] | None = None,
+    ) -> None:
         self.display = display
         self.resumed = resumed
+        self._on_session_id = on_session_id
+        self._session_notified = False
         self.conversation_id = ""
         self.final_response = ""
         self.denied_actions: list[dict[str, Any]] = []
@@ -101,6 +149,17 @@ class AntigravityStreamConsumer:
         self._started = False
         self._reply_buffers: dict[int, str] = {}
         self._thought_buffers: dict[int, str] = {}
+        self._last_error_step = -1
+
+    def _capture_conversation_id(self, candidate: Any) -> None:
+        if isinstance(candidate, str) and candidate.strip() and not self.conversation_id:
+            self.conversation_id = candidate.strip()
+            if self._on_session_id is not None and not self._session_notified:
+                self._session_notified = True
+                try:
+                    self._on_session_id(self.conversation_id)
+                except OSError as error:
+                    log("DEBUG", f"Failed to persist agy session state: {type(error).__name__}", stage="harness")
 
     def feed_line(self, raw_line: str) -> None:
         line = (raw_line or "").strip()
@@ -114,8 +173,7 @@ class AntigravityStreamConsumer:
             return
 
         kind = event.get("event")
-        if not self.conversation_id and isinstance(event.get("conversation_id"), str):
-            self.conversation_id = event["conversation_id"]
+        self._capture_conversation_id(event.get("conversation_id"))
 
         if kind == "init" and isinstance(event.get("init"), dict):
             init_data = event["init"]
@@ -132,8 +190,7 @@ class AntigravityStreamConsumer:
 
         if kind == "step_update" and isinstance(event.get("step_update"), dict):
             step = event["step_update"]
-            if not self.conversation_id and isinstance(step.get("conversation_id"), str):
-                self.conversation_id = step["conversation_id"]
+            self._capture_conversation_id(step.get("conversation_id"))
             step_index = int(step.get("step_index") or 0)
             step_type = step.get("step_type")
             state = str(step.get("state") or "")
@@ -163,6 +220,26 @@ class AntigravityStreamConsumer:
                         if reply_text.strip():
                             self.display.on_reply(reply_text, duration_seconds=dur)
                         self.display.on_step_usage(step_index, step_usage)
+                elif state == "ERROR":
+                    self._thought_buffers.pop(step_index, None)
+                    self._reply_buffers.pop(step_index, None)
+                    dur = float(step.get("duration_seconds") or 0.0)
+                    self._last_error_step = step_index
+                    if self.display is not None:
+                        self.display.on_notice(
+                            "WARNING",
+                            f"[Stream] 推理流中断（{dur:.0f}s，可能为代理/网络抖动），等待 agy 自动重试…",
+                            record_trace=True,
+                        )
+                return
+
+            if step_type == "error_message" and state == "DONE":
+                if self.display is not None and step_index != self._last_error_step + 1:
+                    self.display.on_notice(
+                        "WARNING",
+                        "[Stream] 收到 agy 错误事件，等待重连或收尾…",
+                        record_trace=True,
+                    )
                 return
 
             if step_type == "tool":
@@ -391,7 +468,31 @@ class AntigravityAdapter:
         )
 
         display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
-        consumer = AntigravityStreamConsumer(display=display, resumed=bool(resume_conversation_id))
+
+        def _persist_session(cid: str) -> None:
+            save_harness_session_state(job_dir, provider=self.provider, conversation_id=cid, model=model)
+
+        consumer = AntigravityStreamConsumer(
+            display=display,
+            resumed=bool(resume_conversation_id),
+            on_session_id=_persist_session,
+        )
+        net_watcher = _InternalLogNetworkWatcher(internal_log_path)
+        stall_timeout = resolve_harness_stall_timeout(config)
+
+        def _on_heartbeat(silent_seconds: float) -> None:
+            elapsed_lbl = format_elapsed_brief(silent_seconds)
+            if net_watcher.had_recent_network_issue():
+                display.on_notice(
+                    "WARNING",
+                    f"[Network] 检测到代理/网络抖动，agy 正在自动重连（已等待 {elapsed_lbl}）",
+                )
+            else:
+                display.on_notice(
+                    "INFO",
+                    f"[Heartbeat] 模型深度思考/处理中（已静默 {elapsed_lbl}，CLI 进程活跃）",
+                )
+
         env = sanitized_subprocess_env(config.values)
         started = time.monotonic()
         result = run_command(
@@ -403,6 +504,10 @@ class AntigravityAdapter:
             stdout_path=stream_path,
             stderr_path=stderr_path,
             on_stdout_line=consumer.feed_line,
+            heartbeat_interval=DEFAULT_HARNESS_HEARTBEAT_SECONDS,
+            on_heartbeat=_on_heartbeat,
+            stall_timeout=stall_timeout,
+            activity_paths=(internal_log_path, stream_path, job_dir / "out"),
         )
         elapsed = time.monotonic() - started
         if admission_guard:
@@ -414,6 +519,8 @@ class AntigravityAdapter:
             stream_text = stream_path.read_text(encoding="utf-8", errors="replace")
             if stream_text.strip():
                 parsed = parse_stream_jsonl(stream_text, display=display)
+        if parsed["conversation_id"]:
+            _persist_session(parsed["conversation_id"])
 
         stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.is_file() else ""
         stderr_tail = "\n".join(stderr_text.splitlines()[-20:]).strip()
@@ -437,4 +544,5 @@ class AntigravityAdapter:
             duration_seconds=total_duration,
             stderr_tail=stderr_tail,
             timed_out=(result.returncode == 124),
+            stalled=(result.returncode == 125),
         )

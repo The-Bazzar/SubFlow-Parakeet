@@ -23,11 +23,15 @@ from ..config import (
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import (
+    DEFAULT_HARNESS_HEARTBEAT_SECONDS,
     HarnessRunResult,
     HarnessRuntimeInfo,
+    format_elapsed_brief,
     is_placeholder_api_key,
     normalize_cli_command,
+    resolve_harness_stall_timeout,
     sanitized_subprocess_env,
+    save_harness_session_state,
 )
 from .bundle import atomic_write_text
 from .display import HarnessStreamDisplay
@@ -298,11 +302,14 @@ class DeepSeekStreamConsumer:
         session_id: str = "",
         model: str = "",
         resumed: bool = False,
+        on_session_id: Callable[[str], None] | None = None,
     ) -> None:
         self.display = display
         self.conversation_id = session_id
         self.model = model
         self.resumed = resumed
+        self._on_session_id = on_session_id
+        self._session_notified = False
         self.final_response = ""
         self.denied_actions: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
@@ -439,6 +446,12 @@ class DeepSeekStreamConsumer:
         sid = payload.get("sessionId") or payload.get("session_id") or event.get("sessionId") or event.get("session_id")
         if isinstance(sid, str) and sid:
             self.conversation_id = sid
+            if self._on_session_id is not None and not self._session_notified:
+                self._session_notified = True
+                try:
+                    self._on_session_id(sid)
+                except OSError as error:
+                    log("DEBUG", f"Failed to persist dsh session state: {type(error).__name__}", stage="harness")
         mdl = payload.get("model") or event.get("model")
         if isinstance(mdl, str) and mdl and not self.model:
             self.model = mdl
@@ -815,12 +828,25 @@ class DeepSeekHarnessAdapter:
         )
 
         display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
+
+        def _persist_session(cid: str) -> None:
+            if supports_session:
+                save_harness_session_state(job_dir, provider=self.provider, conversation_id=cid, model=model)
+
         consumer = DeepSeekStreamConsumer(
             display=display,
             session_id=resume_conversation_id if (resume_conversation_id and supports_session) else "",
             model=model,
             resumed=bool(resume_conversation_id and supports_session),
+            on_session_id=_persist_session,
         )
+        stall_timeout = resolve_harness_stall_timeout(config)
+
+        def _on_heartbeat(silent_seconds: float) -> None:
+            display.on_notice(
+                "INFO",
+                f"[Heartbeat] DeepSeek 深度思考/处理中（已静默 {format_elapsed_brief(silent_seconds)}，CLI 进程活跃）",
+            )
 
         started = time.monotonic()
         result = run_command(
@@ -834,6 +860,10 @@ class DeepSeekHarnessAdapter:
             on_stdout_line=consumer.feed_line,
             on_stderr_line=consumer.feed_stderr_line,
             stdin_text=(prompt if supports_stdin else None),
+            heartbeat_interval=DEFAULT_HARNESS_HEARTBEAT_SECONDS,
+            on_heartbeat=_on_heartbeat,
+            stall_timeout=stall_timeout,
+            activity_paths=(stream_path, stderr_path, job_dir / "out"),
         )
         elapsed = time.monotonic() - started
         if admission_guard:
@@ -863,6 +893,8 @@ class DeepSeekHarnessAdapter:
 
         if supports_session:
             effective_session_id = parsed["conversation_id"] or (resume_conversation_id or "")
+            if effective_session_id:
+                _persist_session(effective_session_id)
         else:
             effective_session_id = parsed["conversation_id"] or "stateless-repair"
 
@@ -876,4 +908,5 @@ class DeepSeekHarnessAdapter:
             duration_seconds=elapsed,
             stderr_tail=stderr_tail,
             timed_out=(result.returncode == 124),
+            stalled=(result.returncode == 125),
         )

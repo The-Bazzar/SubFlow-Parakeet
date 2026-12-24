@@ -84,6 +84,7 @@ _VAD_RE = re.compile(r"detected\s+(?P<n>\d+)\s+speech\s+chunk", re.IGNORECASE)
 _FINISHED_RE = re.compile(r"finished\s+in\s+(?P<sec>\d+(?:\.\d+)?)s", re.IGNORECASE)
 _HARNESS_LAUNCH_RE = re.compile(r"Launching\s+harness\s+provider=(?P<prov>[^\s]+).*?units=(?P<units>\d+)", re.IGNORECASE)
 _HARNESS_PLAN_RE = re.compile(r"\[Plan\]\s*\((?P<cur>\d+)/(?P<tot>\d+)\)\s*(?P<desc>.+)")
+_HARNESS_COMMIT_PARTS_RE = re.compile(r"\[Gate\]\s+commit-review\s*->\s*OK\s*\(.*?parts=(?P<parts>\d+)", re.IGNORECASE)
 _HARNESS_PART_RE = re.compile(r"\[Write\]\s+out/subtitles_part_(?P<part>\d+)\.json", re.IGNORECASE)
 _HARNESS_IMPORT_RE = re.compile(r"Imported\s+verified\s+harness\s+bundle:\s+sentences=(?P<s>\d+)\s+events=(?P<e>\d+)", re.IGNORECASE)
 _MFA_WINDOWS_RE = re.compile(r"aligning\s+(?P<n>\d+)\s+window", re.IGNORECASE)
@@ -210,6 +211,7 @@ class StageProgressTracker:
         self._download_stream_pct: float = 0.0
         self._prepare_encoder: str = ""
         self._harness_parts_done: int = 0
+        self._harness_total_parts: int = 0
         self._harness_units: int = 0
 
     def _find_stage(self, key: str) -> dict[str, Any] | None:
@@ -471,14 +473,35 @@ class StageProgressTracker:
                 prog_changed = self._set_progress("harness", 38, "已生成术语词表 glossary.md") or prog_changed
             elif "[Write] out/source_review.json" in msg:
                 prog_changed = self._set_progress("harness", 52, "已完成原文审阅 source_review.json") or prog_changed
+            elif (cm_m := _HARNESS_COMMIT_PARTS_RE.search(msg)):
+                self._harness_total_parts = max(1, int(cm_m.group("parts")))
+                prog_changed = self._set_progress("harness", 58, f"Phase 1 通过，共 {self._harness_total_parts} 个待译分片") or prog_changed
             elif (pt_m := _HARNESS_PART_RE.search(msg)):
                 self._harness_parts_done = max(self._harness_parts_done, int(pt_m.group("part")))
-                est_total_parts = max(self._harness_parts_done, (self._harness_units + 59) // 60) if self._harness_units else max(3, self._harness_parts_done)
+                est_total_parts = (
+                    self._harness_total_parts
+                    if self._harness_total_parts > 0
+                    else (max(self._harness_parts_done, (self._harness_units + 39) // 40) if self._harness_units else max(3, self._harness_parts_done))
+                )
                 frac = min(1.0, self._harness_parts_done / max(1, est_total_parts))
-                pct = 62 + int(round(frac * 22))
-                prog_changed = self._set_progress("harness", pct, f"已完成翻译分片 Part {self._harness_parts_done}") or prog_changed
+                pct = 62 + int(round(frac * 24))
+                label = (
+                    f"已完成翻译分片 {self._harness_parts_done}/{est_total_parts}"
+                    if self._harness_total_parts > 0
+                    else f"已完成翻译分片 Part {self._harness_parts_done}"
+                )
+                prog_changed = self._set_progress("harness", pct, label) or prog_changed
             elif "[Write] out/metadata.json" in msg:
                 prog_changed = self._set_progress("harness", 90, "已生成中文简介与元数据") or prog_changed
+            elif "[Heartbeat]" in msg:
+                prog_changed = self._set_progress("harness", None, msg.replace("[Heartbeat]", "").strip()) or prog_changed
+            elif "[Network]" in msg or "[Stream]" in msg or "[Watchdog]" in msg:
+                detail_txt = re.sub(r"^\[(?:Network|Stream|Watchdog)\]\s*", "", msg).strip()
+                prog_changed = self._set_progress("harness", None, detail_txt) or prog_changed
+            elif "Resuming interrupted Phase 1" in msg:
+                prog_changed = self._set_progress("harness", 12, "自动续接上次中断的 Phase 1 会话…") or prog_changed
+            elif "Resuming partial harness bundle" in msg:
+                prog_changed = self._set_progress("harness", 58, "自动续传上次已完成分片…") or prog_changed
             elif (imp_m := _HARNESS_IMPORT_RE.search(msg)):
                 prog_changed = self._set_progress("harness", 98, f"已导入 {imp_m.group('s')} 句 / {imp_m.group('e')} 条字幕") or prog_changed
 

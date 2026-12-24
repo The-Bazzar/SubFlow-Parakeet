@@ -575,12 +575,97 @@ class HarnessIntegrationTests(unittest.TestCase):
             "HARNESS_MODEL=",
             "HARNESS_EFFORT=",
             "HARNESS_TIMEOUT=1800",
+            "HARNESS_STALL_TIMEOUT=360",
             "HARNESS_SENTENCE_PART_SIZE=40",
             "HARNESS_MAX_CONCURRENCY=1",
             "AGY_PATH_WIN=",
             "AGY_PATH_LINUX=",
         ):
             self.assertIn(key, example)
+
+    def test_runner_resumes_phase1_session_and_recovers_from_stall(self):
+        from subtitle_translation.harness.adapter import save_harness_session_state
+
+        class _Phase1AndStallAdapter:
+            def __init__(self):
+                self.calls = []
+
+            def preflight(self, config):
+                return HarnessRuntimeInfo(provider="antigravity", executable="agy", version="1.0.0", model="fake")
+
+            def identity(self, config, runtime):
+                return {"backend": "harness", "provider": "antigravity", "model": "fake"}
+
+            def run_job(self, job_dir, prompt, config, *, resume_conversation_id=None, timeout_seconds=1800.0, admission_guard=None):
+                self.calls.append((job_dir.name, resume_conversation_id, prompt))
+                if len(self.calls) == 1:
+                    # Simulate Phase 1 network drop after saving session_state.json, before commit-review.
+                    save_harness_session_state(job_dir, provider="antigravity", conversation_id="conv-p1-saved")
+                    return HarnessRunResult(exit_code=124, conversation_id="conv-p1-saved", timed_out=True)
+                if len(self.calls) == 2:
+                    # Second run resumes saved Phase 1 conversation_id, then stalls mid-way!
+                    return HarnessRunResult(exit_code=125, conversation_id="conv-p1-saved", stalled=True)
+                # Automatic in-run stall recovery resumes the same conversation and finishes cleanly.
+                (job_dir / "out" / "glossary.md").write_text("# Glossary\n- test: 测试\n", encoding="utf-8")
+                (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+                assert run_commit_review(job_dir)["ok"]
+                (job_dir / "out" / "subtitles_part_001.json").write_text(
+                    json.dumps(
+                        {
+                            "items": [
+                                {"id": 1, "zh": "你好世界", "source_parts": ["Hello world."], "target_parts": ["你好世界"]},
+                                {"id": 2, "zh": "这是一个测试", "source_parts": ["This is", "a test."], "target_parts": ["这是", "一个测试"]},
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                return HarnessRunResult(exit_code=0, conversation_id="conv-p1-saved")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _Phase1AndStallAdapter()
+            config = ProjectConfig(
+                root,
+                {
+                    "SEMANTIC_BACKEND": "harness",
+                    "HARNESS_PROVIDER": "antigravity",
+                },
+            )
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                with self.assertRaises(TimeoutError):
+                    run_harness_semantic_workflow(
+                        source,
+                        ctx,
+                        config,
+                        mfa_enabled=True,
+                        split_enabled=True,
+                        skip_knowledge=False,
+                        reuse_verified_bundle=True,
+                    )
+                outcome = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=True,
+                )
+
+            # Call 1: initial run; Call 2: cross-run Phase 1 --resume (stalled); Call 3: automatic watchdog recovery
+            self.assertEqual(len(adapter.calls), 3)
+            self.assertEqual(adapter.calls[0][0], adapter.calls[1][0])
+            self.assertEqual(adapter.calls[1][0], adapter.calls[2][0])
+            self.assertIsNone(adapter.calls[0][1])
+            self.assertEqual(adapter.calls[1][1], "conv-p1-saved")
+            self.assertEqual(adapter.calls[2][1], "conv-p1-saved")
+            self.assertIn("RESUME", adapter.calls[1][2])
+            self.assertEqual(len(outcome.imported.transcript.segments), 2)
 
 
 if __name__ == "__main__":

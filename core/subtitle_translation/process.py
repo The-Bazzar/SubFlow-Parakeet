@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -48,9 +49,12 @@ def _pump_stream(
     pipe,
     sink_file,
     line_callback: Callable[[str], None] | None,
+    activity_touch: Callable[[], None] | None = None,
 ) -> None:
     try:
         for raw_line in iter(pipe.readline, b""):
+            if activity_touch is not None:
+                activity_touch()
             if sink_file is not None:
                 sink_file.write(raw_line)
                 sink_file.flush()
@@ -65,6 +69,29 @@ def _pump_stream(
     finally:
         with contextlib.suppress(OSError):
             pipe.close()
+
+
+def _watched_paths_fingerprint(paths: Sequence[Path]) -> tuple[tuple[int, int], ...]:
+    fp: list[tuple[int, int]] = []
+    for path in paths:
+        try:
+            st = path.stat()
+            if path.is_dir():
+                count = 0
+                latest = st.st_mtime_ns
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        count += 1
+                        with contextlib.suppress(OSError):
+                            est = entry.stat()
+                            if est.st_mtime_ns > latest:
+                                latest = est.st_mtime_ns
+                fp.append((count, latest))
+            else:
+                fp.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            fp.append((-1, -1))
+    return tuple(fp)
 
 
 def _feed_stdin(pipe, payload: bytes) -> None:
@@ -93,6 +120,10 @@ def run_command(
     on_stdout_line: Callable[[str], None] | None = None,
     on_stderr_line: Callable[[str], None] | None = None,
     stdin_text: str | None = None,
+    heartbeat_interval: float | None = None,
+    on_heartbeat: Callable[[float], None] | None = None,
+    stall_timeout: float | None = None,
+    activity_paths: Sequence[str | Path] | None = None,
 ) -> CommandResult:
     command = tuple(str(arg) for arg in args)
     if label:
@@ -138,10 +169,21 @@ def run_command(
         )
         with _active_processes_lock:
             _active_processes.add(process)
+        now_start = time.monotonic()
+        activity_lock = threading.Lock()
+        last_stream_mono = [now_start]
+        last_activity_mono = [now_start]
+
+        def _touch_stream() -> None:
+            now_tick = time.monotonic()
+            with activity_lock:
+                last_stream_mono[0] = now_tick
+                last_activity_mono[0] = now_tick
+
         if on_stdout_line is not None and process.stdout is not None:
             t_out = threading.Thread(
                 target=_pump_stream,
-                args=(process.stdout, stdout_file, on_stdout_line),
+                args=(process.stdout, stdout_file, on_stdout_line, _touch_stream),
                 daemon=True,
             )
             t_out.start()
@@ -149,7 +191,7 @@ def run_command(
         if on_stderr_line is not None and process.stderr is not None:
             t_err = threading.Thread(
                 target=_pump_stream,
-                args=(process.stderr, stderr_file, on_stderr_line),
+                args=(process.stderr, stderr_file, on_stderr_line, _touch_stream),
                 daemon=True,
             )
             t_err.start()
@@ -162,7 +204,68 @@ def run_command(
             )
             t_in.start()
             pump_threads.append(t_in)
-        returncode = int(process.wait() if timeout is None else process.wait(timeout=timeout))
+
+        use_monitor = bool(
+            (heartbeat_interval and heartbeat_interval > 0 and on_heartbeat is not None)
+            or (stall_timeout and stall_timeout > 0)
+        )
+        if not use_monitor:
+            returncode = int(process.wait() if timeout is None else process.wait(timeout=timeout))
+        else:
+            watched = [Path(p) for p in (activity_paths or ())]
+            last_fp = _watched_paths_fingerprint(watched) if watched else ()
+            last_hb_mono = now_start
+            deadline_mono = (now_start + float(timeout)) if timeout is not None else None
+            while True:
+                now_tick = time.monotonic()
+                if deadline_mono is not None and now_tick >= deadline_mono:
+                    raise subprocess.TimeoutExpired(command, timeout or 0)
+                wait_slice = 1.0
+                if heartbeat_interval and heartbeat_interval > 0:
+                    wait_slice = min(wait_slice, max(0.05, float(heartbeat_interval) / 2.0))
+                if stall_timeout and stall_timeout > 0:
+                    wait_slice = min(wait_slice, max(0.05, float(stall_timeout) / 2.0))
+                if deadline_mono is not None:
+                    wait_slice = min(wait_slice, max(0.05, deadline_mono - now_tick))
+                try:
+                    returncode = int(process.wait(timeout=wait_slice))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+
+                now_tick = time.monotonic()
+                if watched:
+                    cur_fp = _watched_paths_fingerprint(watched)
+                    if cur_fp != last_fp:
+                        last_fp = cur_fp
+                        with activity_lock:
+                            last_activity_mono[0] = now_tick
+
+                with activity_lock:
+                    stream_silent = now_tick - last_stream_mono[0]
+                    total_silent = now_tick - last_activity_mono[0]
+
+                if stall_timeout and stall_timeout > 0 and total_silent >= float(stall_timeout):
+                    terminate_process_tree(process)
+                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                        process.wait(timeout=5)
+                    for worker in pump_threads:
+                        worker.join(timeout=2.0)
+                    log("WARNING", f"Managed process stalled after {total_silent:.0f}s without activity; terminated")
+                    return CommandResult(command, 125, "", f"stall timeout after {int(round(total_silent))}s")
+
+                if (
+                    heartbeat_interval
+                    and heartbeat_interval > 0
+                    and on_heartbeat is not None
+                    and stream_silent >= float(heartbeat_interval)
+                    and (now_tick - last_hb_mono) >= float(heartbeat_interval)
+                ):
+                    last_hb_mono = now_tick
+                    try:
+                        on_heartbeat(stream_silent)
+                    except Exception as error:
+                        log("DEBUG", f"Managed process heartbeat callback error: {type(error).__name__}")
     except subprocess.TimeoutExpired as error:
         if process is not None:
             terminate_process_tree(process)

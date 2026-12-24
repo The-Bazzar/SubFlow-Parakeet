@@ -9,12 +9,18 @@ import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
-// Strip ANSI CSI escapes (e.g. ESC[32m, ESC[0m) without triggering no-control-regex lint rules.
-const ANSI_CSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
+// Strip ANSI CSI/OSC escapes and stray C0 control bytes (e.g. BEL \x07) without triggering no-control-regex lint rules.
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const ANSI_ESCAPE_RE = new RegExp(`${ESC}(?:\\[[0-9;?]*[A-Za-z]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))`, "g");
+const C0_CONTROL_RE = new RegExp(
+  `[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`,
+  "g"
+);
 
 function cleanLogText(input: string | undefined): string {
   if (!input) return "";
-  return input.replace(ANSI_CSI_RE, "");
+  return input.replace(ANSI_ESCAPE_RE, "").replace(C0_CONTROL_RE, "");
 }
 
 function formatShortTime(timestamp: string | undefined): string {

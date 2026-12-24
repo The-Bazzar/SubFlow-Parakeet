@@ -2,6 +2,29 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [4.1.0] - 2026-12-24
+
+### Added
+- **AI Harness 全阶段断点续传与网络假死自救**：
+  - 实时落盘会话检查点 `work/session_state.json`，即便在 Phase 1 联网考据阶段断网或被中断，重跑时自动使用原会话（`agy --resume` / `codex exec resume` / `dsh --session-id`）接续工作，远程会话失效时自动平滑回退新会话。
+  - 新增 **30 秒活性心跳与断流透传**（`[Heartbeat]` / `[Network]` / `[Stream]`）：深度思考或代理波动重连期间不再黑屏静默，实时同步至进度条与运行日志。
+  - 新增 **网络假死看门狗**（`HARNESS_STALL_TIMEOUT`，默认 360 秒，`0` 可关闭）：进程连续无输出且内部日志无推进时自动终止僵死连接并在同任务内自动续跑（最多 2 次）。
+- **三家 Harness 模型与推理强度彻底隔离**：
+  - 新增分引擎独立配置 `AGY_MODEL` / `CODEX_MODEL` / `DSH_MODEL` 与 `AGY_EFFORT` / `CODEX_EFFORT` / `DSH_EFFORT`，并拦截旧共享键 `HARNESS_MODEL` / `HARNESS_EFFORT` 的跨厂商串台。
+  - 新增 `agy` 模型与 `--effort` 冲突自动防呆（内置档位模型与 Orchestrator 模型自动跳过 `--effort`，设置页同步锁定并提示）。
+- **高质量中文本位提示词与质检规则**：
+  - 提示词补齐虚词/连词真实逻辑映射、具象画面自检、补全汉语悬空省略、严控破折号 `——`、核心标题/双关多候选择优与校对阶段反锚定重写规则。
+  - `HARNESS_SENTENCE_PART_SIZE` 兜底默认值统一调整为 `40`，并增加多片周期复读核心规则与破折号滥用质检告警。
+
+### Fixed
+- **口语分句器修复专名数字拆断**：新增 `SpokenTranscriptSegmenter`，杜绝 `Half-Life 3`、`Windows 11` 等名称末尾数字被 `pySBD` 误拆至下一句。
+- **MKV 字幕点击试听与单句跳转**：修复点击字幕行跳转错位与 MKV 片段无法起播问题，增强无声轨道兼容性与单句循环体验。
+- **桌面工作台可靠性与交互细节修复**：
+  - 修复日志中残留控制字符（如 `\x07` 响铃符导致 `0002026-...` 乱码）与 OSC 转义污染；
+  - 修复 Windows 无控制台窗口下「停止任务」偶发挂死（5 秒后自动升级终止进程树，按钮在停止中切换为红色「强制终止」）；
+  - 修复任务记录未回填 `output_dir` 导致「去审校」与「打开任务目录」无法直达对应视频项目；
+  - 修复 WebSocket 重连后未自动补拉最新进度与日志；标题栏版本徽章改为动态读取当前版本号。
+
 ## [4.0.0] - 2026-12-22
 
 ### Added

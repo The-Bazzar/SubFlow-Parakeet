@@ -277,7 +277,7 @@ export function AppearanceSection() {
                       : runtime === "electron"
                         ? "Electron"
                         : "Web";
-                  const ver = String(appInfo?.version || "4.1.0");
+                  const ver = String(appInfo?.version || "4.1.1");
                   const commit =
                     appInfo?.git_commit && appInfo.git_commit !== "unknown"
                       ? ` (${appInfo.git_commit}${appInfo.git_dirty ? "*" : ""})`
@@ -294,7 +294,7 @@ export function AppearanceSection() {
                 const runtime = getPlatform().runtime;
                 const shellLabel =
                   runtime === "tauri" ? "Tauri 2 (WebView2)" : runtime === "electron" ? "Electron" : "Web";
-                const ver = String(appInfo?.version || "4.1.0");
+                const ver = String(appInfo?.version || "4.1.1");
                 const commit = appInfo?.git_commit && appInfo.git_commit !== "unknown" ? ` (${appInfo.git_commit})` : "";
                 const pyVer = appInfo?.python_version ? ` · Python ${appInfo.python_version}` : "";
                 await navigator.clipboard.writeText(

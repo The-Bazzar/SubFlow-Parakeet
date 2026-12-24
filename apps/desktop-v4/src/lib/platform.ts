@@ -210,7 +210,7 @@ const webFallbackBridge: PlatformBridge = {
       params.get("token") ||
       (import.meta.env.VITE_API_TOKEN as string | undefined) ||
       "";
-    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.1.0-web" };
+    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.1.1-web" };
   },
   async pickDirectory(): Promise<string | null> {
     return null;

@@ -2,6 +2,13 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [4.1.1] - 2026-12-24
+
+### Fixed
+- **Antigravity (`agy`) Windows 沙盒首次调用 `python.exe` 拒绝访问**：
+  - 将会话权限配置 `agy_settings.json` 迁移至 `agy` 官方权限语法（精确目录 `write_file(<job_dir>/out)` + `command(regex:...)`），移除已废弃的 `write_file(.../**)`、`edit_file(...)` 与 `run_command(...)` 规则，彻底消除 `permission_grant_store` 告警。
+  - 动态只读挂载（`read_file(...)`）`.venv`、`pyvenv.cfg` 指向的底层 Python 运行时目录（如 `uv/python/...`）、源码包目录、FFmpeg 目录及当前绑定视频，确保 `commit-review`、`verify-bundle`、`inspect-frame` 在 Windows 沙盒内首次调用即成功，不再白白触发一次 `拒绝访问` 重试。
+
 ## [4.1.0] - 2026-12-24
 
 ### Added

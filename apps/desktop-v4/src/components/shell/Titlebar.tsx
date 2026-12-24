@@ -72,7 +72,7 @@ export function Titlebar() {
             title={`SubFlow Parakeet Workbench (v${appVersion})`}
             className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-ink"
           >
-            v{String(appVersion || "4.1.0").split("-")[0]}
+            v{String(appVersion || "4.1.1").split("-")[0]}
           </span>
         </div>
 

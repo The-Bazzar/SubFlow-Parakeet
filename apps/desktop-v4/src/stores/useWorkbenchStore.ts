@@ -136,7 +136,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   api: null,
   ready: false,
   bootError: null,
-  appVersion: "4.1.0",
+  appVersion: "4.1.1",
   wsConnected: false,
 
   activeTab: "deck",
@@ -181,7 +181,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const platform = getPlatform();
       const cfg = await platform.getBackendConfig();
       const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
-      set({ api, appVersion: cfg.version || "4.1.0" });
+      set({ api, appVersion: cfg.version || "4.1.1" });
 
       const [settings, fontsRes, jobsRes, healthRes, projRes] = await Promise.all([
         api.getSettings(),

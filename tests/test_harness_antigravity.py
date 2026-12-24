@@ -76,13 +76,19 @@ class AntigravityAdapterTests(unittest.TestCase):
     def test_session_settings_restricts_writes_to_out_and_job_gates(self):
         with tempfile.TemporaryDirectory() as tmp:
             job_dir = Path(tmp) / "run_abc123"
-            job_dir.mkdir()
+            (job_dir / "out").mkdir(parents=True)
             settings = build_session_settings(job_dir)
             allow = settings["permissions"]["allow"]
-            self.assertTrue(any(rule.startswith("write_file(") and rule.endswith("/out/**)") for rule in allow))
-            self.assertTrue(any(rule.startswith("edit_file(") and rule.endswith("/out/**)") for rule in allow))
-            self.assertTrue(any("commit-review --job-dir *run_abc123*" in rule for rule in allow))
-            self.assertTrue(any("verify-bundle --job-dir *run_abc123*" in rule for rule in allow))
+            # Exact directory target (no /** glob) and no unsupported edit_file/run_command actions
+            self.assertTrue(any(rule.startswith("write_file(") and rule.endswith("/out)") for rule in allow))
+            self.assertFalse(any("/**" in rule for rule in allow))
+            self.assertFalse(any(rule.startswith("edit_file(") for rule in allow))
+            self.assertFalse(any(rule.startswith("run_command(") for rule in allow))
+            # Python runtime directories are mounted read-only for Windows sandbox compatibility
+            self.assertTrue(any(rule.startswith("read_file(") for rule in allow))
+            self.assertTrue(any(rule.startswith("command(regex:") and "commit-review" in rule and "run_abc123" in rule for rule in allow))
+            self.assertTrue(any(rule.startswith("command(regex:") and "verify-bundle" in rule and "run_abc123" in rule for rule in allow))
+            self.assertTrue(any(rule.startswith("command(regex:") and "inspect-frame" in rule and "run_abc123" in rule for rule in allow))
 
     def test_preflight_checks_version_usage_and_effort(self):
         adapter = AntigravityAdapter()

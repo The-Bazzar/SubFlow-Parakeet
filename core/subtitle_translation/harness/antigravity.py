@@ -6,11 +6,12 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..artifacts import atomic_write_json
+from ..artifacts import atomic_write_json, read_json_object
 from ..config import (
     ALL_KNOWN_HARNESS_EFFORTS,
     ProjectConfig,
@@ -107,22 +108,127 @@ def resolve_agy_executable(config: ProjectConfig) -> str:
     )
 
 
+def _read_pyvenv_home(py_executable: Path) -> Path | None:
+    """Resolve base interpreter `home` from a venv's pyvenv.cfg when present."""
+    cfg = py_executable.parent.parent / "pyvenv.cfg"
+    if not cfg.is_file():
+        return None
+    try:
+        for raw_line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" not in raw_line:
+                continue
+            key, val = raw_line.split("=", 1)
+            if key.strip().lower() == "home":
+                candidate = Path(val.strip())
+                if candidate.is_dir():
+                    return candidate.resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _collect_sandbox_runtime_read_paths(job_dir: Path) -> list[Path]:
+    """Collect minimal read-only runtime directories required for local Python/FFmpeg gates inside agy's sandbox.
+
+    On Windows, agy's terminal sandbox blocks reads inside the user's profile directory (e.g.
+    `%APPDATA%\\uv\\python\\...`, `%LOCALAPPDATA%\\Programs\\Python\\...`, or WinGet FFmpeg) unless
+    explicitly mounted via `read_file(<abs-path>)`. Mounting these read-only prevents first-call
+    `Access is denied` (`拒绝访问`) failures when invoking `_harness-tool`.
+    """
+    candidates: list[Path] = []
+    manifest_py: Path | None = None
+    manifest_ffmpeg = ""
+    manifest_video = ""
+
+    manifest_path = job_dir / "job_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = read_json_object(manifest_path)
+            raw_py = str(manifest.get("python_executable") or "").strip()
+            if raw_py:
+                manifest_py = Path(raw_py)
+            manifest_ffmpeg = str(manifest.get("ffmpeg_executable") or "").strip()
+            manifest_video = str(manifest.get("video_path") or "").strip()
+        except (OSError, ValueError):
+            pass
+
+    for py_path in (manifest_py, Path(sys.executable)):
+        if py_path is None:
+            continue
+        try:
+            resolved_py = py_path.resolve()
+        except OSError:
+            continue
+        # Virtualenv root (`.venv`) or interpreter directory
+        if resolved_py.parent.name.lower() in {"scripts", "bin"}:
+            candidates.append(resolved_py.parent.parent)
+        else:
+            candidates.append(resolved_py.parent)
+        home_dir = _read_pyvenv_home(resolved_py)
+        if home_dir is not None:
+            candidates.append(home_dir)
+
+    for prefix in (sys.prefix, sys.base_prefix):
+        if prefix:
+            candidates.append(Path(prefix))
+
+    # Editable/source package directory (`core/`) in case the repo lives under the user's profile
+    candidates.append(Path(__file__).resolve().parents[2])
+
+    if manifest_ffmpeg:
+        ff_resolved = shutil.which(manifest_ffmpeg) if not Path(manifest_ffmpeg).is_file() else manifest_ffmpeg
+        if ff_resolved:
+            candidates.append(Path(ff_resolved).resolve().parent)
+
+    if manifest_video:
+        vid_path = Path(manifest_video)
+        if vid_path.is_file():
+            candidates.append(vid_path.resolve())
+
+    # Deduplicate while preserving order and excluding filesystem/profile roots
+    home_resolved = Path.home().resolve()
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if not resolved.exists():
+            continue
+        if resolved == resolved.parent or resolved == home_resolved:
+            continue
+        key = resolved.as_posix().lower() if os.name == "nt" else resolved.as_posix()
+        if key not in seen:
+            seen.add(key)
+            unique.append(resolved)
+    return unique
+
+
 def build_session_settings(job_dir: Path) -> dict[str, Any]:
-    """Build a session-scoped settings.json restricting writes to out/** and verification gates."""
+    """Build a session-scoped settings.json using agy's official permission resource syntax.
+
+    - Grants write access strictly to `job_dir/out` (exact directory path, no `/**` glob).
+    - Mounts required Python/package/FFmpeg runtime directories read-only so sandboxed
+      `_harness-tool` calls succeed on the first try without Windows user-profile `Access denied`.
+    - Allows only this job's `commit-review`, `verify-bundle`, and `inspect-frame` commands
+      via `command(regex:...)`.
+    """
     resolved = job_dir.resolve()
-    out_glob = (resolved / "out").as_posix() + "/**"
-    run_token = resolved.name
-    return {
-        "permissions": {
-            "allow": [
-                f"write_file({out_glob})",
-                f"edit_file({out_glob})",
-                f"run_command(*_harness-tool commit-review --job-dir *{run_token}*)",
-                f"run_command(*_harness-tool verify-bundle --job-dir *{run_token}*)",
-                f"run_command(*_harness-tool inspect-frame --job-dir *{run_token}*)",
-            ]
-        }
-    }
+    out_dir = (resolved / "out").as_posix()
+    escaped_token = re.escape(resolved.name)
+
+    allow: list[str] = [f"write_file({out_dir})"]
+    for runtime_path in _collect_sandbox_runtime_read_paths(resolved):
+        allow.append(f"read_file({runtime_path.as_posix()})")
+    allow.extend(
+        [
+            f"command(regex:.*_harness-tool\\s+commit-review\\s+--job-dir\\s+.*{escaped_token}.*)",
+            f"command(regex:.*_harness-tool\\s+verify-bundle\\s+--job-dir\\s+.*{escaped_token}.*)",
+            f"command(regex:.*_harness-tool\\s+inspect-frame\\s+--job-dir\\s+.*{escaped_token}.*)",
+        ]
+    )
+    return {"permissions": {"allow": allow}}
 
 
 class AntigravityStreamConsumer:

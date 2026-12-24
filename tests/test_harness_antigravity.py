@@ -406,6 +406,103 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(resolve_harness_model(legacy_codex, "antigravity"), "")
         self.assertEqual(resolve_harness_model(legacy_codex, "deepseek"), "")
 
+    def test_per_provider_harness_efforts_and_agy_model_conflict_guard(self):
+        from subtitle_translation.config import ProjectConfig, harness_effort_env_key, resolve_harness_effort
+        from subtitle_translation.harness.antigravity import (
+            AntigravityAdapter,
+            extract_agy_model_embedded_effort,
+            resolve_effective_agy_effort,
+        )
+        from subtitle_translation.harness.codex import CodexAdapter
+        from subtitle_translation.harness.deepseek import DeepSeekHarnessAdapter
+
+        self.assertEqual(harness_effort_env_key("antigravity"), "AGY_EFFORT")
+        self.assertEqual(harness_effort_env_key("codex"), "CODEX_EFFORT")
+        self.assertEqual(harness_effort_env_key("deepseek"), "DSH_EFFORT")
+
+        # 1. Per-provider effort keys are strictly isolated
+        scoped = {
+            "DSH_EFFORT": "max",
+            "AGY_EFFORT": "xhigh",
+            "CODEX_EFFORT": "minimal",
+            "HARNESS_EFFORT": "low",
+        }
+        self.assertEqual(resolve_harness_effort(scoped, "deepseek"), "max")
+        self.assertEqual(resolve_harness_effort(scoped, "antigravity"), "xhigh")
+        self.assertEqual(resolve_harness_effort(scoped, "codex"), "minimal")
+
+        # 2. Legacy HARNESS_EFFORT=max from DeepSeek never leaks into agy or codex
+        legacy_max = {"HARNESS_EFFORT": "max"}
+        self.assertEqual(resolve_harness_effort(legacy_max, "deepseek"), "max")
+        self.assertEqual(resolve_harness_effort(legacy_max, "antigravity"), "")
+        self.assertEqual(resolve_harness_effort(legacy_max, "codex"), "")
+
+        # Legacy HARNESS_EFFORT=minimal from Codex never leaks into agy or deepseek
+        legacy_min = {"HARNESS_EFFORT": "minimal"}
+        self.assertEqual(resolve_harness_effort(legacy_min, "codex"), "minimal")
+        self.assertEqual(resolve_harness_effort(legacy_min, "antigravity"), "")
+        self.assertEqual(resolve_harness_effort(legacy_min, "deepseek"), "")
+
+        # 3. agy model+effort conflict guard
+        self.assertEqual(extract_agy_model_embedded_effort("gemini-4-carbon-high"), "high")
+        self.assertEqual(extract_agy_model_embedded_effort("gemini-4-neon-xhigh"), "xhigh")
+        self.assertEqual(extract_agy_model_embedded_effort("gemini-pro-orchestrator-neon"), "")
+        self.assertEqual(resolve_effective_agy_effort("gemini-4-carbon-high", "max")[0], "")
+        self.assertEqual(resolve_effective_agy_effort("gemini-4-carbon-high", "xhigh")[0], "")
+        self.assertEqual(resolve_effective_agy_effort("gemini-4-carbon-high", "high")[0], "")
+        self.assertEqual(resolve_effective_agy_effort("gemini-pro-orchestrator-neon", "high")[0], "")
+        self.assertEqual(resolve_effective_agy_effort("gemini-4-carbon", "xhigh")[0], "high")
+        self.assertEqual(resolve_effective_agy_effort("", "xhigh")[0], "xhigh")
+        self.assertEqual(resolve_effective_agy_effort("", "max")[0], "")
+
+        # 4. End-to-end argv check: agy with gemini-4-carbon-high + AGY_EFFORT=xhigh + legacy HARNESS_EFFORT=max omits --effort
+        adapter = AntigravityAdapter()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_exe = root / "agy.exe"
+            fake_exe.write_text("", encoding="utf-8")
+            job_dir = root / "job_agy_guard"
+            (job_dir / "out").mkdir(parents=True)
+            cfg = ProjectConfig(
+                root,
+                {
+                    "AGY_PATH_WIN": str(fake_exe),
+                    "AGY_PATH_LINUX": str(fake_exe),
+                    "AGY_MODEL": "gemini-4-carbon-high",
+                    "AGY_EFFORT": "xhigh",
+                    "HARNESS_EFFORT": "max",
+                },
+            )
+            with patch("subtitle_translation.harness.antigravity.run_command") as mocked:
+                mocked.return_value = CommandResult((), 0)
+                adapter.run_job(job_dir, "hello", cfg)
+            argv = mocked.call_args.args[0]
+            self.assertIn("--model", argv)
+            self.assertIn("gemini-4-carbon-high", argv)
+            self.assertNotIn("--effort", argv)
+
+            # Default agy model (empty AGY_MODEL) + AGY_EFFORT=xhigh passes --effort xhigh cleanly
+            cfg_default = ProjectConfig(
+                root,
+                {
+                    "AGY_PATH_WIN": str(fake_exe),
+                    "AGY_PATH_LINUX": str(fake_exe),
+                    "AGY_MODEL": "",
+                    "AGY_EFFORT": "xhigh",
+                },
+            )
+            with patch("subtitle_translation.harness.antigravity.run_command") as mocked2:
+                mocked2.return_value = CommandResult((), 0)
+                adapter.run_job(job_dir, "hello", cfg_default)
+            argv2 = mocked2.call_args.args[0]
+            self.assertNotIn("--model", argv2)
+            self.assertIn("--effort", argv2)
+            self.assertIn("xhigh", argv2)
+
+            # Verify Codex/DeepSeek identity use scoped effort without cross-leaking
+            self.assertEqual(CodexAdapter().identity(ProjectConfig(root, {"HARNESS_EFFORT": "max"}))["effort"], "")
+            self.assertEqual(DeepSeekHarnessAdapter().identity(ProjectConfig(root, {"DSH_EFFORT": "max"}))["effort"], "max")
+
 
 if __name__ == "__main__":
     unittest.main()

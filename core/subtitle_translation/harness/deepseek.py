@@ -12,7 +12,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
+from ..config import (
+    ALL_KNOWN_HARNESS_EFFORTS,
+    ProjectConfig,
+    harness_effort_env_key,
+    harness_model_env_key,
+    resolve_harness_effort,
+    resolve_harness_model,
+)
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import (
@@ -689,13 +696,23 @@ def build_dsh_headless_command(
     return command, supports_session
 
 
+def _resolve_dsh_configured_effort(config: ProjectConfig, *, strict: bool = False) -> str:
+    scoped = config.get("DSH_EFFORT", "").strip().lower()
+    if scoped:
+        if strict and scoped not in VALID_DSH_EFFORTS:
+            raise ValueError(f"DSH_EFFORT for deepseek must be one of {sorted(VALID_DSH_EFFORTS)}, got {scoped!r}")
+        return scoped
+    legacy = config.get("HARNESS_EFFORT", "").strip().lower()
+    if legacy and strict and legacy not in ALL_KNOWN_HARNESS_EFFORTS:
+        raise ValueError(f"HARNESS_EFFORT for deepseek must be one of {sorted(VALID_DSH_EFFORTS)}, got {legacy!r}")
+    return resolve_harness_effort(config.values, "deepseek")
+
+
 class DeepSeekHarnessAdapter:
     provider = "deepseek"
 
     def preflight(self, config: ProjectConfig) -> HarnessRuntimeInfo:
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
-        if effort and effort not in VALID_DSH_EFFORTS:
-            raise ValueError(f"HARNESS_EFFORT for deepseek must be one of {sorted(VALID_DSH_EFFORTS)}, got {effort!r}")
+        effort = _resolve_dsh_configured_effort(config, strict=True)
         resolve_dsh_permission_mode(config)
 
         executable = resolve_dsh_executable(config)
@@ -730,7 +747,7 @@ class DeepSeekHarnessAdapter:
             "backend": "harness",
             "provider": self.provider,
             "model": (runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)) or "default",
-            "effort": (runtime.effort if runtime is not None else config.get("HARNESS_EFFORT", "").strip().lower()),
+            "effort": (runtime.effort if runtime is not None else _resolve_dsh_configured_effort(config, strict=False)),
             "cli_version": runtime.version if runtime is not None else "",
         }
 
@@ -771,7 +788,16 @@ class DeepSeekHarnessAdapter:
                     f"using CLI default (use {harness_model_env_key(self.provider)} for per-provider models)",
                     stage="harness",
                 )
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
+        effort = _resolve_dsh_configured_effort(config, strict=False)
+        if not effort:
+            legacy_effort = config.get("HARNESS_EFFORT", "").strip().lower()
+            if legacy_effort:
+                log(
+                    "INFO",
+                    f"Ignoring cross-provider HARNESS_EFFORT={legacy_effort!r} for {self.provider}; "
+                    f"use {harness_effort_env_key(self.provider)} for per-provider effort",
+                    stage="harness",
+                )
         patch_path: Path | None = None
         if (model and "--model" not in supported_flags) or effort:
             patch_path = job_dir / "dsh_model_patch.yml"

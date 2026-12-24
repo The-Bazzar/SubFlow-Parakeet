@@ -87,6 +87,22 @@ _HARNESS_MODEL_ENV_KEYS: dict[str, str] = {
     "deepseek": "DSH_MODEL",
 }
 
+_HARNESS_EFFORT_ENV_KEYS: dict[str, str] = {
+    "antigravity": "AGY_EFFORT",
+    "codex": "CODEX_EFFORT",
+    "deepseek": "DSH_EFFORT",
+}
+
+ALL_KNOWN_HARNESS_EFFORTS: frozenset[str] = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+)
+
+_COMPATIBLE_EFFORTS_BY_PROVIDER: dict[str, frozenset[str]] = {
+    "antigravity": frozenset({"low", "medium", "high", "xhigh"}),
+    "codex": frozenset({"none", "minimal", "low", "medium", "high", "xhigh"}),
+    "deepseek": frozenset({"none", "low", "medium", "high", "xhigh", "max"}),
+}
+
 _INCOMPATIBLE_LEGACY_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
     "antigravity": ("deepseek-", "gpt-", "codex-", "o1", "o3", "o4"),
     "deepseek": ("gemini-", "claude-", "gpt-", "codex-", "o1", "o3", "o4"),
@@ -99,6 +115,11 @@ def harness_model_env_key(provider: str | None) -> str:
     return _HARNESS_MODEL_ENV_KEYS.get(canonical_harness_provider(provider), "HARNESS_MODEL")
 
 
+def harness_effort_env_key(provider: str | None) -> str:
+    """Return the provider-scoped .env effort key (AGY_EFFORT / CODEX_EFFORT / DSH_EFFORT)."""
+    return _HARNESS_EFFORT_ENV_KEYS.get(canonical_harness_provider(provider), "HARNESS_EFFORT")
+
+
 def is_legacy_harness_model_compatible(model: str, provider: str | None) -> bool:
     """Return False when a shared legacy HARNESS_MODEL obviously belongs to a different CLI vendor."""
     clean = str(model or "").strip().lower()
@@ -107,6 +128,16 @@ def is_legacy_harness_model_compatible(model: str, provider: str | None) -> bool
     canonical = canonical_harness_provider(provider)
     blocked = _INCOMPATIBLE_LEGACY_MODEL_PREFIXES.get(canonical, ())
     return not any(clean.startswith(prefix) for prefix in blocked)
+
+
+def is_legacy_harness_effort_compatible(effort: str, provider: str | None) -> bool:
+    """Return False when a shared legacy HARNESS_EFFORT belongs only to another CLI vendor."""
+    clean = str(effort or "").strip().lower()
+    if not clean:
+        return True
+    canonical = canonical_harness_provider(provider)
+    allowed = _COMPATIBLE_EFFORTS_BY_PROVIDER.get(canonical)
+    return True if allowed is None else (clean in allowed)
 
 
 def resolve_harness_model(values: Mapping[str, str], provider: str | None = None) -> str:
@@ -123,6 +154,24 @@ def resolve_harness_model(values: Mapping[str, str], provider: str | None = None
         return scoped_value
     legacy_value = str(values.get("HARNESS_MODEL", "")).strip()
     if legacy_value and is_legacy_harness_model_compatible(legacy_value, canonical):
+        return legacy_value
+    return ""
+
+
+def resolve_harness_effort(values: Mapping[str, str], provider: str | None = None) -> str:
+    """Resolve the reasoning effort for one Harness provider without cross-provider leakage.
+
+    Lookup priority:
+    1. Provider-scoped key (``AGY_EFFORT`` / ``CODEX_EFFORT`` / ``DSH_EFFORT``)
+    2. Shared legacy ``HARNESS_EFFORT``, only if compatible with this provider.
+    """
+    canonical = canonical_harness_provider(provider or resolve_harness_provider(values))
+    scoped_key = harness_effort_env_key(canonical)
+    scoped_value = str(values.get(scoped_key, "")).strip().lower()
+    if scoped_value:
+        return scoped_value
+    legacy_value = str(values.get("HARNESS_EFFORT", "")).strip().lower()
+    if legacy_value and is_legacy_harness_effort_compatible(legacy_value, canonical):
         return legacy_value
     return ""
 

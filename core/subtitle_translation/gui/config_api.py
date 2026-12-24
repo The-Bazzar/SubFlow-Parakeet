@@ -23,6 +23,7 @@ from ..config import (
     _read_env_file,
     _unquote_env_value,
     resolve_asr_engine,
+    resolve_harness_effort,
     resolve_harness_model,
     resolve_harness_provider,
     resolve_mfa_backend,
@@ -102,6 +103,9 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "EMBEDDING_STORE": ["chroma"],
     "SEMANTIC_BACKEND": ["api", "harness"],
     "HARNESS_PROVIDER": ["antigravity", "codex", "deepseek"],
+    "AGY_EFFORT": ["", "low", "medium", "high", "xhigh"],
+    "CODEX_EFFORT": ["", "none", "minimal", "low", "medium", "high", "xhigh"],
+    "DSH_EFFORT": ["", "none", "low", "high", "max"],
     "HARNESS_EFFORT": ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
     "CODEX_SANDBOX_MODE": ["workspace-write", "danger-full-access"],
     "DSH_PERMISSION_MODE": ["workspace-write", "danger-full-access"],
@@ -468,6 +472,15 @@ def validate_env_updates(updates: Mapping[str, str]) -> list[dict[str, str]]:
         elif key in ("CODEX_SANDBOX_MODE", "DSH_PERMISSION_MODE"):
             if trimmed.lower() not in {"workspace-write", "danger-full-access"}:
                 errors.append({"key": key, "message": "必须是 workspace-write 或 danger-full-access"})
+        elif key == "AGY_EFFORT":
+            if trimmed.lower() not in {"low", "medium", "high", "xhigh"}:
+                errors.append({"key": key, "message": "必须留空或为 low / medium / high / xhigh"})
+        elif key == "CODEX_EFFORT":
+            if trimmed.lower() not in {"none", "minimal", "low", "medium", "high", "xhigh"}:
+                errors.append({"key": key, "message": "必须留空或为 none / minimal / low / medium / high / xhigh"})
+        elif key == "DSH_EFFORT":
+            if trimmed.lower() not in {"none", "low", "medium", "high", "xhigh", "max"}:
+                errors.append({"key": key, "message": "必须留空或为 none / low / high / max"})
         elif key == "HARNESS_EFFORT":
             if trimmed.lower() not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
                 errors.append({"key": key, "message": "必须留空或为 none / minimal / low / medium / high / xhigh / max"})
@@ -887,7 +900,7 @@ def inspect_environment(
             "backend": semantic_backend,
             "provider": harness_provider,
             "model": resolve_harness_model(config.values, harness_provider),
-            "effort": config.get("HARNESS_EFFORT", "").strip().lower(),
+            "effort": resolve_harness_effort(config.values, harness_provider),
             "timeout": harness_timeout,
             "max_concurrency": harness_max_concurrency,
             "agy": {"ok": False, "path": None, "version": None, "detail": "探测中…"},
@@ -1061,7 +1074,7 @@ def inspect_environment(
             "backend": semantic_backend,
             "provider": harness_provider,
             "model": resolve_harness_model(config.values, harness_provider),
-            "effort": config.get("HARNESS_EFFORT", "").strip().lower(),
+            "effort": resolve_harness_effort(config.values, harness_provider),
             "timeout": harness_timeout,
             "max_concurrency": harness_max_concurrency,
             "agy": agy_probe,

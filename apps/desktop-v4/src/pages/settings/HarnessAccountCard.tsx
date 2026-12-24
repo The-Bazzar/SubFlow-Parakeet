@@ -80,6 +80,42 @@ const MODEL_ENV_KEY_MAP: Record<string, string> = {
   deepseek: "DSH_MODEL",
 };
 
+const EFFORT_ENV_KEY_MAP: Record<string, string> = {
+  antigravity: "AGY_EFFORT",
+  codex: "CODEX_EFFORT",
+  deepseek: "DSH_EFFORT",
+};
+
+const AGY_EMBEDDED_EFFORT_RE = /-(none|low|medium|high|xhigh|max)$/i;
+
+function isLegacyEffortCompatible(effort: string, provider: string): boolean {
+  const clean = effort.trim().toLowerCase();
+  if (!clean) return true;
+  if (provider === "antigravity") {
+    return ["low", "medium", "high", "xhigh"].includes(clean);
+  }
+  if (provider === "codex") {
+    return ["none", "minimal", "low", "medium", "high", "xhigh"].includes(clean);
+  }
+  if (provider === "deepseek") {
+    return ["none", "low", "medium", "high", "xhigh", "max"].includes(clean);
+  }
+  return true;
+}
+
+function getAgyModelEffortLock(model: string): { locked: boolean; kind: "embedded" | "orchestrator" | null; tier: string } {
+  const clean = model.trim();
+  if (!clean) return { locked: false, kind: null, tier: "" };
+  const match = AGY_EMBEDDED_EFFORT_RE.exec(clean);
+  if (match) {
+    return { locked: true, kind: "embedded", tier: match[1].toLowerCase() };
+  }
+  if (clean.toLowerCase().includes("orchestrator")) {
+    return { locked: true, kind: "orchestrator", tier: "" };
+  }
+  return { locked: false, kind: null, tier: "" };
+}
+
 function isLegacyModelCompatible(model: string, provider: string): boolean {
   const clean = model.trim().toLowerCase();
   if (!clean) return true;
@@ -117,10 +153,19 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const account: HarnessAccountInfo | undefined = harnessAccounts[canonical];
   const liveSession = harnessAuthSessions[canonical] ?? account?.auth_session ?? null;
   const modelEnvKey = account?.model_env_key || MODEL_ENV_KEY_MAP[canonical] || "HARNESS_MODEL";
+  const effortEnvKey = account?.effort_env_key || EFFORT_ENV_KEY_MAP[canonical] || "HARNESS_EFFORT";
   const scopedModel = (envVals[modelEnvKey] || "").trim();
   const legacyModel = (envVals.HARNESS_MODEL || "").trim();
   const currentModel =
     scopedModel || (legacyModel && isLegacyModelCompatible(legacyModel, canonical) ? legacyModel : "");
+  const scopedEffort = (envVals[effortEnvKey] || "").trim().toLowerCase();
+  const legacyEffort = (envVals.HARNESS_EFFORT || "").trim().toLowerCase();
+  const currentEffort =
+    scopedEffort || (legacyEffort && isLegacyEffortCompatible(legacyEffort, canonical) ? legacyEffort : "");
+  const agyEffortLock = React.useMemo(
+    () => (canonical === "antigravity" ? getAgyModelEffortLock(currentModel) : { locked: false, kind: null, tier: "" }),
+    [canonical, currentModel]
+  );
 
   const [loading, setLoading] = React.useState(false);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
@@ -253,9 +298,19 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
     if (!api) return;
     const clean = nextEffort === "__default__" ? "" : nextEffort;
     try {
-      await api.saveEnvConfig({ updates: { HARNESS_EFFORT: clean } });
-      onEnvUpdated({ HARNESS_EFFORT: clean });
-      toast.success(clean ? `推理强度已设为 ${clean}` : "推理强度已恢复默认");
+      const updates: Record<string, string> = { [effortEnvKey]: clean };
+      if (
+        effortEnvKey !== "HARNESS_EFFORT" &&
+        envVals.HARNESS_EFFORT &&
+        isLegacyEffortCompatible(envVals.HARNESS_EFFORT, canonical)
+      ) {
+        updates.HARNESS_EFFORT = "";
+      }
+      await api.saveEnvConfig({ updates });
+      onEnvUpdated(updates);
+      toast.success(
+        clean ? `${effortEnvKey} 已设为 ${clean}（各引擎独立记忆）` : `${effortEnvKey} 已恢复默认`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -266,7 +321,6 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   const isAuthenticated = Boolean(account?.authenticated);
   const isAuthActive = liveSession?.status === "running" || liveSession?.status === "waiting_code";
   const models = account?.models || [];
-  const currentEffort = (envVals.HARNESS_EFFORT || "").toLowerCase();
   const usageGroups = account?.usage?.available ? account.usage.groups : [];
 
   const effortOptions = React.useMemo(() => {
@@ -690,27 +744,48 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
         </div>
 
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-ink-muted">推理强度 (HARNESS_EFFORT)</label>
-          <Select
-            value={currentEffort || "__default__"}
-            onValueChange={(v) => void saveHarnessEffort(v)}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {effortOptions.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
+          <label className="text-xs text-ink-muted">推理强度 ({effortEnvKey} · 独立记忆)</label>
+          {agyEffortLock.locked ? (
+            <Select value="__locked__" disabled>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="__locked__">
+                    {agyEffortLock.kind === "embedded"
+                      ? `已由所选模型内置 (${agyEffortLock.tier})`
+                      : "该模型自动调度（不传 --effort）"}
                   </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          {account?.effort_hint ? (
-            <div className="text-[11px] text-ink-subtle leading-snug">{account.effort_hint}</div>
-          ) : null}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          ) : (
+            <Select
+              value={currentEffort || "__default__"}
+              onValueChange={(v) => void saveHarnessEffort(v)}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {effortOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
+          <div className="text-[11px] text-ink-subtle leading-snug">
+            {agyEffortLock.locked
+              ? agyEffortLock.kind === "embedded"
+                ? `所选模型已固定推理档位（${agyEffortLock.tier}），运行时不会冲突传参；如需换深度请在左侧直接切对应档位模型`
+                : "Orchestrator 模型由服务端自动调度推理强度，运行时会自动跳过 --effort"
+              : account?.effort_hint || ""}
+          </div>
         </div>
       </div>
     </div>

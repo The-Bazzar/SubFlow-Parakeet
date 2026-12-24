@@ -19,7 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
+from ..config import (
+    ProjectConfig,
+    harness_effort_env_key,
+    harness_model_env_key,
+    resolve_harness_effort,
+    resolve_harness_model,
+)
 from ..harness.adapter import is_placeholder_api_key, normalize_cli_command, sanitized_subprocess_env
 from ..harness.antigravity import resolve_agy_executable
 from ..harness.codex import _CODEX_PRESERVED_KEYS, _has_direct_codex_token, resolve_codex_executable
@@ -65,12 +71,10 @@ _MODEL_HINTS: dict[str, str] = {
 _EFFORT_OPTIONS: dict[str, list[dict[str, str]]] = {
     "antigravity": [
         {"value": "", "label": "默认（跟随 CLI）"},
-        {"value": "none", "label": "none（关闭推理）"},
         {"value": "low", "label": "low（快速）"},
         {"value": "medium", "label": "medium（均衡）"},
         {"value": "high", "label": "high（深度）"},
         {"value": "xhigh", "label": "xhigh（超高）"},
-        {"value": "max", "label": "max（极限）"},
     ],
     "codex": [
         {"value": "", "label": "默认（跟随 CLI）"},
@@ -90,7 +94,7 @@ _EFFORT_OPTIONS: dict[str, list[dict[str, str]]] = {
     ],
 }
 _EFFORT_HINTS: dict[str, str] = {
-    "antigravity": "可选推理深度取决于当前所选模型",
+    "antigravity": "仅在「跟随 CLI 默认模型」或未带档位后缀的模型上生效；具体档位模型已内置推理深度",
     "codex": "Codex 支持 none / minimal / low / medium / high / xhigh",
     "deepseek": "DeepSeek 官方档位为 none / low / high / max（xhigh 会自动按 high 处理）",
 }
@@ -360,8 +364,9 @@ def inspect_harness_account(
         "effort_options": list(_EFFORT_OPTIONS.get(canonical, [])),
         "effort_hint": _EFFORT_HINTS.get(canonical, ""),
         "model_env_key": harness_model_env_key(canonical),
+        "effort_env_key": harness_effort_env_key(canonical),
         "current_model": resolve_harness_model(config.values, canonical),
-        "current_effort": config.get("HARNESS_EFFORT", "").strip().lower(),
+        "current_effort": resolve_harness_effort(config.values, canonical),
     }
 
     if not exe or not launcher:

@@ -4,20 +4,30 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from ..artifacts import atomic_write_json
-from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
+from ..config import (
+    ALL_KNOWN_HARNESS_EFFORTS,
+    ProjectConfig,
+    harness_effort_env_key,
+    harness_model_env_key,
+    resolve_harness_effort,
+    resolve_harness_model,
+)
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import HarnessRunResult, HarnessRuntimeInfo, sanitized_subprocess_env
 from .display import HarnessStreamDisplay
 
 
-VALID_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
+_EMBEDDED_EFFORT_SUFFIX_RE = re.compile(r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE)
+_CARBON_OR_CLAUDE_NO_XHIGH_RE = re.compile(r"^(?:gemini-[0-9.-]*carbon|claude-)", re.IGNORECASE)
 _UNAUTH_HINTS = (
     "not logged in",
     "not authenticated",
@@ -212,13 +222,63 @@ def parse_stream_jsonl(text: str, *, display: HarnessStreamDisplay | None = None
     return consumer.to_dict()
 
 
+def extract_agy_model_embedded_effort(model: str) -> str:
+    """Return the built-in effort tier encoded in an agy model slug (e.g. 'gemini-4-carbon-high' -> 'high')."""
+    match = _EMBEDDED_EFFORT_SUFFIX_RE.search(str(model or "").strip())
+    return match.group(1).lower() if match else ""
+
+
+def resolve_effective_agy_effort(model: str, effort: str) -> tuple[str, str]:
+    """Return ``(cli_effort, skip_or_adjust_reason)`` guaranteed not to conflict with ``agy --model``.
+
+    ``agy`` rejects ``--effort`` whenever:
+    - ``--model`` already encodes an effort suffix (e.g. ``gemini-4-carbon-high`` + ``--effort xhigh``);
+    - ``--model`` is an Orchestrator model (``gemini-pro-orchestrator*``);
+    - ``--effort`` is unsupported by the target base family (e.g. ``max``/``none``, or ``xhigh`` on carbon/claude).
+    """
+    clean_model = str(model or "").strip()
+    clean_effort = str(effort or "").strip().lower()
+    if not clean_effort:
+        return "", ""
+
+    embedded = extract_agy_model_embedded_effort(clean_model)
+    if embedded:
+        if clean_effort == embedded:
+            return "", ""
+        return "", f"selected model {clean_model!r} already encodes effort {embedded!r}"
+
+    if "orchestrator" in clean_model.lower():
+        return "", f"selected model {clean_model!r} does not support --effort"
+
+    if clean_effort not in VALID_EFFORTS:
+        return "", f"effort {clean_effort!r} is not supported by agy default/Gemini models"
+
+    if clean_effort == "xhigh" and _CARBON_OR_CLAUDE_NO_XHIGH_RE.match(clean_model):
+        return "high", f"clamped effort 'xhigh' -> 'high' for model {clean_model!r}"
+
+    return clean_effort, ""
+
+
+def _resolve_agy_configured_effort(config: ProjectConfig, *, strict: bool = False) -> str:
+    scoped = config.get("AGY_EFFORT", "").strip().lower()
+    if scoped:
+        if strict and scoped not in VALID_EFFORTS:
+            raise ValueError(f"AGY_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {scoped!r}")
+        return scoped
+    legacy = config.get("HARNESS_EFFORT", "").strip().lower()
+    if legacy:
+        if strict and legacy not in ALL_KNOWN_HARNESS_EFFORTS:
+            raise ValueError(f"HARNESS_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {legacy!r}")
+    return resolve_harness_effort(config.values, "antigravity")
+
+
 class AntigravityAdapter:
     provider = "antigravity"
 
     def preflight(self, config: ProjectConfig) -> HarnessRuntimeInfo:
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
-        if effort and effort not in VALID_EFFORTS:
-            raise ValueError(f"HARNESS_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {effort!r}")
+        model = resolve_harness_model(config.values, self.provider)
+        configured_effort = _resolve_agy_configured_effort(config, strict=True)
+        effective_effort, _ = resolve_effective_agy_effort(model, configured_effort)
         executable = resolve_agy_executable(config)
         env = sanitized_subprocess_env(config.values)
 
@@ -245,16 +305,21 @@ class AntigravityAdapter:
             provider=self.provider,
             executable=executable,
             version=version,
-            model=resolve_harness_model(config.values, self.provider),
-            effort=effort,
+            model=model,
+            effort=effective_effort,
         )
 
     def identity(self, config: ProjectConfig, runtime: HarnessRuntimeInfo | None = None) -> dict[str, Any]:
+        model = runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)
+        if runtime is not None:
+            effort = runtime.effort
+        else:
+            effort, _ = resolve_effective_agy_effort(model, _resolve_agy_configured_effort(config, strict=False))
         return {
             "backend": "harness",
             "provider": self.provider,
-            "model": (runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)) or "default",
-            "effort": (runtime.effort if runtime is not None else config.get("HARNESS_EFFORT", "").strip().lower()),
+            "model": model or "default",
+            "effort": effort,
             "cli_version": runtime.version if runtime is not None else "",
         }
 
@@ -296,9 +361,21 @@ class AntigravityAdapter:
                 )
         if model:
             command.extend(["--model", model])
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
-        if effort:
-            command.extend(["--effort", effort])
+        configured_effort = _resolve_agy_configured_effort(config, strict=False)
+        if not configured_effort:
+            legacy_effort = config.get("HARNESS_EFFORT", "").strip().lower()
+            if legacy_effort:
+                log(
+                    "INFO",
+                    f"Ignoring cross-provider HARNESS_EFFORT={legacy_effort!r} for {self.provider}; "
+                    f"use {harness_effort_env_key(self.provider)} for per-provider effort",
+                    stage="harness",
+                )
+        effective_effort, effort_note = resolve_effective_agy_effort(model, configured_effort)
+        if effort_note:
+            log("INFO", f"Adjusted agy --effort ({configured_effort!r} -> {effective_effort or 'omitted'}): {effort_note}", stage="harness")
+        if effective_effort:
+            command.extend(["--effort", effective_effort])
         command.extend(
             [
                 "--settings",

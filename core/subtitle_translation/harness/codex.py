@@ -9,7 +9,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ProjectConfig, harness_model_env_key, resolve_harness_model
+from ..config import (
+    ALL_KNOWN_HARNESS_EFFORTS,
+    ProjectConfig,
+    harness_effort_env_key,
+    harness_model_env_key,
+    resolve_harness_effort,
+    resolve_harness_model,
+)
 from ..process import capture_command, run_command
 from ..project_logging import log
 from .adapter import (
@@ -474,13 +481,23 @@ def parse_codex_jsonl(
     return consumer.to_dict()
 
 
+def _resolve_codex_configured_effort(config: ProjectConfig, *, strict: bool = False) -> str:
+    scoped = config.get("CODEX_EFFORT", "").strip().lower()
+    if scoped:
+        if strict and scoped not in VALID_CODEX_EFFORTS:
+            raise ValueError(f"CODEX_EFFORT for codex must be one of {sorted(VALID_CODEX_EFFORTS)}, got {scoped!r}")
+        return scoped
+    legacy = config.get("HARNESS_EFFORT", "").strip().lower()
+    if legacy and strict and legacy not in ALL_KNOWN_HARNESS_EFFORTS:
+        raise ValueError(f"HARNESS_EFFORT for codex must be one of {sorted(VALID_CODEX_EFFORTS)}, got {legacy!r}")
+    return resolve_harness_effort(config.values, "codex")
+
+
 class CodexAdapter:
     provider = "codex"
 
     def preflight(self, config: ProjectConfig) -> HarnessRuntimeInfo:
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
-        if effort and effort not in VALID_CODEX_EFFORTS:
-            raise ValueError(f"HARNESS_EFFORT for codex must be one of {sorted(VALID_CODEX_EFFORTS)}, got {effort!r}")
+        effort = _resolve_codex_configured_effort(config, strict=True)
         resolve_codex_sandbox_mode(config)
 
         executable = resolve_codex_executable(config)
@@ -519,7 +536,7 @@ class CodexAdapter:
             "backend": "harness",
             "provider": self.provider,
             "model": (runtime.model if runtime is not None else resolve_harness_model(config.values, self.provider)) or "default",
-            "effort": (runtime.effort if runtime is not None else config.get("HARNESS_EFFORT", "").strip().lower()),
+            "effort": (runtime.effort if runtime is not None else _resolve_codex_configured_effort(config, strict=False)),
             "cli_version": runtime.version if runtime is not None else "",
         }
 
@@ -554,7 +571,16 @@ class CodexAdapter:
                     f"using CLI default (use {harness_model_env_key(self.provider)} for per-provider models)",
                     stage="harness",
                 )
-        effort = config.get("HARNESS_EFFORT", "").strip().lower()
+        effort = _resolve_codex_configured_effort(config, strict=False)
+        if not effort:
+            legacy_effort = config.get("HARNESS_EFFORT", "").strip().lower()
+            if legacy_effort:
+                log(
+                    "INFO",
+                    f"Ignoring cross-provider HARNESS_EFFORT={legacy_effort!r} for {self.provider}; "
+                    f"use {harness_effort_env_key(self.provider)} for per-provider effort",
+                    stage="harness",
+                )
         sandbox_mode = resolve_codex_sandbox_mode(config)
 
         common_overrides = [

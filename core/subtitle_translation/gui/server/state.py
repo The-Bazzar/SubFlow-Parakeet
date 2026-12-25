@@ -132,7 +132,7 @@ class ServerState:
             srv.should_exit = True
 
     def register_ws_client(self) -> asyncio.Queue[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1024)
         with self._lock:
             self._ws_clients.add(q)
         return q
@@ -148,9 +148,13 @@ class ServerState:
             clients = list(self._ws_clients)
         if loop is None or loop.is_closed() or not clients:
             return
+        is_log_event = isinstance(event, dict) and event.get("type") == "job_log"
 
         def _deliver() -> None:
             for client_q in clients:
+                # Reserve headroom in each client queue so high-volume log bursts never evict job/health control events
+                if is_log_event and client_q.qsize() >= 768:
+                    continue
                 try:
                     client_q.put_nowait(event)
                 except asyncio.QueueFull:
@@ -179,6 +183,7 @@ class ServerState:
             ev_type = str(raw.get("type") or raw.get("event") or "job_event")
             inner = raw.get("data") if isinstance(raw.get("data"), dict) else raw
 
+            refresh_env_after = False
             if ev_type in {"log", "job_log"}:
                 job_id = str(inner.get("job_id") or raw.get("job_id") or "")
                 entry = inner.get("entry") or inner.get("line") or raw.get("entry") or raw.get("line")
@@ -196,8 +201,14 @@ class ServerState:
                     "job_id": job_id,
                     "job": job_dict,
                 }
-                if isinstance(job_dict, dict) and isinstance(job_dict.get("progress"), dict):
-                    payload["progress"] = job_dict["progress"]
+                if isinstance(job_dict, dict):
+                    if isinstance(job_dict.get("progress"), dict):
+                        payload["progress"] = job_dict["progress"]
+                    if (
+                        str(job_dict.get("status") or "") == "succeeded"
+                        and str(job_dict.get("command") or "") in {"setup-asr", "setup-mfa", "init"}
+                    ):
+                        refresh_env_after = True
             elif ev_type == "queue_updated":
                 payload = {
                     "type": "queue_updated",
@@ -210,11 +221,14 @@ class ServerState:
                 payload["type"] = ev_type
                 job_id = str(payload.get("job_id") or inner.get("job_id") or "")
 
-            if job_id and "progress" not in payload:
+            if ev_type not in {"log", "job_log"} and job_id and "progress" not in payload:
                 prog = self.job_manager.get_job_progress(job_id)
                 if prog is not None:
                     payload["progress"] = prog
             self.broadcast(payload)
+            if refresh_env_after and self.persist_settings:
+                self.invalidate_caches("env_health", "local_tools")
+                self.trigger_health_refresh(silent=False)
 
     def trigger_health_refresh(self, *, silent: bool = False) -> bool:
         """Run inspect_environment on a background thread and broadcast partial/final updates."""
@@ -362,13 +376,18 @@ class ServerState:
             return data
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        dir_changed = False
         with self._lock:
             if "workspace_dir" in patch and patch["workspace_dir"]:
                 cand = validate_local_directory(str(patch["workspace_dir"]))
+                if cand != self.workspace_dir:
+                    dir_changed = True
                 self.workspace_dir = cand
                 self.settings.workspace_dir = str(cand)
             if "project_dir" in patch and patch["project_dir"]:
                 cand = validate_local_directory(str(patch["project_dir"]))
+                if cand != self.project_dir:
+                    dir_changed = True
                 self.project_dir = cand
                 self.settings.project_dir = str(cand)
                 os.environ["SUBTITLE_TRANSLATION_PROJECT_DIR"] = str(cand)
@@ -407,4 +426,7 @@ class ServerState:
             snapshot = self.settings_dict()
 
         self.broadcast({"type": "settings_updated", "data": snapshot})
+        if dir_changed and self.persist_settings:
+            self.invalidate_caches("env_health", "local_tools", "harness_account:")
+            self.trigger_health_refresh(silent=False)
         return snapshot

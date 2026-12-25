@@ -14,15 +14,12 @@ const DL_KEYS = [
   "YTDLP_PROXY",
   "YTDLP_PROXY_ENABLED",
   "YTDLP_UPDATE_CHANNEL",
-  "YTDLP_COOKIES_MODE",
-  "YTDLP_COOKIES_BROWSER",
-  "YTDLP_MAX_RESOLUTION",
   "YTDLP_SPONSORBLOCK_MODE",
   "BURN_BACKEND",
   "BURN_OVC",
-  "BURN_OAC",
   "PREPARE_VIDEO_ENCODER",
   "PREPARE_VIDEO_CQ",
+  "PREPARE_AUDIO_CODEC",
 ];
 
 function isOn(v?: string): boolean {
@@ -31,6 +28,7 @@ function isOn(v?: string): boolean {
 
 export function DownloadBurnSection() {
   const api = useWorkbenchStore((s) => s.api);
+  const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
   const setSettingsDirty = useWorkbenchStore((s) => s.setSettingsDirty);
   const [vals, setVals] = React.useState<Record<string, string>>({});
@@ -73,6 +71,7 @@ export function DownloadBurnSection() {
       setSavedVals(next);
       setSettingsDirty(false);
       toast.success("下载与压制参数已保存");
+      void refreshHealth();
       return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -80,7 +79,7 @@ export function DownloadBurnSection() {
     } finally {
       setSaving(false);
     }
-  }, [api, vals, setSettingsDirty]);
+  }, [api, vals, refreshHealth, setSettingsDirty]);
 
   React.useEffect(() => registerSettingsSaver(save), [save]);
 
@@ -89,8 +88,10 @@ export function DownloadBurnSection() {
     setTestingProxy(true);
     try {
       const res = await api.testProxy(vals.YTDLP_PROXY || "", isOn(vals.YTDLP_PROXY_ENABLED || "1"));
-      if (res.ok) toast.success(`代理连通正常 (${res.latency_ms ?? 0}ms)`);
-      else toast.error(res.message || "代理不可达");
+      const msg = res.summary || (res.ok ? "代理连通正常" : "代理不可达");
+      if (res.ok) toast.success(msg);
+      else if (res.partial) toast.warning(msg);
+      else toast.error(msg);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -123,7 +124,7 @@ export function DownloadBurnSection() {
               <Input
                 value={vals.YTDLP_PROXY || ""}
                 onChange={(e) => setKey("YTDLP_PROXY", e.target.value)}
-                placeholder="http://127.0.0.1:7897"
+                placeholder="http://127.0.0.1:7890"
                 mono
                 className="flex-1 min-w-0 @[560px]:w-64 @[560px]:flex-initial"
               />
@@ -154,7 +155,7 @@ export function DownloadBurnSection() {
           <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">SponsorBlock 广告跳过</span>
             <Select
-              value={vals.YTDLP_SPONSORBLOCK_MODE || "off"}
+              value={vals.YTDLP_SPONSORBLOCK_MODE || "remove"}
               onValueChange={(v) => setKey("YTDLP_SPONSORBLOCK_MODE", v)}
             >
               <SelectTrigger className="w-full @[500px]:w-56"><SelectValue /></SelectTrigger>
@@ -214,17 +215,51 @@ export function DownloadBurnSection() {
               </SelectContent>
             </Select>
           </div>
+          <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">稳轴代理视频编码器 (PREPARE_VIDEO_ENCODER)</span>
+            <Select
+              value={vals.PREPARE_VIDEO_ENCODER || "auto"}
+              onValueChange={(v) => setKey("PREPARE_VIDEO_ENCODER", v)}
+            >
+              <SelectTrigger className="w-full @[500px]:w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="auto">自动（优先 H.264 NVENC）</SelectItem>
+                  <SelectItem value="h264_nvenc">H.264 NVENC (GPU)</SelectItem>
+                  <SelectItem value="hevc_nvenc">HEVC NVENC (体积更小)</SelectItem>
+                  <SelectItem value="libx264">CPU libx264</SelectItem>
+                  <SelectItem value="libx265">CPU libx265</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div className="text-[13.5px] font-medium text-ink">稳轴转码质量系数 (PREPARE_VIDEO_CQ)</div>
-              <div className="text-xs text-ink-muted">数值越小画质越高（推荐 18–22）</div>
+              <div className="text-[13.5px] font-medium text-ink">稳轴代理质量系数 (PREPARE_VIDEO_CQ)</div>
+              <div className="text-xs text-ink-muted">数值越小画质越高、体积越大（推荐 20–24）</div>
             </div>
             <Input
-              value={vals.PREPARE_VIDEO_CQ || "18"}
+              value={vals.PREPARE_VIDEO_CQ || "22"}
               onChange={(e) => setKey("PREPARE_VIDEO_CQ", e.target.value)}
               mono
               className="w-28"
             />
+          </div>
+          <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[13.5px] font-medium text-ink">稳轴代理音频编码 (PREPARE_AUDIO_CODEC)</span>
+            <Select
+              value={vals.PREPARE_AUDIO_CODEC || "aac"}
+              onValueChange={(v) => setKey("PREPARE_AUDIO_CODEC", v)}
+            >
+              <SelectTrigger className="w-full @[500px]:w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="aac">AAC 192k（推荐 · 体积小）</SelectItem>
+                  <SelectItem value="copy">直接复制原音轨 (copy)</SelectItem>
+                  <SelectItem value="flac">FLAC 无损（体积较大）</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
         </Card>
       </section>

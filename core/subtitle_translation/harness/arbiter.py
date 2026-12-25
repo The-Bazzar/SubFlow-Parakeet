@@ -1170,7 +1170,7 @@ def import_verified_bundle(
         segment.proofread_key = ""
         segment.split_reason = ""
         segment.split_reason_detail = ""
-        log_translation(segment, ctx, whole)
+        log_translation(segment, ctx, whole, level="DEBUG")
 
         if split_enabled:
             plan_key = json_sha256(
@@ -1209,13 +1209,14 @@ def import_verified_bundle(
                 events,
                 "split" if len(events) > 1 else "unsplit",
                 "Harness split",
+                level="DEBUG",
             )
         else:
             event = whole_event(segment, whole, whole_key, display_en=row.get("display_source", ""))
             segment.split_events = [event]
             segment.split_status = t.SplitStatus.UNSPLIT
             segment.event_plan_key = ""
-            log_events(segment, ctx, whole, [event], "unsplit", "Harness split")
+            log_events(segment, ctx, whole, [event], "unsplit", "Harness split", level="DEBUG")
 
     if admission_guard:
         admission_guard()

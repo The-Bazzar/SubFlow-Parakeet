@@ -65,6 +65,7 @@ interface MonitorState {
 
   openProject: (project: ProjectSummary) => Promise<void>;
   reloadCurrentProject: () => Promise<void>;
+  syncProjectSummary: (projects: ProjectSummary[]) => void;
   setActiveView: (view: "subtitles" | "artifacts") => void;
   setSelectedCueUid: (uid: string) => void;
   editCue: (
@@ -148,6 +149,9 @@ function flattenSegments(doc: SubtitleDocument): CueRow[] {
   return rows;
 }
 
+let projectLoadSeq = 0;
+let artifactLoadSeq = 0;
+
 export const useMonitorStore = create<MonitorState>((set, get) => ({
   selectedProject: null,
   activeView: "subtitles",
@@ -170,6 +174,9 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
   async openProject(project) {
     const api = useWorkbenchStore.getState().api;
     if (!api) return;
+    const reqId = ++projectLoadSeq;
+    // Invalidate any in-flight artifact request from a previous project
+    artifactLoadSeq++;
     set({
       selectedProject: project,
       docLoading: true,
@@ -187,6 +194,7 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
     if (subPath) {
       try {
         const doc = await api.loadSubtitles(subPath);
+        if (reqId !== projectLoadSeq) return;
         const cues = flattenSegments(doc);
         set({
           doc,
@@ -195,6 +203,7 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
           docLoading: false,
         });
       } catch (err) {
+        if (reqId !== projectLoadSeq) return;
         set({ docLoading: false });
         toast.error(`读取字幕失败：${err instanceof Error ? err.message : String(err)}`);
       }
@@ -202,6 +211,7 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
       set({ docLoading: false });
     }
 
+    if (reqId !== projectLoadSeq) return;
     const defaultArt =
       project.artifacts?.glossary ||
       project.artifacts?.descriptions?.[0] ||
@@ -220,8 +230,20 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
 
   async reloadCurrentProject() {
     const cur = get().selectedProject;
-    if (cur) {
-      await get().openProject(cur);
+    if (!cur) return;
+    await useWorkbenchStore.getState().refreshProjects();
+    const fresh = useWorkbenchStore
+      .getState()
+      .projects.find((p) => p.path.toLowerCase() === cur.path.toLowerCase());
+    await get().openProject(fresh || cur);
+  },
+
+  syncProjectSummary(projects) {
+    const cur = get().selectedProject;
+    if (!cur || !projects.length) return;
+    const fresh = projects.find((p) => p.path.toLowerCase() === cur.path.toLowerCase());
+    if (fresh && fresh !== cur) {
+      set({ selectedProject: fresh });
     }
   },
 
@@ -486,15 +508,18 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
   async openArtifact(filePath) {
     const api = useWorkbenchStore.getState().api;
     if (!api || !filePath) return;
+    const reqId = ++artifactLoadSeq;
     set({ selectedArtifactPath: filePath, artifactLoading: true });
     try {
       const doc = await api.readArtifact(filePath);
+      if (reqId !== artifactLoadSeq) return;
       set({
         artifactDoc: doc,
         artifactDraft: doc.content || "",
         artifactLoading: false,
       });
     } catch (err) {
+      if (reqId !== artifactLoadSeq) return;
       set({ artifactLoading: false });
       toast.error(`读取附属文件失败：${err instanceof Error ? err.message : String(err)}`);
     }

@@ -2,6 +2,24 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [4.2.1] - 2026-12-25
+
+### Performance
+- **场景检测 CUDA 硬解加速与实时流式进度**：
+  - 支持 NVIDIA CUDA 硬件解码 + `scale_cuda` GPU 降采样缩放 + `-skip_frame noref` 跳帧加速，长视频（如 4K60）场景检测大幅提速，非 CUDA 环境或硬解失败时自动透明回退 CPU。
+  - 场景检测改为流式读取 FFmpeg `out_time_us` 输出并实时上报进度条与当前扫描时间戳，超时上限改为按视频时长动态计算，彻底解决长视频场景检测静默卡死与误报超时。
+- **稳轴代理体积优化（默认节省 ~75% 磁盘空间）**：
+  - `PREPARE_VIDEO_CQ` 默认值由 `12` 调整为 `22`、`PREPARE_AUDIO_CODEC` 默认由 `flac` 调整为 `aac`（192k），NVENC 稳轴编码显式启用 `-rc vbr -cq <cq> -b:v 0`，4K60 代理文件体积显著缩减，消除单项目动辄十余 GB 的无谓膨胀。
+- **实时日志面板虚拟化与 WebSocket 防洪峰**：
+  - `LiveLogDrawer` 切换为 `@tanstack/react-virtual` 虚拟滚动，前端对日志帧实行 `60ms` 批量合帧；后端 WS 队列扩容至 `1024` 并为 `job_updated`/`health_updated` 控制帧预留高水位槽位；AI Harness 批量导入逐条事件日志降为 `DEBUG`，彻底消除千行日志洪峰导致的界面卡顿与状态丢帧。
+
+### Fixed
+- **稳轴转码静默产出残片**：移除 `prepare_video` 在 NVENC 非零退出时仍接受残缺输出文件的错误回退，严格要求 `exit == 0` 才算成功，否则告警并自动回退 CPU 编码；`-movflags +faststart` 改为仅对 `.mp4/.m4v/.mov` 生效，不再向 `.mkv` 传参。
+- **硬压选片与特殊字符路径**：字幕审校页「字幕硬压」新增 `pickBurnVideoPath`，优先使用 `.original.*` 原片保留 10-bit/HDR 画质与原码率；新增 `escape_ffmpeg_filter_path`，修复路径含撇号 `'` 或方括号 `[]` 时 FFmpeg `ass=` 滤镜报错失败的问题。
+- **代理连通性检测与审校竞态**：修复设置页「测试代理连通性」前端与后端协议字段错配导致的 `0ms` / 通用报错问题；为 `useMonitorStore` 切换项目与加载附属文件增加单调递增序列号守卫，消除快速切项目时的异步覆写竞态；刷新审校项目时同步更新工作区项目列表，新生成的硬压成片与附属文件即时可见。
+- **Tauri 2 窗口状态与优雅停机**：最小化、隐藏或 Windows `-32000` 坐标下不再污染已保存的窗口位置与尺寸；清理 Rust 编译器告警，并将后端停机等待延长至 `1.5s`（在窗口隐藏后的后台线程执行）以保证取消状态干净落盘。
+- **环境探测缓存同步与设置页对齐**：`setup-asr`/`setup-mfa`/`init` 完成、切换工作区或保存环境/下载配置后自动失效 SWR 探针缓存并刷新；修复开始制作页 API 模式提供商名称读取错误；下载与压制页补齐编码器/音频编解码选项并对齐默认占位与参数；清除后端多处硬编码版本号。
+
 ## [4.2.0] - 2026-12-25
 
 ### Added

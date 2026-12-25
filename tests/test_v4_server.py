@@ -740,7 +740,11 @@ class V4ServerTests(unittest.TestCase):
                 captured_cmds.append(list(cmd))
                 return _FakeInstallProc()
 
-            with mock.patch.object(harness_installer.subprocess, "Popen", side_effect=_fake_popen):
+            with (
+                mock.patch.object(harness_installer.subprocess, "Popen", side_effect=_fake_popen),
+                mock.patch.object(self.state, "get_or_refresh_harness_account", return_value={"provider": "codex"}),
+                mock.patch.object(self.state, "trigger_health_refresh", return_value=False),
+            ):
                 start_res = client.post("/api/harness/codex/install", headers=self.headers)
                 self.assertEqual(start_res.status_code, 200)
                 self.assertTrue(start_res.json()["ok"])

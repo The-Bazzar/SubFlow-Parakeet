@@ -383,7 +383,9 @@ impl BackendHandle {
             .set("X-SubFlow-Token", &self.config.token)
             .call();
 
-        for _ in 0..25 {
+        // Allow up to 1.5s for JobManager.shutdown() to terminate child processes and persist jobs.json
+        // cleanly (the window is already hidden so this adds zero perceptible UI close delay).
+        for _ in 0..75 {
             if let Ok(Some(_)) = child.try_wait() {
                 return;
             }

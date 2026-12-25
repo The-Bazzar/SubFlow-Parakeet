@@ -42,6 +42,7 @@ function normalizeDefaultCompare(f: EnvFieldSchema, rawVal: string): boolean {
 export function EnvParamsSection() {
   const api = useWorkbenchStore((s) => s.api);
   const settings = useWorkbenchStore((s) => s.settings);
+  const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
   const pendingAdvSearch = useWorkbenchStore((s) => s.pendingAdvSearch);
   const clearPendingAdvNav = useWorkbenchStore((s) => s.clearPendingAdvNav);
   const setSettingsDirty = useWorkbenchStore((s) => s.setSettingsDirty);
@@ -120,6 +121,7 @@ export function EnvParamsSection() {
       setEnvRaw(res.raw_text || "");
       setSavedEnvRaw(res.raw_text || "");
       toast.success(".env 配置已保存");
+      void refreshHealth();
       return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -127,7 +129,7 @@ export function EnvParamsSection() {
     } finally {
       setSaving(false);
     }
-  }, [api, rawMode, envRaw, envValues]);
+  }, [api, rawMode, envRaw, envValues, refreshHealth]);
 
   React.useEffect(() => registerSettingsSaver(saveEnv), [saveEnv]);
 
@@ -145,6 +147,7 @@ export function EnvParamsSection() {
     setEnvRaw(res.raw_text || "");
     setSavedEnvRaw(res.raw_text || "");
     toast.success("已补齐缺失的 .env 默认键");
+    void refreshHealth();
   };
 
   const allExpanded = envGroups.length > 0 && envGroups.every((_, idx) => Boolean(expanded[idx]));

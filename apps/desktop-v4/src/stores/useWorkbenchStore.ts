@@ -127,6 +127,9 @@ interface WorkbenchState {
 let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsHasConnectedOnce = false;
+const pendingLogBatches = new Map<string, LogLine[]>();
+let pendingLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const ENV_SETUP_COMMANDS = new Set(["setup-asr", "setup-mfa", "init"]);
 
 function applyVisualPrefs(settings: DesktopSettings, localFonts: LocalFontEntry[]): "light" | "dark" {
   const eff = applyThemeAndAccent(settings.theme, settings.accent_preset, settings.windows_accent);
@@ -359,18 +362,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               const jid = String(msg.job_id || inner.job_id || "");
               const line = (msg.line || msg.entry || inner.line || inner.entry) as LogLine | undefined;
               if (jid && line) {
-                set((s) => {
-                  const prev = s.logsByJob[jid] || [];
-                  const lastIdx = prev.length > 0 ? prev[prev.length - 1]?.index : undefined;
-                  if (line.index !== undefined && lastIdx !== undefined && line.index <= lastIdx) {
-                    return msg.progress ? { jobProgress: { ...s.jobProgress, [jid]: msg.progress } } : {};
-                  }
-                  const next = prev.length > 2500 ? [...prev.slice(-2000), line] : [...prev, line];
-                  return {
-                    logsByJob: { ...s.logsByJob, [jid]: next },
-                    ...(msg.progress ? { jobProgress: { ...s.jobProgress, [jid]: msg.progress } } : {}),
-                  };
-                });
+                const bucket = pendingLogBatches.get(jid);
+                if (bucket) bucket.push(line);
+                else pendingLogBatches.set(jid, [line]);
+                if (!pendingLogFlushTimer) {
+                  pendingLogFlushTimer = setTimeout(() => {
+                    pendingLogFlushTimer = null;
+                    if (pendingLogBatches.size === 0) return;
+                    const snapshot = new Map(pendingLogBatches);
+                    pendingLogBatches.clear();
+                    set((s) => {
+                      const nextLogsByJob = { ...s.logsByJob };
+                      let changed = false;
+                      for (const [jobId, incoming] of snapshot.entries()) {
+                        const prev = nextLogsByJob[jobId] || [];
+                        let lastIdx = prev.length > 0 ? prev[prev.length - 1]?.index : undefined;
+                        const fresh: LogLine[] = [];
+                        for (const item of incoming) {
+                          if (item.index !== undefined && lastIdx !== undefined && item.index <= lastIdx) {
+                            continue;
+                          }
+                          fresh.push(item);
+                          if (item.index !== undefined) lastIdx = item.index;
+                        }
+                        if (fresh.length === 0) continue;
+                        const combined = [...prev, ...fresh];
+                        nextLogsByJob[jobId] = combined.length > 2500 ? combined.slice(-2000) : combined;
+                        changed = true;
+                      }
+                      return changed ? { logsByJob: nextLogsByJob } : {};
+                    });
+                  }, 60);
+                }
+              }
+              if (jid && msg.progress) {
+                set((s) => ({ jobProgress: { ...s.jobProgress, [jid]: msg.progress } }));
               }
             } else if (t === "queue_updated") {
               const inner = msg.data && typeof msg.data === "object" ? msg.data : msg;
@@ -404,7 +430,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   };
                 });
                 if (job.status === "succeeded") {
-                  void get().refreshProjects();
+                  if (ENV_SETUP_COMMANDS.has(job.command)) {
+                    void get().refreshHealth();
+                  } else {
+                    void get().refreshProjects();
+                  }
                 }
               } else {
                 void get().refreshJobs();
@@ -540,6 +570,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     if (updated.workspace_dir !== prevWs) {
       void get().refreshProjects();
+      void get().refreshHealth();
       if (!silent) toast.success(`工作区已切换至 ${updated.workspace_dir}`);
     }
     if (updated.project_dir !== prevProj) {

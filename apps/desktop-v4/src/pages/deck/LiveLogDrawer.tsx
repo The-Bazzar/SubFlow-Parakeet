@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, ArrowDown, ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -114,11 +115,28 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
     });
   }, [rawLines, filter, onlyIssues]);
 
+  const rowVirtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => {
+      const line = filtered[index];
+      return line?.index !== undefined ? `${selectedJobId}-${line.index}` : `${selectedJobId}-i-${index}`;
+    },
+    estimateSize: () => 23,
+    overscan: 20,
+  });
+
   React.useEffect(() => {
-    if (expanded && autoScroll && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    if (!expanded) return;
+    rowVirtualizer.measure();
+    if (autoScroll && filtered.length > 0) {
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
     }
-  }, [filtered.length, expanded, autoScroll]);
+  }, [filtered.length, expanded, autoScroll, rowVirtualizer]);
 
   const copyLogs = async () => {
     const text = filtered.map((l) => linePlainText(l)).join("\n");
@@ -141,15 +159,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
     }
     const nextPos = issueIndices.find((idx) => idx > issueCursor) ?? issueIndices[0];
     setIssueCursor(nextPos);
-    const container = scrollRef.current;
-    const el = container?.querySelector<HTMLElement>(`[data-log-row="${nextPos}"]`);
-    if (container && el) {
-      const elRect = el.getBoundingClientRect();
-      const boxRect = container.getBoundingClientRect();
-      const targetTop =
-        container.scrollTop + (elRect.top - boxRect.top) - container.clientHeight / 2 + elRect.height / 2;
-      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-    }
+    rowVirtualizer.scrollToIndex(nextPos, { align: "center" });
   };
 
   return (
@@ -244,63 +254,82 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                   {onlyIssues ? "当前任务暂无警告或错误日志" : "暂无可显示的日志输出"}
                 </div>
               ) : (
-                filtered.map((line, i) => {
-                  const lvl = (line.level || "INFO").toUpperCase();
-                  const style = levelBadgeStyle(lvl);
-                  const shortTime = formatShortTime(line.timestamp);
-                  const stage = (line.stage || "").trim();
-                  const structured = Boolean(shortTime);
-                  const body = structured
-                    ? cleanLogText(line.message || line.text || line.raw)
-                    : linePlainText(line);
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    position: "relative",
+                    width: "100%",
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((vRow) => {
+                    const i = vRow.index;
+                    const line = filtered[i];
+                    if (!line) return null;
+                    const lvl = (line.level || "INFO").toUpperCase();
+                    const style = levelBadgeStyle(lvl);
+                    const shortTime = formatShortTime(line.timestamp);
+                    const stage = (line.stage || "").trim();
+                    const structured = Boolean(shortTime);
+                    const body = structured
+                      ? cleanLogText(line.message || line.text || line.raw)
+                      : linePlainText(line);
 
-                  if (!structured) {
                     return (
                       <div
-                        key={`${line.index ?? i}-${i}`}
+                        key={vRow.key}
+                        data-index={i}
                         data-log-row={i}
-                        className={cn(
-                          "whitespace-pre-wrap break-all py-[1px] rounded px-1.5 -mx-1.5",
-                          style.text,
-                          issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
-                        )}
+                        ref={rowVirtualizer.measureElement}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          transform: `translateY(${vRow.start}px)`,
+                        }}
                       >
-                        {body}
+                        {!structured ? (
+                          <div
+                            className={cn(
+                              "whitespace-pre-wrap break-all py-[1px] rounded px-1.5 -mx-1.5",
+                              style.text,
+                              issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
+                            )}
+                          >
+                            {body}
+                          </div>
+                        ) : (
+                          <div
+                            className={cn(
+                              "flex items-start gap-2.5 py-[2px] hover:bg-white/[0.035] rounded px-1.5 -mx-1.5",
+                              issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
+                            )}
+                          >
+                            <span className="w-[58px] shrink-0 text-[11px] text-[#64748b] tabular-nums select-none pt-[1px]">
+                              {shortTime}
+                            </span>
+                            <span
+                              className={cn(
+                                "shrink-0 inline-flex items-center justify-center rounded border px-1 py-0 text-[10.5px] font-semibold tracking-tight leading-[1.45] w-[42px] select-none mt-[1px]",
+                                style.badge
+                              )}
+                            >
+                              {style.label}
+                            </span>
+                            {stage && stage !== "-" ? (
+                              <span className="shrink-0 max-w-[92px] truncate rounded bg-white/[0.06] px-1.5 py-0 text-[10.5px] text-[#c4b5fd] leading-[1.5] select-none mt-[0.5px]">
+                                {stage}
+                              </span>
+                            ) : null}
+                            <span className={cn("min-w-0 flex-1 whitespace-pre-wrap break-words", style.text)}>
+                              {body}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     );
-                  }
-
-                  return (
-                    <div
-                      key={`${line.index ?? i}-${i}`}
-                      data-log-row={i}
-                      className={cn(
-                        "flex items-start gap-2.5 py-[2px] hover:bg-white/[0.035] rounded px-1.5 -mx-1.5",
-                        issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
-                      )}
-                    >
-                      <span className="w-[58px] shrink-0 text-[11px] text-[#64748b] tabular-nums select-none pt-[1px]">
-                        {shortTime}
-                      </span>
-                      <span
-                        className={cn(
-                          "shrink-0 inline-flex items-center justify-center rounded border px-1 py-0 text-[10.5px] font-semibold tracking-tight leading-[1.45] w-[42px] select-none mt-[1px]",
-                          style.badge
-                        )}
-                      >
-                        {style.label}
-                      </span>
-                      {stage && stage !== "-" ? (
-                        <span className="shrink-0 max-w-[92px] truncate rounded bg-white/[0.06] px-1.5 py-0 text-[10.5px] text-[#c4b5fd] leading-[1.5] select-none mt-[0.5px]">
-                          {stage}
-                        </span>
-                      ) : null}
-                      <span className={cn("min-w-0 flex-1 whitespace-pre-wrap break-words", style.text)}>
-                        {body}
-                      </span>
-                    </div>
-                  );
-                })
+                  })}
+                </div>
               )}
             </div>
           </div>

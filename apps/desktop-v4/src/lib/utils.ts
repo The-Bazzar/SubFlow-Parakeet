@@ -70,3 +70,19 @@ export function basename(filePath: string): string {
   const parts = filePath.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || filePath;
 }
+
+export function pickBurnVideoPath(
+  videos?: { path: string; role?: string }[] | null,
+  fallback?: string | null
+): string {
+  if (videos && videos.length > 0) {
+    const orig = videos.find((v) => v.role === "original" && v.path);
+    if (orig) return orig.path;
+    const edit = videos.find((v) => v.role === "edit" && v.path);
+    if (edit) return edit.path;
+    const nonBurned = videos.find((v) => v.role !== "burned" && v.path);
+    if (nonBurned) return nonBurned.path;
+    if (videos[0]?.path) return videos[0].path;
+  }
+  return fallback || "";
+}

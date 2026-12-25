@@ -22,11 +22,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+from .. import __version__
 from ..config import ProjectConfig, resolve_standard_tool_candidates
 from ..process import capture_command
 
 
-USER_AGENT = "SubFlow-Parakeet-Workbench/3.0 (+https://github.com/yt-dlp/yt-dlp)"
+USER_AGENT = f"SubFlow-Parakeet-Workbench/{__version__} (+https://github.com/yt-dlp/yt-dlp)"
 YTDLP_CHANNELS = ("stable", "nightly", "master")
 YTDLP_REPOS = {
     "stable": "yt-dlp/yt-dlp",

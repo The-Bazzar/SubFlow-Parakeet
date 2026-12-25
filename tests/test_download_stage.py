@@ -246,6 +246,52 @@ class DownloadStageTests(unittest.TestCase):
             self.assertEqual(run_mock.call_count, 1)
             self.assertEqual(edit.read_bytes(), b"fresh-reencoded")
 
+    def test_prepare_video_rejects_partial_nvenc_failure_and_uses_vbr_aac_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            orig = root / "Clip.original.mkv"
+            edit = root / "Clip.mkv"
+            orig.write_bytes(b"orig")
+            config = ProjectConfig(root, {}, root)
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(args, **kwargs):
+                cmd = list(args)
+                seen_cmds.append(cmd)
+                if "h264_nvenc" in cmd:
+                    # Simulate a partial/corrupted NVENC output with non-zero exit code
+                    Path(cmd[-1]).write_bytes(b"truncated-nvenc-bytes")
+                    return CommandResult(tuple(cmd), 1)
+                Path(cmd[-1]).write_bytes(b"clean-cpu-output")
+                return CommandResult(tuple(cmd), 0)
+
+            def fake_capture(args, **kwargs):
+                if "-encoders" in args:
+                    return CommandResult(tuple(args), 0, " V..... h264_nvenc\n", "")
+                return CommandResult(tuple(args), 0, "GPU 0: Test\n", "")
+
+            with (
+                mock.patch.object(ProjectConfig, "resolve_tool", return_value="ffmpeg"),
+                mock.patch.object(stages.shutil, "which", return_value="nvidia-smi"),
+                mock.patch.object(stages, "capture_command", side_effect=fake_capture),
+                mock.patch.object(stages, "run_command", side_effect=fake_run),
+            ):
+                res = stages.prepare_video(orig, config, reuse_existing=False)
+
+            self.assertTrue(res.success, res.diagnostics)
+            self.assertEqual(len(seen_cmds), 2)
+            nvenc_cmd, cpu_cmd = seen_cmds
+            # NVENC defaults use VBR CQ 22 + AAC 192k and omit MP4-only -movflags on .mkv
+            self.assertIn("-rc", nvenc_cmd)
+            self.assertEqual(nvenc_cmd[nvenc_cmd.index("-rc") + 1], "vbr")
+            self.assertEqual(nvenc_cmd[nvenc_cmd.index("-cq") + 1], "22")
+            self.assertEqual(nvenc_cmd[nvenc_cmd.index("-b:v") + 1], "0")
+            self.assertEqual(nvenc_cmd[nvenc_cmd.index("-c:a") + 1], "aac")
+            self.assertNotIn("-movflags", nvenc_cmd)
+            # Failed NVENC output was NOT accepted; fallback libx264 output replaced it
+            self.assertIn("libx264", cpu_cmd)
+            self.assertEqual(edit.read_bytes(), b"clean-cpu-output")
+
 
 if __name__ == "__main__":
     unittest.main()

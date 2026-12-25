@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { basename } from "@/lib/utils";
+import { basename, pickBurnVideoPath } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { ExternalToolsBar } from "./monitor/ExternalToolsBar";
@@ -83,7 +83,10 @@ export function MonitorPage() {
         await api.submitJob("proofread", { json: jPath }, {});
         toast.success("已提交独立校对任务");
       } else {
-        const video = project.primary_video || project.artifacts?.videos?.[0]?.path || doc?.videos?.[0]?.path;
+        const video = pickBurnVideoPath(
+          project.artifacts?.videos || doc?.videos,
+          project.primary_video || doc?.videos?.[0]?.path
+        );
         const ass = doc?.ass_path || project.artifacts?.ass_files?.[0];
         if (!video || !ass) {
           toast.warning("缺少视频或双语 ASS 文件，无法硬压");

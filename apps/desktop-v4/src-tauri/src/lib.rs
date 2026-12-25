@@ -259,10 +259,17 @@ fn capture_main_window_bounds(app: &AppHandle) -> Option<WindowBoundsSnapshot> {
         return None;
     }
     let win = app.get_webview_window("main")?;
+    // Never overwrite saved bounds when the window is minimized or hidden in the system tray
+    if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+        return None;
+    }
     let maximized = win.is_maximized().unwrap_or(false);
     let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
     let sz = win.inner_size().ok()?;
     let pt = win.outer_position().ok()?;
+    if sz.width < 200 || sz.height < 200 || pt.x <= -30000 || pt.y <= -30000 {
+        return None;
+    }
     Some(WindowBoundsSnapshot {
         width: ((sz.width as f64) / scale).round() as u32,
         height: ((sz.height as f64) / scale).round() as u32,
@@ -505,19 +512,19 @@ pub fn run() {
                 let (lock, cvar) = &*backend_slot;
                 match res {
                     Ok(mut handle) => {
-                        let mut early_stopped = false;
-                        if let Ok(mut guard) = lock.lock() {
-                            if matches!(*guard, BackendSlot::Stopped) {
-                                early_stopped = true;
-                            } else {
-                                *guard = BackendSlot::Ready(handle);
-                                cvar.notify_all();
-                                return;
+                        let should_stop = match lock.lock() {
+                            Ok(mut guard) => {
+                                if matches!(*guard, BackendSlot::Stopped) {
+                                    true
+                                } else {
+                                    *guard = BackendSlot::Ready(handle);
+                                    cvar.notify_all();
+                                    return;
+                                }
                             }
-                        } else {
-                            early_stopped = true;
-                        }
-                        if early_stopped {
+                            Err(_) => true,
+                        };
+                        if should_stop {
                             handle.stop();
                         }
                     }

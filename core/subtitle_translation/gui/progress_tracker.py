@@ -524,7 +524,9 @@ class StageProgressTracker:
             elif (tm := _FFMPEG_TIME_RE.search(msg)) and self._media_duration_sec > 1.0:
                 cur_s = _hms_to_seconds(tm.group("h"), tm.group("m"), tm.group("s"))
                 pct = max(12, min(99, int(round((cur_s / self._media_duration_sec) * 100))))
-                prog_changed = self._set_progress("scene_detection", pct, f"检测镜头 {pct}%") or prog_changed
+                sp_m = _FFMPEG_SPEED_RE.search(msg)
+                sp = f" · {sp_m.group('speed')}" if sp_m else ""
+                prog_changed = self._set_progress("scene_detection", pct, f"检测镜头 {pct}%{sp}") or prog_changed
 
         elif active_key == "export":
             if "export_subtitles: started" in low:

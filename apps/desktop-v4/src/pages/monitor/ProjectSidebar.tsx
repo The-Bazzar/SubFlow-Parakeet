@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { getPlatform } from "@/lib/platform";
 import type { ProjectSummary } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, pickBurnVideoPath } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
@@ -43,6 +43,11 @@ export function ProjectSidebar() {
   const requestUnsavedGuard = useWorkbenchStore((s) => s.requestUnsavedGuard);
   const selectedProject = useMonitorStore((s) => s.selectedProject);
   const openProject = useMonitorStore((s) => s.openProject);
+  const syncProjectSummary = useMonitorStore((s) => s.syncProjectSummary);
+
+  React.useEffect(() => {
+    syncProjectSummary(projects);
+  }, [projects, syncProjectSummary]);
 
   const [query, setQuery] = React.useState("");
   const [sortBy, setSortBy] = React.useState<"recent" | "name">("recent");
@@ -135,7 +140,7 @@ export function ProjectSidebar() {
         toast.success(`已为「${p.name}」提交独立校对`);
         setTab("deck");
       } else if (action === "burn") {
-        const video = p.primary_video || p.artifacts?.videos?.[0]?.path;
+        const video = pickBurnVideoPath(p.artifacts?.videos, p.primary_video);
         const ass = p.artifacts?.ass_files?.[0];
         if (!video || !ass) {
           toast.warning("缺少视频或 ASS 字幕文件，无法硬压");

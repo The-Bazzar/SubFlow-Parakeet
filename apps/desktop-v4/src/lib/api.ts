@@ -247,7 +247,13 @@ export class SubFlowApiClient {
     return this.req("/api/tools/check-updates", { method: "POST" });
   }
   testProxy(proxyUrl: string, enabled = true) {
-    return this.req<{ ok: boolean; latency_ms?: number; message?: string }>("/api/tools/proxy-test", {
+    return this.req<{
+      ok: boolean;
+      partial?: boolean;
+      mode?: string;
+      summary?: string;
+      targets?: { name: string; ok: boolean; latencyMs: number; detail: string }[];
+    }>("/api/tools/proxy-test", {
       method: "POST",
       body: JSON.stringify({ proxy_url: proxyUrl, enabled }),
     });

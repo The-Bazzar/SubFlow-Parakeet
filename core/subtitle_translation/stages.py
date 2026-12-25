@@ -462,12 +462,24 @@ def _has_encoder(ffmpeg: str, encoder: str) -> bool:
     return result.returncode == 0 and encoder in result.stdout
 
 
+_FASTSTART_EXTS = frozenset({".mp4", ".m4v", ".mov"})
+
+
+def escape_ffmpeg_filter_path(path: str | Path) -> str:
+    """Escape a local filesystem path for single-quoted FFmpeg filter options (e.g. ass='...')."""
+    text = str(path).replace("\\", "/")
+    text = text.replace(":", "\\:")
+    text = text.replace("[", "\\[").replace("]", "\\]")
+    text = text.replace("'", "'\\\\\\''")
+    return text
+
+
 def _prepare_args(
     input_path: Path,
     output_path: Path,
     video_args: Sequence[str],
     *,
-    audio_codec: str = "flac",
+    audio_codec: str = "aac",
     audio_map: str = "0:a:0?",
     audio_filter: str = "[0:a]",
 ) -> list[str]:
@@ -480,10 +492,21 @@ def _prepare_args(
         "yuv420p",
         *video_args,
     ]
-    ac = (audio_codec or "flac").strip().lower()
+    ac = (audio_codec or "aac").strip().lower()
     if ac == "copy":
         base.extend(["-map", "0:v:0", "-map", audio_map, "-c:a", "copy"])
-    elif ac == "aac":
+    elif ac == "flac":
+        base.extend([
+            "-filter_complex",
+            f"{audio_filter}aresample=async=1:out_sample_fmt=s16[aout]",
+            "-map",
+            "0:v:0",
+            "-map",
+            "[aout]",
+            "-c:a",
+            "flac",
+        ])
+    else:
         base.extend([
             "-filter_complex",
             f"{audio_filter}aresample=async=1:out_sample_fmt=s16[aout]",
@@ -496,18 +519,10 @@ def _prepare_args(
             "-b:a",
             "192k",
         ])
-    else:
-        base.extend([
-            "-filter_complex",
-            f"{audio_filter}aresample=async=1:out_sample_fmt=s16[aout]",
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:a",
-            "flac",
-        ])
-    base.extend(["-map_metadata", "-1", "-movflags", "+faststart", "-y", str(output_path)])
+    base.extend(["-map_metadata", "-1"])
+    if output_path.suffix.lower() in _FASTSTART_EXTS:
+        base.extend(["-movflags", "+faststart"])
+    base.extend(["-y", str(output_path)])
     return base
 
 
@@ -537,9 +552,9 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
             log("WARNING", f"prepare-video: existing {output.name} failed ffprobe validation; re-encoding")
     temporary = output.with_name(f".{output.stem}.prepare.{uuid.uuid4().hex}.mkv")
     enc_pref = (config.get("PREPARE_VIDEO_ENCODER", "auto") or "auto").strip().lower()
-    raw_cq = (config.get("PREPARE_VIDEO_CQ", "12") or "12").strip()
-    cq = str(max(0, min(51, int(raw_cq)))) if raw_cq.isdigit() else "12"
-    audio_codec = (config.get("PREPARE_AUDIO_CODEC", "flac") or "flac").strip().lower()
+    raw_cq = (config.get("PREPARE_VIDEO_CQ", "22") or "22").strip()
+    cq = str(max(0, min(51, int(raw_cq)))) if raw_cq.isdigit() else "22"
+    audio_codec = (config.get("PREPARE_AUDIO_CODEC", "aac") or "aac").strip().lower()
     audio_sel = resolve_audio_selection(
         original,
         ffprobe=_ffprobe_path(ffmpeg),
@@ -549,7 +564,7 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
     attempts: list[tuple[str, list[str]]] = []
     if enc_pref == "hevc_nvenc":
         if _has_nvidia() and _has_encoder(ffmpeg, "hevc_nvenc"):
-            attempts.append(("hevc_nvenc", _prepare_args(original, temporary, ["-c:v", "hevc_nvenc", "-cq", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
+            attempts.append(("hevc_nvenc", _prepare_args(original, temporary, ["-c:v", "hevc_nvenc", "-rc", "vbr", "-cq", cq, "-b:v", "0"], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
         attempts.append(("libx265", _prepare_args(original, temporary, ["-c:v", "libx265", "-crf", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
     elif enc_pref == "libx264":
         attempts.append(("libx264", _prepare_args(original, temporary, ["-c:v", "libx264", "-crf", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
@@ -557,7 +572,7 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
         attempts.append(("libx265", _prepare_args(original, temporary, ["-c:v", "libx265", "-crf", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
     else:
         if _has_nvidia() and _has_encoder(ffmpeg, "h264_nvenc"):
-            attempts.append(("h264_nvenc", _prepare_args(original, temporary, ["-c:v", "h264_nvenc", "-cq", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
+            attempts.append(("h264_nvenc", _prepare_args(original, temporary, ["-c:v", "h264_nvenc", "-rc", "vbr", "-cq", cq, "-b:v", "0"], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
         attempts.append(("libx264", _prepare_args(original, temporary, ["-c:v", "libx264", "-crf", cq], audio_codec=audio_codec, audio_map=audio_sel.map_spec, audio_filter=audio_sel.filter_spec)))
     last_code = 1
     try:
@@ -567,11 +582,11 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
             log("INFO", f'prepare-video: {encoder}')
             result = run_command([ffmpeg, *command], cwd=original.parent, label="ffmpeg")
             last_code = result.returncode
-            if (last_code == 0 and temporary.is_file()) or (
-                encoder.endswith("_nvenc") and temporary.is_file() and temporary.stat().st_size > 0
-            ):
+            if last_code == 0 and temporary.is_file() and temporary.stat().st_size > 0:
                 temporary.replace(output)
                 return StageResult.ok(edit_video=str(output.resolve()))
+            if encoder.endswith("_nvenc") and len(attempts) > 1:
+                log("WARNING", f"prepare-video: {encoder} failed with exit code {last_code}; falling back to CPU encoder")
         return StageResult.fail(last_code, "ffmpeg edit-video re-encode failed")
     finally:
         if temporary.exists():
@@ -994,7 +1009,7 @@ def burn_video(
                 temp_hdr_ass.write_text(adapted_text, encoding="utf-8")
                 burn_subtitle = temp_hdr_ass
                 log("INFO", f"HDR ({video_meta.get('color_transfer')}) detected; using temporary 203-nit reference white ASS copy")
-            escaped_subtitle = str(burn_subtitle).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+            escaped_subtitle = escape_ffmpeg_filter_path(burn_subtitle)
             video_filter = f"ass='{escaped_subtitle}'"
             if resolution:
                 parts = resolution.lower().split("x", 1)
@@ -1007,6 +1022,7 @@ def burn_video(
                 preferred_language=config.get("SOURCE_LANG", ""),
             )
             color_args = ffmpeg_color_passthrough_args(video_meta, encoder=ovc)
+            faststart_args = ["-movflags", "+faststart"] if output_path.suffix.lower() in _FASTSTART_EXTS else []
             command = [
                 tool,
                 "-i",
@@ -1029,8 +1045,7 @@ def burn_video(
                 "0",
                 "-disposition:v:1",
                 "attached_pic",
-                "-movflags",
-                "+faststart",
+                *faststart_args,
                 "-y",
                 str(output_path),
             ]

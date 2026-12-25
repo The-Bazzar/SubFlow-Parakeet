@@ -2375,34 +2375,40 @@ class JsonProtocolTests(unittest.TestCase):
             self.assertEqual(t.get_frame_rate("video.mkv"), 24.0)
 
     def test_get_scene_changes_handles_missing_ffmpeg_stderr(self):
-        class FakeCompletedProcess:
-            stderr = None
+        class FakeResult:
+            returncode = 0
 
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t.subprocess, "run", return_value=FakeCompletedProcess()):
-                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, ), [])
+            with patch.object(t, "run_managed_command", return_value=FakeResult()):
+                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [])
 
     def test_get_scene_changes_returns_none_when_ffmpeg_is_missing(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t.subprocess, "run", side_effect=FileNotFoundError("ffmpeg")):
-                self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1))
+            with patch.object(t, "run_managed_command", side_effect=FileNotFoundError("ffmpeg")):
+                self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"))
 
     def test_get_scene_changes_returns_none_on_ffmpeg_failure(self):
-        class FakeCompletedProcess:
+        class FakeResult:
             returncode = 1
-            stderr = b"invalid input\n"
 
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t.subprocess, "run", return_value=FakeCompletedProcess()):
-                self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1))
+            with patch.object(t, "run_managed_command", return_value=FakeResult()):
+                self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"))
 
     def test_get_scene_changes_decodes_ffmpeg_stderr_bytes_with_replacement(self):
-        class FakeCompletedProcess:
-            stderr = b"bad-byte:\xa4\n[Parsed_showinfo] pts_time:1.25\n"
+        class FakeResult:
+            returncode = 0
+
+        def fake_run(cmd, **kwargs):
+            on_stderr = kwargs.get("on_stderr_line")
+            if on_stderr:
+                on_stderr("bad-byte:\ufffd")
+                on_stderr("[Parsed_showinfo] pts_time:1.25")
+            return FakeResult()
 
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t.subprocess, "run", return_value=FakeCompletedProcess()):
-                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, ), [1.25])
+            with patch.object(t, "run_managed_command", side_effect=fake_run):
+                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [1.25])
 
     def test_write_scene_change_sidecars(self):
         with tempfile.TemporaryDirectory() as tmp:

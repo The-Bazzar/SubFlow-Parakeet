@@ -93,7 +93,7 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "BURN_OVC": ["hevc_nvenc", "h264_nvenc", "libx265", "libx264"],
     "BURN_OAC": ["aac", "copy", "flac"],
     "PREPARE_VIDEO_ENCODER": ["auto", "h264_nvenc", "hevc_nvenc", "libx264", "libx265"],
-    "PREPARE_AUDIO_CODEC": ["flac", "aac", "copy"],
+    "PREPARE_AUDIO_CODEC": ["aac", "copy", "flac"],
     "YTDLP_UPDATE_CHANNEL": ["stable", "nightly", "master"],
     "YTDLP_COOKIES_MODE": ["auto", "file", "browser", "none"],
     "YTDLP_COOKIES_BROWSER": ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"],

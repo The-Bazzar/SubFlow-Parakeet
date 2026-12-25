@@ -9,6 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from ... import __version__
 from .. import config_api, harness_account, harness_installer, model_discovery, tool_updater
 from ..ass_style_parser import (
     ASS_STYLE_PRESETS,
@@ -677,7 +678,7 @@ def get_app_info(request: Request) -> dict[str, Any]:
     dirty = "*" if info.get("git_dirty") else ""
     commit_suffix = f" ({commit}{dirty})" if commit and commit != "unknown" else ""
     info["build_summary"] = (
-        f"v{info.get('version', '4.1.1')}{commit_suffix} · FastAPI · Python {info.get('python_version', '')}"
+        f"v{info.get('version', __version__)}{commit_suffix} · FastAPI · Python {info.get('python_version', '')}"
     )
     return info
 

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -48,6 +49,7 @@ from subtitle_translation.language_utils import (
     render_prompt_template,
     safe_lang_suffix,
 )
+from subtitle_translation.process import run_command as run_managed_command
 from subtitle_translation.project_logging import log, logged_stage, project_run, validate_log_level
 from subtitle_translation.prompt_defaults import (
     DESCRIPTION_TRANSLATE_PROMPT,
@@ -1028,49 +1030,197 @@ def get_frame_rate(video_path: str, executable: str = "ffprobe") -> float:
     return 24.0
 
 
-def get_scene_changes(
+def get_media_duration(video_path: str, executable: str = "ffprobe") -> float:
+    cmd = [
+        executable,
+        "-v",
+        "quiet",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "csv=p=0",
+        video_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        if getattr(result, "returncode", 0) != 0:
+            return 0.0
+        raw = subprocess_text(result.stdout).strip()
+        value = float(raw) if raw else 0.0
+        if math.isfinite(value) and value > 0:
+            return value
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
+        pass
+    return 0.0
+
+
+_CUDA_SCENE_CAP_CACHE: dict[str, bool] = {}
+_FFMPEG_DURATION_LINE_RE = re.compile(r"Duration:\s*\d{2}:\d{2}:\d{2}(?:\.\d+)?")
+_SCENE_PTS_RE = re.compile(r"pts_time:([0-9.]+)")
+
+
+def ffmpeg_supports_cuda_scene_scale(executable: str = "ffmpeg") -> bool:
+    """Return True if host has an NVIDIA driver and FFmpeg supports CUDA hwaccel + scale_cuda."""
+    key = str(executable or "ffmpeg")
+    cached = _CUDA_SCENE_CAP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not shutil.which("nvidia-smi"):
+        _CUDA_SCENE_CAP_CACHE[key] = False
+        return False
+    try:
+        hw = subprocess.run([key, "-hide_banner", "-hwaccels"], capture_output=True, timeout=6)
+        if getattr(hw, "returncode", 1) != 0:
+            _CUDA_SCENE_CAP_CACHE[key] = False
+            return False
+        hw_lines = {line.strip().lower() for line in subprocess_text(hw.stdout).splitlines()}
+        if "cuda" not in hw_lines:
+            _CUDA_SCENE_CAP_CACHE[key] = False
+            return False
+        flt = subprocess.run([key, "-hide_banner", "-filters"], capture_output=True, timeout=6)
+        ok = getattr(flt, "returncode", 1) == 0 and "scale_cuda" in subprocess_text(flt.stdout)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        ok = False
+    _CUDA_SCENE_CAP_CACHE[key] = ok
+    return ok
+
+
+def build_scene_detection_command(
     video_path: str,
     threshold: float,
-    min_interval_sec: float,
+    *,
     executable: str = "ffmpeg",
-    ) -> list[float] | None:
-    if not video_path or not os.path.isfile(video_path):
-        return []
-    log("INFO", f'Scene detection: threshold={threshold:.2f}')
-    cmd = [
+    use_cuda: bool = False,
+) -> list[str]:
+    cmd: list[str] = [
         executable,
         "-hide_banner",
         "-nostdin",
+        "-stats_period",
+        "1",
+        "-progress",
+        "pipe:1",
+        "-skip_frame",
+        "noref",
+    ]
+    if use_cuda:
+        cmd.extend(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"])
+        vf = f"scale_cuda=320:-2:format=nv12,hwdownload,format=nv12,select='gt(scene,{threshold})',showinfo"
+    else:
+        vf = f"scale=320:-2:flags=fast_bilinear,select='gt(scene,{threshold})',showinfo"
+    cmd.extend([
         "-i",
         video_path,
         "-an",
         "-sn",
         "-dn",
         "-filter:v",
-        f"scale=320:-2:flags=fast_bilinear,select='gt(scene,{threshold})',showinfo",
+        vf,
         "-f",
         "null",
         "-",
-    ]
+    ])
+    return cmd
+
+
+def _run_scene_detection_pass(
+    cmd: list[str],
+    min_interval_sec: float,
+    *,
+    timeout: float,
+) -> tuple[int, list[float]]:
+    times: list[float] = []
+    progress_state: dict[str, str] = {"out_time": "", "speed": ""}
+    duration_logged = [False]
+    last_progress_log = [0.0]
+
+    def _on_stderr(line: str) -> None:
+        if not duration_logged[0]:
+            dm = _FFMPEG_DURATION_LINE_RE.search(line)
+            if dm:
+                duration_logged[0] = True
+                log("INFO", f"Scene detection media {dm.group(0)}")
+        m = _SCENE_PTS_RE.search(line)
+        if not m:
+            return
+        try:
+            t_val = float(m.group(1))
+        except ValueError:
+            return
+        if not times or t_val - times[-1] >= min_interval_sec:
+            times.append(t_val)
+
+    def _on_stdout(line: str) -> None:
+        key, sep, val = line.partition("=")
+        if not sep:
+            return
+        k = key.strip()
+        v = val.strip()
+        if k == "out_time":
+            progress_state["out_time"] = v
+        elif k == "speed":
+            progress_state["speed"] = v
+        elif k == "progress" and v == "continue":
+            now = time.monotonic()
+            out_t = progress_state.get("out_time") or ""
+            if out_t and out_t != "N/A" and (now - last_progress_log[0] >= 2.0):
+                last_progress_log[0] = now
+                sp = progress_state.get("speed") or ""
+                sp_part = f" speed={sp}" if sp and sp != "N/A" else ""
+                log("INFO", f"Scene detection progress: time={out_t}{sp_part} cuts={len(times)}")
+
+    result = run_managed_command(
+        cmd,
+        timeout=timeout,
+        stall_timeout=180.0,
+        on_stdout_line=_on_stdout,
+        on_stderr_line=_on_stderr,
+    )
+    return int(result.returncode), times
+
+
+def get_scene_changes(
+    video_path: str,
+    threshold: float,
+    min_interval_sec: float,
+    executable: str = "ffmpeg",
+    *,
+    hwaccel: str = "auto",
+    timeout: float | None = None,
+    duration_sec: float | None = None,
+) -> list[float] | None:
+    if not video_path or not os.path.isfile(video_path):
+        return []
+    effective_timeout = (
+        float(timeout)
+        if timeout is not None
+        else max(900.0, float(duration_sec or 0.0) * 0.5 + 300.0)
+    )
+    use_cuda = (
+        hwaccel == "cuda"
+        or (hwaccel == "auto" and ffmpeg_supports_cuda_scene_scale(executable))
+    )
+    mode_label = "CUDA" if use_cuda else "CPU"
+    log("INFO", f"Scene detection: threshold={threshold:.2f} mode={mode_label}")
+
+    if use_cuda:
+        cuda_cmd = build_scene_detection_command(video_path, threshold, executable=executable, use_cuda=True)
+        try:
+            rc, times = _run_scene_detection_pass(cuda_cmd, min_interval_sec, timeout=effective_timeout)
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return None
+        if rc == 0:
+            return times
+        log("INFO", f"Scene detection: CUDA pass exited with code {rc}; falling back to CPU")
+
+    cpu_cmd = build_scene_detection_command(video_path, threshold, executable=executable, use_cuda=False)
     try:
-        result = subprocess.run(cmd, capture_output=True, timeout=900)
+        rc, times = _run_scene_detection_pass(cpu_cmd, min_interval_sec, timeout=effective_timeout)
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return None
-    if getattr(result, "returncode", 0) != 0:
-        log("WARNING", f"Scene detection failed: ffmpeg exit code {result.returncode}")
+    if rc != 0:
+        log("WARNING", f"Scene detection failed: ffmpeg exit code {rc}")
         return None
-
-    times = []
-    for line in subprocess_text(result.stderr).splitlines():
-        m = re.search(r"pts_time:([0-9.]+)", line)
-        if not m:
-            continue
-        try:
-            t = float(m.group(1))
-        except ValueError:
-            continue
-        if not times or t - times[-1] >= min_interval_sec:
-            times.append(t)
     return times
 
 
@@ -1131,9 +1281,16 @@ def detect_project_scenes(ctx, video_path, options, ):
                 return times
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    changes = get_scene_changes(video_path, options.scene_threshold,
-                                options.min_scene_interval_frames / options.fps,
-                                executable=options.ffmpeg_path)
+    duration_sec = get_media_duration(video_path, options.ffprobe_path)
+    scene_kwargs: dict[str, object] = {"executable": options.ffmpeg_path}
+    if duration_sec > 0:
+        scene_kwargs["duration_sec"] = duration_sec
+    changes = get_scene_changes(
+        video_path,
+        options.scene_threshold,
+        options.min_scene_interval_frames / options.fps,
+        **scene_kwargs,
+    )
     if changes is None:
         log("WARNING", "Scene detection failed; sidecars were not updated")
         return []

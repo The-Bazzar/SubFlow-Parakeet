@@ -196,29 +196,29 @@ def _round_logger(label, ctx, *, extra=None, on_validated=None):
     return log_round
 
 
-def log_translation(segment, ctx, whole, *, cached=False):
+def log_translation(segment, ctx, whole, *, cached=False, level="INFO"):
     cache = " cache=hit" if cached else ""
-    log("INFO", f'Translate sentence #{segment.index}{cache} project={ctx.base!r} '
-                f'{ctx.source_lang_code}={json.dumps(segment.text, ensure_ascii=False)} '
-                f'{ctx.target_lang_code}={json.dumps(whole, ensure_ascii=False)}')
+    log(level, f'Translate sentence #{segment.index}{cache} project={ctx.base!r} '
+               f'{ctx.source_lang_code}={json.dumps(segment.text, ensure_ascii=False)} '
+               f'{ctx.target_lang_code}={json.dumps(whole, ensure_ascii=False)}')
 
 
-def log_events(segment, ctx, whole, events, status, prefix, *, cached=False, warning=None):
-    level = "INFO" if status in {"split", "unsplit"} else "WARNING"
+def log_events(segment, ctx, whole, events, status, prefix, *, cached=False, warning=None, level="INFO"):
+    effective_level = level if status in {"split", "unsplit"} else "WARNING"
     cache = " cache=hit" if cached else ""
     detail = (f"{prefix} sentence #{segment.index} status={status} events={len(events)}{cache} project={ctx.base!r}"
               f" {ctx.source_lang_code}={json.dumps(segment.text, ensure_ascii=False)}"
               f" {ctx.target_lang_code}={json.dumps(whole, ensure_ascii=False)}")
     if warning:
         detail += f" reason={json.dumps(warning, ensure_ascii=False)}; keeping whole bilingual sentence"
-    log(level, detail)
+    log(effective_level, detail)
     for index, subtitle in enumerate(events, 1):
         timing = ("pending" if subtitle.start is None or subtitle.end is None
                   else f"{subtitle.start:.3f}-{subtitle.end:.3f}s")
-        log(level, f"{prefix} event #{segment.index}.{index} id={subtitle.id} status={status}{cache} "
-                   f"time={timing} project={ctx.base!r}"
-                   f" {ctx.source_lang_code}={json.dumps(subtitle.en, ensure_ascii=False)}"
-                   f" {ctx.target_lang_code}={json.dumps(subtitle.zh, ensure_ascii=False)}")
+        log(effective_level, f"{prefix} event #{segment.index}.{index} id={subtitle.id} status={status}{cache} "
+                             f"time={timing} project={ctx.base!r}"
+                             f" {ctx.source_lang_code}={json.dumps(subtitle.en, ensure_ascii=False)}"
+                             f" {ctx.target_lang_code}={json.dumps(subtitle.zh, ensure_ascii=False)}")
 
 
 def _whole_events(transcript, ctx):

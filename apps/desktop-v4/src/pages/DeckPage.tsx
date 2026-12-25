@@ -189,10 +189,12 @@ export function DeckPage() {
     }
   };
 
+  const apiProvider =
+    health?.active_models?.translate?.provider || health?.flags?.translate_provider || "deepseek";
   const engineLine = [
     (health?.flags?.asr_engine || "parakeet").toUpperCase(),
     health?.harness?.backend === "api"
-      ? `API (${health?.flags?.translate_provider || "gemini"})`
+      ? `API (${apiProvider})`
       : `HARNESS (${health?.harness?.provider || "antigravity"})`,
     health?.flags?.mfa_enabled ? "MFA 对轴" : "原生词级时间戳",
     health?.flags?.skip_burn ? "仅出字幕" : "硬压成片",

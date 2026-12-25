@@ -90,12 +90,30 @@ def output_paths(args, input_path, source, target):
     return destination, ctx
 
 
-def publish_results(transcript, payload, input_path, input_hash, destination, destination_hash, ctx, template, *, env=None):
+def publish_results(
+    transcript,
+    payload,
+    input_path,
+    input_hash,
+    destination,
+    destination_hash,
+    ctx,
+    template,
+    *,
+    env=None,
+    video_path: str = "",
+    ffprobe_path: str = "",
+):
     updated = copy.deepcopy(payload)
     for row, segment in zip(updated["segments"], transcript.segments):
         row["translation"] = segment.translation
         for event, result in zip(row["split_events"], segment.split_events):
             event["zh"] = result.zh
+            cleaned_display_en = str(getattr(result, "display_en", "") or "").strip()
+            if cleaned_display_en and cleaned_display_en != str(result.en or "").strip():
+                event["display_en"] = cleaned_display_en
+            else:
+                event.pop("display_en", None)
         if segment.proofread_key:
             row["proofread_key"] = segment.proofread_key
     updated.pop("word_segments", None)
@@ -125,7 +143,14 @@ def publish_results(transcript, payload, input_path, input_hash, destination, de
             path = temporary(target)
             setattr(staged, field, str(path))
             exports.append((path, target))
-        t.export_subtitles(transcript, staged, template, env=env)
+        t.export_subtitles(
+            transcript,
+            staged,
+            template,
+            env=env,
+            video_path=video_path,
+            ffprobe_path=ffprobe_path,
+        )
         json_path = temporary(destination)
         atomic_write_json(json_path, updated)
         if file_sha256(input_path) != input_hash:

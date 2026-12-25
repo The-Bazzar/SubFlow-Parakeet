@@ -10,7 +10,7 @@
 
   <p>
     <strong>跨平台视频字幕自动化流水线与现代桌面工作台（Tauri 2 + React 19 + FastAPI）。</strong><br />
-    以结构化 <code>.json</code> 为唯一主字幕源，贯通下载、多引擎语音识别、语义翻译、MFA 声学对轴、NLE 波形审校与 HDR 硬压。
+    以结构化 <code>.json</code> 为唯一主字幕源，贯通下载、多引擎语音识别、语义翻译、MFA 声学对轴、双语文字质检、Aegisub 联动与 HDR 硬压。
   </p>
 
   <p>
@@ -42,7 +42,7 @@
     <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-deck-light.png" />
     <img alt="SubFlow Parakeet 桌面工作台" src="docs/images/workbench-deck-light.png" width="100%" />
   </picture>
-  <sub>Tauri 2 (WebView2) + React 19 + FastAPI 解耦工作台 &mdash; 实时阶段进度、批量编排、NLE 波形审校与自适应浅色 / 深色外观。</sub>
+  <sub>Tauri 2 (WebView2) + React 19 + FastAPI 解耦工作台 &mdash; 实时阶段进度、批量编排、双语文字质检、Aegisub 联动与自适应浅色 / 深色外观。</sub>
 </p>
 
 ---
@@ -52,10 +52,10 @@
 - **JSON-First 主字幕源**：原始听录 `.json` 保持只读，翻译、断句、对轴、校对与 ASS 导出全部围绕 `.beautified.json` 原子演进。
 - **防伤词多引擎听录**：默认搭载 **Parakeet TDT ONNX**（Silero VAD + 100ms RMS 能量谷底切窗，英文路由 `v2`、25 语种路由 `v3`，CPU 自动 `int8` 量化），支持 **Qwen3-ASR** 与 **WhisperX**。
 - **双模式语义翻译**：支持 **AI Harness**（`antigravity` / `codex` / `deepseek` 自主完成联网术语查证、审阅、翻译、断句与 `inspect-frame` 帧核查）与 **直连 LLM API**（在线拉取模型列表、两阶段翻译与外置 `split_prompt.md` 独立断句）。
-- **专业级字幕审校与 NLE 波形台**：
-  - 内嵌视频预览（原生 MP4/WebM Range 206 与 `.mkv` FFmpeg 实时转码深跳）+ 双语字幕叠加；
-  - 自适应高精度波形轴（最高 48,000 峰值点）、绝对时间比例缩放（最高 `400 px/s`）、全片 Minimap 导航条与 `±0.1s / ±0.05s` 微调栏；
-  - 实时字幕质检（时长、CPS 读速、轴重叠、缺译文标示与一键筛选）与 Aegisub 快捷键（`S` 单句试听、`L` 循环、`[` / `]` 吸附播放头）。
+- **专注双语字幕质检与外部专业工具联动**：
+  - 虚拟化双语字幕表支持同时审校并编辑 **中文译文** 与 **清洁展示英文（`display_en`）**，提供实时质检（时长、CPS 读速、轴重叠、空译文、英文已清洗筛选）与全局查找替换（`Ctrl+H` + 整批撤销）；
+  - 导出 `.ass` 自动写入 `[Aegisub Project Garbage]` 关联项目视频与音轨，一键在 **Aegisub / Subtitle Edit / 外部播放器（mpv / PotPlayer / VLC / 系统默认）** 中打开并支持点击时间码起播；
+  - 自动检测外部 Aegisub 精修更新，保存重导前弹出覆盖保护确认，并支持直接硬压外部精修后的 `.ass`。
 - **轻量 Tauri 2 桌面壳与现代工作流**：12–14 MB 原生 WebView2 封装，内置双源字体系统（OFL 预设 + 本机字体）、命令面板（`Ctrl+K`）、两栏设置与 `Ctrl+F` 全量 `.env` 检索、CodeMirror 6 词表/配置双栏编辑及成片 ASS 样式工坊。
 - **硬件自适应与批量调度**：自动探测 CUDA 12.1–12.8 / Apple MPS / CPU / NVENC；`batch` 模式按 CPU 核数动态并发，支持断点续跑与进程树清理。
 
@@ -77,9 +77,9 @@
 
 前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载：
 
-1. **初始化运行环境**：下载解压 `SubFlow-Parakeet-v4.0.0-windows.zip`，双击运行一次 `install.bat` 完成 Python `.venv`、FFmpeg、yt-dlp 与语音识别运行时配置。
+1. **初始化运行环境**：下载解压最新发行版中的 Windows 源码包 `SubFlow-Parakeet-v*-windows.zip`，双击运行一次 `install.bat` 完成 Python `.venv`、FFmpeg、yt-dlp 与语音识别运行时配置。
 2. **启动桌面工作台（二选一）**：
-   - `SubFlow-Parakeet-4.0.0-x64-setup.exe`（约 12 MB）：标准 Windows 安装向导（当前用户安装，含桌面/开始菜单快捷方式、系统卸载入口及 WebView2 自动补装）。
+   - `SubFlow-Parakeet-*-x64-setup.exe`（约 12 MB）：标准 Windows 安装向导（当前用户安装，含桌面/开始菜单快捷方式、系统卸载入口及 WebView2 自动补装）。
    - `SubFlowParakeet-v4.exe`（约 14 MB）：绿色单文件便携版，解压即用。
 
 首次进入工作台后，在 **「设置 → 环境与更新」** 中填入 LLM API Key（`providers.json`）或将翻译方式切至 **AI Harness**。
@@ -129,10 +129,10 @@ subtitle-translation proofread "video.beautified.json"                # 独立�
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-monitor-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-monitor.png" />
-        <img alt="双语字幕与波形审校" src="docs/images/workbench-monitor.png" width="100%" />
+        <img alt="双语字幕质检与 Aegisub 联动台" src="docs/images/workbench-monitor.png" width="100%" />
       </picture>
-      <strong>双语字幕与 NLE 波形审校</strong><br />
-      <sub>内嵌视频预览、绝对比例高精度波形轴、CPS 质检筛选、<code>S / L / [ / ]</code> 快捷听校与原地重导 ASS</sub>
+      <strong>双语字幕质检与 Aegisub 联动台</strong><br />
+      <sub>全屏双语文字质检（含 <code>display_en</code> 编辑）、CPS 异常筛选、一键 Aegisub / 外部播放器起播与外部 ASS 覆盖保护</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <picture>
@@ -163,8 +163,8 @@ subtitle-translation proofread "video.beautified.json"                # 独立�
 | **字幕主源** | 纯文本 SRT 反复覆盖，丢失词轴与校对记录 | 结构化 `.json` 唯一主源，原始听录只读 |
 | **语音识别** | 长音频整段直推，易出现幻觉或切断单词 | Parakeet ONNX + VAD/RMS 谷底切窗，无独显自动 `int8` |
 | **翻译与断句** | 单轮直译，术语漂移且断行生硬 | AI Harness 沙盒双门禁 / 在线模型发现 + 两阶段独立断句 |
-| **时间轴精度** | 依赖粗句级时间戳，长视频密集台词难调轴 | 翻译后窗口化 MFA 对轴 + NLE 绝对比例波形轴与微调栏 |
-| **审校与成片** | 外部文本改轴、命令行盲压、HDR 过曝刺眼 | Tauri 2 内嵌预览、CPS 质检、实时 ASS 工坊与 203-nit HDR 硬压 |
+| **时间轴精度** | 依赖粗句级时间戳，长视频密集台词难调轴 | 翻译后窗口化 MFA 声学对轴 + 导出 ASS 自动写入 Aegisub 视频/音轨元数据 |
+| **审校与成片** | 外部文本改轴、命令行盲压、HDR 过曝刺眼 | 专注双语文字质检、一键 Aegisub / 外部播放器联动、实时 ASS 工坊与 203-nit HDR 硬压 |
 
 ---
 
@@ -216,7 +216,7 @@ subtitle-translation setup-mfa
 
 - **YouTube 下载提示登录、403 或年龄限制**：在 **「设置 → 下载与压制」** 开启浏览器 Cookies 读取或配置 `cookies.txt` 与代理，并在 **「设置 → 环境与更新」** 将 `yt-dlp` 切至 `Nightly` 通道更新。
 - **只需要双语字幕文件，不重新压制视频**：开启 **「仅出字幕」**（或 `.env` 设置 `PIPELINE_SKIP_BURN=1`），直接输出 `.en-zh.ass`、`.split.zh.srt` / `.split.en.srt` 与 `.beautified.json`。
-- **长视频字幕密集怎么精细调轴**：点击波形顶栏 **「精调」** 或 `Ctrl+滚轮` 放大至最高 `400 px/s`，配合全景 Minimap、微调栏（`±0.1s` / `Shift±0.05s`）与快捷键 `S` / `L` / `[` / `]` 快速对轴。
+- **需要精细调轴或特效排版怎么办**：在 **「字幕审校」** 顶栏点击 **「在 Aegisub 中打开」**（已自动写入 `[Aegisub Project Garbage]` 关联视频与音轨）或 **「Subtitle Edit」** 进行专业精调；返回工作台后会自动检测外部 `.ass` 更新，支持直接硬压并在重导时提供覆盖保护。
 - **中途断网或限流能否断点续跑**：重新提交同一链接或将已有 `.json` 拖入制作台即可跳过已完成的下载与听录阶段继续执行。
 - **如何把语音模型缓存移出 C 盘**：设置环境变量 `HF_HOME`（如 `D:\HF_Cache`）；视频与字幕产物始终写入工作区目录。
 

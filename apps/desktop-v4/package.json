@@ -1,6 +1,6 @@
 {
   "name": "subflow-parakeet-desktop-v4",
-  "version": "4.1.1",
+  "version": "4.2.0",
   "private": true,
   "description": "SubFlow Parakeet v4 Next-Gen Desktop Workbench (Tauri 2 + React 19 + Tailwind v4 + CodeMirror 6 + FastAPI)",
   "type": "module",

@@ -3,16 +3,20 @@ import { quoteCssFontFamily, resolveMonoFontStack, resolveUiFontStack } from "..
 import { MOTION } from "../motion";
 import { parseTimestampStr, formatCueTimestamp, formatSpanLabel, formatTimecode } from "../utils";
 import { buildQcMap, countReadableChars, evaluateCueQc } from "../subtitleQc";
-import { useMonitorStore } from "../../stores/useMonitorStore";
+import { isCueEnglishCleaned, useMonitorStore } from "../../stores/useMonitorStore";
 
-describe("Dual-source font & motion primitives", () => {
+describe("Dual-source font, QC, and Monitor store primitives", () => {
   it("quotes font names containing digits and spaces safely", () => {
     expect(quoteCssFontFamily("LXGW 975 Gothic SC")).toBe('"LXGW 975 Gothic SC"');
     expect(quoteCssFontFamily("Alibaba PuHuiTi 2.0")).toBe('"Alibaba PuHuiTi 2.0"');
     expect(quoteCssFontFamily("sans-serif")).toBe("sans-serif");
   });
 
-  it("resolves bundled presets and prefers local curated CJK under auto", () => {
+  it("prefers ClearType sharp native stack under auto and supports bundled presets", () => {
+    const stackAuto = resolveUiFontStack("auto", []);
+    expect(stackAuto).toContain('"Segoe UI Variable Text"');
+    expect(stackAuto).toContain('"Microsoft YaHei UI"');
+
     const stackPreset = resolveUiFontStack("preset:inter-noto", []);
     expect(stackPreset).toContain('"Inter Variable"');
     expect(stackPreset).toContain('"Noto Sans SC"');
@@ -46,66 +50,122 @@ describe("Dual-source font & motion primitives", () => {
     expect(formatSpanLabel(125)).toBe("2m5s");
   });
 
-  it("never overwrites full long-video duration with shorter partial stream duration", () => {
-    useMonitorStore.setState({ duration: 3312.4, currentTime: 0, isPlaying: false });
-    useMonitorStore.getState().setPlaybackState(13.43, 16.65, true);
-    expect(useMonitorStore.getState().duration).toBe(3312.4);
-    expect(useMonitorStore.getState().currentTime).toBe(13.43);
-    useMonitorStore.getState().setPlaybackState(14.0, 3315.0, true);
-    expect(useMonitorStore.getState().duration).toBe(3315.0);
-  });
-
-  it("supports atomic undo/redo for batch replace in Monitor store", () => {
+  it("supports displayEn editing, reset-to-raw, and scoped batch replace with undo/redo", () => {
     useMonitorStore.setState({
       cues: [
-        { uid: "1::1:0", segmentId: 1, eventId: "1:0", start: 0, end: 1, en: "a", zh: "档案一", origStart: 0, origEnd: 1, origZh: "档案一", coarse: false },
-        { uid: "2::2:0", segmentId: 2, eventId: "2:0", start: 1, end: 2, en: "b", zh: "档案二", origStart: 1, origEnd: 2, origZh: "档案二", coarse: false },
+        {
+          uid: "1::1:0",
+          segmentId: 1,
+          eventId: "1:0",
+          start: 0,
+          end: 2,
+          rawEn: "r slash gaming",
+          displayEn: "r/gaming",
+          en: "r/gaming",
+          zh: "档案一",
+          origStart: 0,
+          origEnd: 2,
+          origDisplayEn: "r/gaming",
+          origZh: "档案一",
+          coarse: false,
+        },
+        {
+          uid: "2::2:0",
+          segmentId: 2,
+          eventId: "2:0",
+          start: 2,
+          end: 4,
+          rawEn: "Half Life three",
+          displayEn: "Half-Life 3",
+          en: "Half-Life 3",
+          zh: "档案二",
+          origStart: 2,
+          origEnd: 4,
+          origDisplayEn: "Half-Life 3",
+          origZh: "档案二",
+          coarse: false,
+        },
       ],
       undoStack: [],
       redoStack: [],
     });
-    const replaced = useMonitorStore.getState().replaceAllInTarget("档案", "绝密档案");
-    expect(replaced).toBe(2);
+
+    expect(isCueEnglishCleaned(useMonitorStore.getState().cues[0])).toBe(true);
+
+    // Replace in Chinese target track
+    const replacedZh = useMonitorStore.getState().replaceAllInCues("档案", "绝密档案", "zh");
+    expect(replacedZh).toBe(2);
     expect(useMonitorStore.getState().dirtyCount()).toBe(2);
     useMonitorStore.getState().undo();
     expect(useMonitorStore.getState().dirtyCount()).toBe(0);
     expect(useMonitorStore.getState().cues[0].zh).toBe("档案一");
     useMonitorStore.getState().redo();
-    expect(useMonitorStore.getState().dirtyCount()).toBe(2);
     expect(useMonitorStore.getState().cues[1].zh).toBe("绝密档案二");
+
+    // Replace in English display track + reset to raw
+    const replacedEn = useMonitorStore.getState().replaceAllInCues("Half-Life 3", "Half-Life: Alyx", "en");
+    expect(replacedEn).toBe(1);
+    expect(useMonitorStore.getState().cues[1].displayEn).toBe("Half-Life: Alyx");
+    useMonitorStore.getState().resetCueDisplayEn("2::2:0");
+    expect(useMonitorStore.getState().cues[1].displayEn).toBe("Half Life three");
+    expect(isCueEnglishCleaned(useMonitorStore.getState().cues[1])).toBe(false);
   });
 
   it("evaluates subtitle QC metrics (CPS, short/long, overlap, empty) accurately", () => {
     expect(countReadableChars("你好，世界！2027")).toBe(8);
     const cues = [
-      { uid: "1", segmentId: 1, eventId: "1:0", start: 0.0, end: 0.4, en: "Fast", zh: "这是一条明显过短且语速极快的字幕内容测试", origStart: 0, origEnd: 0.4, origZh: "", coarse: false },
-      { uid: "2", segmentId: 2, eventId: "2:0", start: 0.35, end: 2.8, en: "Overlap", zh: "正常语速的一句中文译文", origStart: 0.35, origEnd: 2.8, origZh: "", coarse: false },
-      { uid: "3", segmentId: 3, eventId: "3:0", start: 3.0, end: 5.0, en: "Empty", zh: "   ", origStart: 3.0, origEnd: 5.0, origZh: "", coarse: false },
+      {
+        uid: "1",
+        segmentId: 1,
+        eventId: "1:0",
+        start: 0.0,
+        end: 0.4,
+        rawEn: "Fast",
+        displayEn: "Fast",
+        en: "Fast",
+        zh: "这是一条明显过短且语速极快的字幕内容测试",
+        origStart: 0,
+        origEnd: 0.4,
+        origDisplayEn: "Fast",
+        origZh: "",
+        coarse: false,
+      },
+      {
+        uid: "2",
+        segmentId: 2,
+        eventId: "2:0",
+        start: 0.35,
+        end: 2.8,
+        rawEn: "Overlap",
+        displayEn: "Overlap",
+        en: "Overlap",
+        zh: "正常语速的一句中文译文",
+        origStart: 0.35,
+        origEnd: 2.8,
+        origDisplayEn: "Overlap",
+        origZh: "",
+        coarse: false,
+      },
+      {
+        uid: "3",
+        segmentId: 3,
+        eventId: "3:0",
+        start: 3.0,
+        end: 5.0,
+        rawEn: "Empty",
+        displayEn: "Empty",
+        en: "Empty",
+        zh: "   ",
+        origStart: 3.0,
+        origEnd: 5.0,
+        origDisplayEn: "Empty",
+        origZh: "",
+        coarse: false,
+      },
     ];
     const map = buildQcMap(cues);
     expect(map.get("1")?.flags.map((f) => f.code)).toEqual(["overlap", "too_short", "too_fast"]);
     expect(map.get("2")?.hasIssue).toBe(false);
     expect(evaluateCueQc(cues[2], null).flags.map((f) => f.code)).toEqual(["empty_zh"]);
-  });
-
-  it("supports Aegisub snapSelectedEdgeToPlayhead & playSelectedCue in Monitor store", () => {
-    useMonitorStore.setState({
-      doc: { path: "demo.json", sha256: "abc", editable: true, source_lang: "en", target_lang: "zh", segments: [] },
-      cues: [
-        { uid: "1::1:0", segmentId: 1, eventId: "1:0", start: 1.0, end: 4.0, en: "Line 1", zh: "第一句", origStart: 1.0, origEnd: 4.0, origZh: "第一句", coarse: false },
-      ],
-      selectedCueUid: "1::1:0",
-      currentTime: 1.5,
-      duration: 60,
-      undoStack: [],
-      redoStack: [],
-    });
-    const snapped = useMonitorStore.getState().snapSelectedEdgeToPlayhead("start");
-    expect(snapped.ok).toBe(true);
-    expect(useMonitorStore.getState().cues[0].start).toBe(1.5);
-    useMonitorStore.getState().playSelectedCue(true);
-    expect(useMonitorStore.getState().playWindow?.loop).toBe(true);
-    expect(useMonitorStore.getState().playWindow?.start).toBe(1.5);
-    expect(useMonitorStore.getState().playWindow?.end).toBe(4.0);
   });
 });

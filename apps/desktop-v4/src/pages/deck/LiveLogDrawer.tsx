@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
+import { AlertTriangle, ArrowDown, ChevronDown, Copy, RefreshCw, Search, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -80,6 +80,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
 
   const [filter, setFilter] = React.useState("");
   const [onlyIssues, setOnlyIssues] = React.useState(false);
+  const [issueCursor, setIssueCursor] = React.useState(-1);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const rawLines = selectedJobId ? logsByJob[selectedJobId] || [] : [];
@@ -126,6 +127,31 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
     toast.success("已复制干净日志到剪贴板");
   };
 
+  const jumpToNextIssue = () => {
+    const issueIndices: number[] = [];
+    for (let i = 0; i < filtered.length; i++) {
+      const lvl = (filtered[i].level || "").toUpperCase();
+      if (lvl === "WARNING" || lvl === "ERROR" || lvl === "CRITICAL") {
+        issueIndices.push(i);
+      }
+    }
+    if (issueIndices.length === 0) {
+      toast.info("当前筛选结果中没有警告或错误");
+      return;
+    }
+    const nextPos = issueIndices.find((idx) => idx > issueCursor) ?? issueIndices[0];
+    setIssueCursor(nextPos);
+    const container = scrollRef.current;
+    const el = container?.querySelector<HTMLElement>(`[data-log-row="${nextPos}"]`);
+    if (container && el) {
+      const elRect = el.getBoundingClientRect();
+      const boxRect = container.getBoundingClientRect();
+      const targetTop =
+        container.scrollTop + (elRect.top - boxRect.top) - container.clientHeight / 2 + elRect.height / 2;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+    }
+  };
+
   return (
     <Card className="overflow-hidden">
       <div
@@ -168,7 +194,7 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
                 leadingIcon={<Search className="size-3.5" />}
-                placeholder="筛选日志关键字（如 ERROR / MFA / Parakeet）..."
+                placeholder="筛选日志（ERROR / MFA / Parakeet）..."
                 clearable
                 onClear={() => setFilter("")}
                 className="flex-1 min-w-[200px]"
@@ -182,6 +208,17 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                 <AlertTriangle className={cn("size-3.5", onlyIssues ? "text-warn" : "")} />
                 仅看警告{issueCount > 0 ? ` (${issueCount})` : ""}
               </Button>
+              {issueCount > 0 && !onlyIssues ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={jumpToNextIssue}
+                  title="定位下一条警告或错误日志"
+                >
+                  <ArrowDown className="size-3.5 text-warn" />
+                  定位警告
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"
@@ -221,7 +258,12 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                     return (
                       <div
                         key={`${line.index ?? i}-${i}`}
-                        className={cn("whitespace-pre-wrap break-all py-[1px]", style.text)}
+                        data-log-row={i}
+                        className={cn(
+                          "whitespace-pre-wrap break-all py-[1px] rounded px-1.5 -mx-1.5",
+                          style.text,
+                          issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
+                        )}
                       >
                         {body}
                       </div>
@@ -231,21 +273,25 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
                   return (
                     <div
                       key={`${line.index ?? i}-${i}`}
-                      className="flex items-start gap-2 py-[1.5px] hover:bg-white/[0.03] rounded px-1 -mx-1"
+                      data-log-row={i}
+                      className={cn(
+                        "flex items-start gap-2.5 py-[2px] hover:bg-white/[0.035] rounded px-1.5 -mx-1.5",
+                        issueCursor === i ? "bg-warn/15 ring-1 ring-warn/30" : ""
+                      )}
                     >
-                      <span className="shrink-0 text-[11px] text-[#64748b] tabular-nums select-none pt-[1px]">
+                      <span className="w-[58px] shrink-0 text-[11px] text-[#64748b] tabular-nums select-none pt-[1px]">
                         {shortTime}
                       </span>
                       <span
                         className={cn(
-                          "shrink-0 inline-flex items-center justify-center rounded border px-1 py-0 text-[10px] font-semibold tracking-tight leading-[1.45] w-[38px] select-none mt-[1px]",
+                          "shrink-0 inline-flex items-center justify-center rounded border px-1 py-0 text-[10.5px] font-semibold tracking-tight leading-[1.45] w-[42px] select-none mt-[1px]",
                           style.badge
                         )}
                       >
                         {style.label}
                       </span>
                       {stage && stage !== "-" ? (
-                        <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0 text-[10.5px] text-[#c4b5fd] leading-[1.5] select-none mt-[0.5px]">
+                        <span className="shrink-0 max-w-[92px] truncate rounded bg-white/[0.06] px-1.5 py-0 text-[10.5px] text-[#c4b5fd] leading-[1.5] select-none mt-[0.5px]">
                           {stage}
                         </span>
                       ) : null}

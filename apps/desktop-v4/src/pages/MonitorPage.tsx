@@ -1,26 +1,26 @@
 import * as React from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
-import {
-  AudioLines,
-  FileCheck2,
-  Film,
-  FolderOpen,
-  Redo2,
-  Replace,
-  Save,
-  Undo2,
-} from "lucide-react";
+import { AlertTriangle, Redo2, Replace, Save, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { VideoPreviewPlayer } from "@/components/media/VideoPreviewPlayer";
-import { WaveformTimeline } from "@/components/media/WaveformTimeline";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { getPlatform } from "@/lib/platform";
+import { basename } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { ArtifactStudio } from "./monitor/ArtifactStudio";
+import { ExternalToolsBar } from "./monitor/ExternalToolsBar";
 import { ProjectSidebar } from "./monitor/ProjectSidebar";
 import { SubtitleCueTable } from "./monitor/SubtitleCueTable";
+
+const ArtifactStudio = React.lazy(() =>
+  import("./monitor/ArtifactStudio").then((m) => ({ default: m.ArtifactStudio }))
+);
 
 export function MonitorPage() {
   const api = useWorkbenchStore((s) => s.api);
@@ -41,16 +41,7 @@ export function MonitorPage() {
   const saveSubtitles = useMonitorStore((s) => s.saveSubtitles);
 
   const [showReplace, setShowReplace] = React.useState(false);
-  const [showWaveform, setShowWaveform] = React.useState(true);
-  const [compactHeight, setCompactHeight] = React.useState(false);
-
-  // Detect compact viewport height (e.g. 960x620 min window or 125%+ zoom) so video never collapses
-  React.useEffect(() => {
-    const check = () => setCompactHeight(window.innerHeight < 710);
-    check();
-    window.addEventListener("resize", check);
-    return () => window.removeEventListener("resize", check);
-  }, []);
+  const [assGuardOpen, setAssGuardOpen] = React.useState(false);
 
   // Listen for Ctrl+H inside MonitorPage ONLY when Monitor tab is active
   React.useEffect(() => {
@@ -68,6 +59,21 @@ export function MonitorPage() {
 
   const coarseCount = React.useMemo(() => cues.filter((c) => c.coarse).length, [cues]);
 
+  const handleSaveClick = React.useCallback(() => {
+    if (!doc?.editable || docSaving || dirtyCount === 0) return;
+    if (doc.ass_modified_externally) {
+      setAssGuardOpen(true);
+      return;
+    }
+    void saveSubtitles(true);
+  }, [doc, docSaving, dirtyCount, saveSubtitles]);
+
+  React.useEffect(() => {
+    const onSaveEvent = () => handleSaveClick();
+    window.addEventListener("subflow:monitor-save", onSaveEvent);
+    return () => window.removeEventListener("subflow:monitor-save", onSaveEvent);
+  }, [handleSaveClick]);
+
   const submitFollowup = async (cmd: "proofread" | "burn") => {
     if (!api || !project) return;
     try {
@@ -78,7 +84,7 @@ export function MonitorPage() {
         toast.success("已提交独立校对任务");
       } else {
         const video = project.primary_video || project.artifacts?.videos?.[0]?.path || doc?.videos?.[0]?.path;
-        const ass = project.artifacts?.ass_files?.[0];
+        const ass = doc?.ass_path || project.artifacts?.ass_files?.[0];
         if (!video || !ass) {
           toast.warning("缺少视频或双语 ASS 文件，无法硬压");
           return;
@@ -96,147 +102,163 @@ export function MonitorPage() {
   return (
     <div className="h-full overflow-hidden">
       <PanelGroup direction="horizontal" autoSaveId="subflow-v4-monitor-h">
-        <Panel defaultSize={21} minSize={15} maxSize={32}>
+        <Panel defaultSize={22} minSize={16} maxSize={32}>
           <ProjectSidebar />
         </Panel>
 
-        <PanelResizeHandle className="w-[3px] bg-line hover:bg-accent/60 transition-colors cursor-col-resize" />
+        <PanelResizeHandle className="w-[3px] bg-line hover:bg-accent/55 transition-colors cursor-col-resize" />
 
-        <Panel defaultSize={79} minSize={52}>
-          <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden bg-canvas/50 px-4 py-3">
-            {/* Compact Single-Row Studio Header */}
-            <div className="flex items-center justify-between gap-2 shrink-0 min-w-0">
+        <Panel defaultSize={78} minSize={54}>
+          <div className="@container flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-canvas px-5 py-3.5">
+            {/* Compact Studio Header */}
+            <div className="flex flex-col @[780px]:flex-row @[780px]:items-center justify-between gap-2.5 shrink-0 min-w-0">
               <div className="min-w-0 flex-1">
-                <h1 className="truncate text-[16px] font-bold tracking-tight text-ink">
+                <h1
+                  title={project?.name || ""}
+                  className="truncate text-[16.5px] font-semibold tracking-tight text-ink"
+                >
                   {project?.name || "请在左侧选择烤肉项目"}
                 </h1>
-                <div className="flex items-center gap-1.5 text-[11.5px] text-ink-muted whitespace-nowrap overflow-hidden">
+                <div className="mt-0.5 flex items-center gap-2 text-[12px] text-ink-muted whitespace-nowrap overflow-hidden">
                   <span className="shrink-0">
                     {doc
                       ? `${doc.editable ? "可编辑" : "只读预览"} · ${doc.source_lang} → ${doc.target_lang}`
                       : "等待加载项目字幕"}
                   </span>
-                  <span className="shrink-0">·</span>
+                  <span className="text-line-strong">·</span>
                   <span className="font-mono tabular-nums truncate">
-                    {cues.length} 条 · 已改 {dirtyCount} · 粗轴 {coarseCount}
+                    {cues.length} 条字幕 · 已改 {dirtyCount}
+                    {coarseCount > 0 ? ` · 粗轴 ${coarseCount}` : ""}
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
-                <Button
-                  variant={showReplace ? "tonal" : "outline"}
-                  size="xs"
-                  title="查找替换 (Ctrl+H)"
-                  disabled={activeView !== "subtitles"}
-                  onClick={() => setShowReplace((s) => !s)}
-                >
-                  <Replace className="size-3.5" />
-                  <span className="hidden xl:inline">查找替换</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  title="提交独立校对"
-                  disabled={!project?.primary_beautified}
-                  onClick={() => void submitFollowup("proofread")}
-                >
-                  <FileCheck2 className="size-3.5" />
-                  <span className="hidden xl:inline">独立校对</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  title="提交视频字幕硬压"
-                  disabled={!project?.primary_video || !project?.artifacts?.ass_files?.length}
-                  onClick={() => void submitFollowup("burn")}
-                >
-                  <Film className="size-3.5" />
-                  <span className="hidden xl:inline">字幕硬压</span>
-                </Button>
-                <Button variant="ghost" size="iconSm" disabled={undoStack.length === 0} title="撤销 (Ctrl+Z)" onClick={undo}>
-                  <Undo2 className="size-3.5" />
-                </Button>
-                <Button variant="ghost" size="iconSm" disabled={redoStack.length === 0} title="重做 (Ctrl+Y)" onClick={redo}>
-                  <Redo2 className="size-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="iconSm"
-                  disabled={!project?.path}
-                  title="打开项目目录"
-                  onClick={() => project?.path && void getPlatform().openInExplorer(project.path)}
-                >
-                  <FolderOpen className="size-3.5" />
-                </Button>
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={!doc?.editable || docSaving || dirtyCount === 0}
-                  onClick={() => void saveSubtitles(true)}
-                >
-                  <Save className="size-3.5" />
-                  {dirtyCount > 0 ? `保存重导 (${dirtyCount})` : "保存并重导"}
-                </Button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <SegmentedControl
+                  id="monitor-view"
+                  size="sm"
+                  value={activeView}
+                  onChange={(k) => setActiveView(k as "subtitles" | "artifacts")}
+                  items={[
+                    { key: "subtitles", label: "双语字幕质检" },
+                    { key: "artifacts", label: "词表与附属文件" },
+                  ]}
+                />
+
+                {activeView === "subtitles" ? (
+                  <>
+                    <span className="mx-0.5 hidden @[520px]:inline-block h-4 w-px bg-line-strong" />
+
+                    <Button
+                      variant={showReplace ? "tonal" : "outline"}
+                      size="xs"
+                      title="查找替换 (Ctrl+H)"
+                      onClick={() => setShowReplace((s) => !s)}
+                    >
+                      <Replace className="size-3.5" />
+                      <span className="hidden @[900px]:inline">查找替换</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="iconSm"
+                      aria-label="撤销"
+                      disabled={undoStack.length === 0}
+                      title="撤销 (Ctrl+Z)"
+                      onClick={undo}
+                    >
+                      <Undo2 className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="iconSm"
+                      aria-label="重做"
+                      disabled={redoStack.length === 0}
+                      title="重做 (Ctrl+Y)"
+                      onClick={redo}
+                    >
+                      <Redo2 className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      disabled={!doc?.editable || docSaving || dirtyCount === 0}
+                      onClick={handleSaveClick}
+                    >
+                      <Save className="size-3.5" />
+                      {dirtyCount > 0 ? `保存重导 (${dirtyCount})` : "保存并重导"}
+                    </Button>
+                  </>
+                ) : null}
               </div>
             </div>
 
-            {/* View Switcher + Compact Waveform Toggle */}
-            <div className="flex items-center justify-between gap-2 shrink-0">
-              <SegmentedControl
-                id="monitor-view"
-                size="sm"
-                value={activeView}
-                onChange={(k) => setActiveView(k as "subtitles" | "artifacts")}
-                items={[
-                  { key: "subtitles", label: "双语字幕与波形审校" },
-                  { key: "artifacts", label: "词表与附属文件" },
-                ]}
-              />
+            {/* External Professional Tool Handoff Strip + External ASS Guard Banner */}
+            <ExternalToolsBar
+              project={project}
+              doc={doc}
+              onSubmitFollowup={(cmd) => void submitFollowup(cmd)}
+            />
 
-              {activeView === "subtitles" ? (
-                <Button
-                  variant={showWaveform ? "tonal" : "outline"}
-                  size="xs"
-                  onClick={() => setShowWaveform((v) => !v)}
-                  title="收起或展开音频波形时间轴，为视频预览腾出更多空间"
-                >
-                  <AudioLines className="size-3.5" />
-                  {showWaveform ? "收起波形轴" : "展开波形轴"}
-                </Button>
-              ) : null}
-            </div>
-
-            {/* Active Workspace Body */}
+            {/* 100% Focused Text QC / Artifact Workspace */}
             <div className="min-h-0 flex-1 overflow-hidden">
               {activeView === "subtitles" ? (
-                <PanelGroup direction="vertical" autoSaveId="subflow-v4-monitor-v2">
-                  <Panel defaultSize={compactHeight ? 54 : 50} minSize={compactHeight ? 42 : 30} maxSize={72}>
-                    <div className="flex h-full min-h-0 flex-col gap-1.5 pb-1 overflow-hidden">
-                      <div className="min-h-[104px] flex-1 overflow-hidden">
-                        <VideoPreviewPlayer />
-                      </div>
-                      {showWaveform ? <WaveformTimeline compact={compactHeight} /> : null}
-                    </div>
-                  </Panel>
-
-                  <PanelResizeHandle className="h-[5px] flex items-center justify-center cursor-row-resize group">
-                    <span className="h-1 w-12 rounded-full bg-line-strong group-hover:bg-accent transition-colors" />
-                  </PanelResizeHandle>
-
-                  <Panel defaultSize={compactHeight ? 46 : 52} minSize={24}>
-                    <div className="h-full pt-0.5">
-                      <SubtitleCueTable showReplace={showReplace} onCloseReplace={() => setShowReplace(false)} />
-                    </div>
-                  </Panel>
-                </PanelGroup>
+                <SubtitleCueTable showReplace={showReplace} onCloseReplace={() => setShowReplace(false)} />
               ) : (
-                <ArtifactStudio />
+                <React.Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center rounded-xl border border-line bg-surface text-xs text-ink-subtle">
+                      正在加载文档预览...
+                    </div>
+                  }
+                >
+                  <ArtifactStudio />
+                </React.Suspense>
               )}
             </div>
           </div>
         </Panel>
       </PanelGroup>
+
+      {/* External ASS Overwrite Protection Dialog */}
+      <Dialog open={assGuardOpen} onOpenChange={setAssGuardOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="size-4 text-warn" />
+              外部 ASS 字幕存在更新
+            </DialogTitle>
+            <DialogDescription className="pt-1 leading-relaxed">
+              检测到 <span className="font-mono text-ink">{basename(doc?.ass_path || "")}</span> 在上次保存 JSON 之后被
+              Aegisub 或其它工具修改过。重新导出 ASS 将覆盖外部精修的时间轴或特效。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setAssGuardOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setAssGuardOpen(false);
+                void saveSubtitles(false);
+              }}
+            >
+              仅存 JSON（保留外部 ASS）
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                setAssGuardOpen(false);
+                void saveSubtitles(true);
+              }}
+            >
+              覆盖并重导 ASS
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

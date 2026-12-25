@@ -100,7 +100,7 @@ export function TelemetryBar() {
   ];
 
   return (
-    <footer className="flex h-6.5 shrink-0 items-center justify-between border-t border-line bg-surface px-3 text-[11.5px] text-ink-muted select-none">
+    <footer className="flex h-7 shrink-0 items-center justify-between border-t border-line bg-chrome px-3 text-[11.5px] text-ink-muted select-none">
       {/* Left: Hardware & Engine Telemetry Dots */}
       <div className="flex items-center gap-3 overflow-hidden">
         {chips.map((c) => (

@@ -9,6 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
+import type { ExternalToolStatus, LaunchToolResult } from "./types";
 
 export interface BackendConfig {
   baseUrl: string;
@@ -29,6 +30,20 @@ export interface NativeFileDropEvent {
   paths?: string[];
 }
 
+export interface ExternalToolsConfigInput {
+  aegisubPath?: string;
+  subtitleEditPath?: string;
+  externalPlayerPath?: string;
+}
+
+export interface LaunchExternalToolParams {
+  tool: "aegisub" | "subtitle_edit" | "player";
+  filePath: string;
+  subtitlePath?: string;
+  startSec?: number;
+  configuredPath?: string;
+}
+
 export interface PlatformBridge {
   readonly runtime: "electron" | "tauri" | "web";
   getBackendConfig(): Promise<BackendConfig>;
@@ -36,6 +51,8 @@ export interface PlatformBridge {
   pickFiles(opts?: PickFilesOptions): Promise<string[]>;
   openInExplorer(targetPath: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  detectExternalTools(config?: ExternalToolsConfigInput): Promise<ExternalToolStatus[]>;
+  launchExternalTool(params: LaunchExternalToolParams): Promise<LaunchToolResult>;
   resolveDroppedPath(file: File): string | null;
   onNativeFileDrop?(cb: (evt: NativeFileDropEvent) => void): () => void;
   windowControl(action: "minimize" | "maximize" | "close" | "force-quit" | "isMaximized"): Promise<boolean | void>;
@@ -95,6 +112,26 @@ function createTauriBridge(): PlatformBridge {
     async openExternal(url: string): Promise<void> {
       if (!url) return;
       await invoke("open_external", { url });
+    },
+
+    async detectExternalTools(config?: ExternalToolsConfigInput): Promise<ExternalToolStatus[]> {
+      return await invoke<ExternalToolStatus[]>("detect_external_tools", {
+        config: {
+          aegisubPath: config?.aegisubPath || null,
+          subtitleEditPath: config?.subtitleEditPath || null,
+          externalPlayerPath: config?.externalPlayerPath || null,
+        },
+      });
+    },
+
+    async launchExternalTool(params: LaunchExternalToolParams): Promise<LaunchToolResult> {
+      return await invoke<LaunchToolResult>("launch_external_tool", {
+        tool: params.tool,
+        filePath: params.filePath,
+        subtitlePath: params.subtitlePath || null,
+        startSec: params.startSec ?? 0,
+        configuredPath: params.configuredPath || null,
+      });
     },
 
     resolveDroppedPath(file: File): string | null {
@@ -210,7 +247,7 @@ const webFallbackBridge: PlatformBridge = {
       params.get("token") ||
       (import.meta.env.VITE_API_TOKEN as string | undefined) ||
       "";
-    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.1.1-web" };
+    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.2.0-web" };
   },
   async pickDirectory(): Promise<string | null> {
     return null;
@@ -221,6 +258,12 @@ const webFallbackBridge: PlatformBridge = {
   async openInExplorer(): Promise<void> {},
   async openExternal(url: string): Promise<void> {
     window.open(url, "_blank", "noopener,noreferrer");
+  },
+  async detectExternalTools(): Promise<ExternalToolStatus[]> {
+    return [];
+  },
+  async launchExternalTool(): Promise<LaunchToolResult> {
+    throw new Error("浏览器预览模式不支持直接启动本地外部程序，请使用桌面端运行");
   },
   resolveDroppedPath(file: File): string | null {
     return (file as File & { path?: string }).path || null;

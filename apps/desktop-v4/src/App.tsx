@@ -1,12 +1,10 @@
 import * as React from "react";
 import { MotionConfig } from "framer-motion";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { Toaster } from "sonner";
-import { CommandPalette } from "@/components/shell/CommandPalette";
 import { GlobalDropVeil } from "@/components/shell/GlobalDropVeil";
 import { NavRail } from "@/components/shell/NavRail";
 import { QuitConfirmDialog } from "@/components/shell/QuitConfirmDialog";
-import { ShortcutsDialog } from "@/components/shell/ShortcutsDialog";
 import { TelemetryBar } from "@/components/shell/TelemetryBar";
 import { Titlebar } from "@/components/shell/Titlebar";
 import { UnsavedConfirmDialog } from "@/components/shell/UnsavedConfirmDialog";
@@ -16,11 +14,66 @@ import { getPlatform } from "@/lib/platform";
 import { invokeSettingsSaver } from "@/lib/settingsSaveBus";
 import type { NavTab } from "@/lib/types";
 import { DeckPage } from "@/pages/DeckPage";
-import { ModulesPage } from "@/pages/ModulesPage";
-import { MonitorPage } from "@/pages/MonitorPage";
-import { SettingsPage } from "@/pages/SettingsPage";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+
+const loadMonitorPage = () => import("@/pages/MonitorPage").then((m) => ({ default: m.MonitorPage }));
+const loadModulesPage = () => import("@/pages/ModulesPage").then((m) => ({ default: m.ModulesPage }));
+const loadSettingsPage = () => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage }));
+const loadCommandPalette = () =>
+  import("@/components/shell/CommandPalette").then((m) => ({ default: m.CommandPalette }));
+const loadShortcutsDialog = () =>
+  import("@/components/shell/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog }));
+
+const MonitorPage = React.lazy(loadMonitorPage);
+const ModulesPage = React.lazy(loadModulesPage);
+const SettingsPage = React.lazy(loadSettingsPage);
+const CommandPalette = React.lazy(loadCommandPalette);
+const ShortcutsDialog = React.lazy(loadShortcutsDialog);
+
+function TabFallback() {
+  return (
+    <div className="flex h-full w-full flex-col gap-4 p-6 animate-pulse">
+      <div className="h-6 w-48 rounded-lg bg-subtle" />
+      <div className="h-32 w-full rounded-xl bg-surface border border-line" />
+      <div className="flex-1 w-full rounded-xl bg-surface border border-line" />
+    </div>
+  );
+}
+
+function BootSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="w-[180px] shrink-0 border-r border-line bg-chrome p-3 flex flex-col gap-2">
+        <div className="h-8 w-full rounded-lg bg-subtle/80 animate-pulse" />
+        <div className="h-8 w-full rounded-lg bg-subtle/60 animate-pulse" />
+        <div className="h-8 w-full rounded-lg bg-subtle/50 animate-pulse" />
+        <div className="mt-auto h-8 w-full rounded-lg bg-subtle/50 animate-pulse" />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+        <div className="flex-1 px-6 py-5">
+          <div className="mx-auto flex max-w-[1040px] flex-col gap-4">
+            <div className="h-44 rounded-2xl border border-line bg-surface p-5 flex flex-col gap-4">
+              <div className="h-5 w-32 rounded bg-subtle animate-pulse" />
+              <div className="h-10 w-full rounded-xl bg-subtle/70 animate-pulse" />
+              <div className="h-4 w-64 rounded bg-subtle/60 animate-pulse" />
+            </div>
+            <div className="h-52 rounded-2xl border border-line bg-surface p-5 flex flex-col gap-3">
+              <div className="h-4 w-24 rounded bg-subtle animate-pulse" />
+              <div className="h-10 w-full rounded-lg bg-subtle/50 animate-pulse" />
+              <div className="h-10 w-full rounded-lg bg-subtle/40 animate-pulse" />
+            </div>
+          </div>
+        </div>
+        <div className="h-7 shrink-0 border-t border-line bg-chrome px-3 flex items-center gap-3">
+          <div className="h-3 w-20 rounded bg-subtle/80 animate-pulse" />
+          <div className="h-3 w-16 rounded bg-subtle/70 animate-pulse" />
+          <div className="h-3 w-24 rounded bg-subtle/60 animate-pulse" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function App() {
   const ready = useWorkbenchStore((s) => s.ready);
@@ -31,12 +84,33 @@ export function App() {
   const setTab = useWorkbenchStore((s) => s.setTab);
   const setCommandOpen = useWorkbenchStore((s) => s.setCommandOpen);
   const setShortcutsOpen = useWorkbenchStore((s) => s.setShortcutsOpen);
+  const commandOpen = useWorkbenchStore((s) => s.commandOpen);
+  const shortcutsOpen = useWorkbenchStore((s) => s.shortcutsOpen);
   const zoomIn = useWorkbenchStore((s) => s.zoomIn);
   const zoomOut = useWorkbenchStore((s) => s.zoomOut);
   const resetZoom = useWorkbenchStore((s) => s.resetZoom);
 
   // Lazy-mount primary tabs once visited and keep alive so drafts/forms/scroll never reset on tab switch
   const [visitedTabs, setVisitedTabs] = React.useState<Set<NavTab>>(() => new Set(["deck"]));
+  const [mountedCommand, setMountedCommand] = React.useState(false);
+  const [mountedShortcuts, setMountedShortcuts] = React.useState(false);
+
+  React.useEffect(() => {
+    if (commandOpen) setMountedCommand(true);
+  }, [commandOpen]);
+  React.useEffect(() => {
+    if (shortcutsOpen) setMountedShortcuts(true);
+  }, [shortcutsOpen]);
+
+  // Idle-prefetch primary secondary views shortly after first paint so tab switching feels instant
+  React.useEffect(() => {
+    if (!ready) return;
+    const timer = window.setTimeout(() => {
+      void loadMonitorPage();
+      void loadSettingsPage();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
   React.useEffect(() => {
     // Close any open Radix popover/select portal cleanly before hiding previous tab
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -114,7 +188,7 @@ export function App() {
           e.preventDefault();
           const mon = useMonitorStore.getState();
           if (mon.activeView === "artifacts") void mon.saveArtifact();
-          else void mon.saveSubtitles(true);
+          else window.dispatchEvent(new CustomEvent("subflow:monitor-save"));
         } else if (curTab === "settings") {
           e.preventDefault();
           void invokeSettingsSaver();
@@ -156,7 +230,7 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider delayDuration={300}>
-        <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
+        <div className="flex h-full w-full flex-col overflow-hidden bg-canvas text-ink">
           <Titlebar />
 
           {bootError ? (
@@ -171,10 +245,7 @@ export function App() {
               </Button>
             </div>
           ) : !ready ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-ink-muted">
-              <Loader2 className="size-6 animate-spin text-accent" />
-              <span className="text-xs">正在初始化 SubFlow Parakeet v4 工作台...</span>
-            </div>
+            <BootSkeleton />
           ) : (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <NavRail />
@@ -194,7 +265,9 @@ export function App() {
                       className={activeTab === "monitor" ? "sf-tab-enter h-full w-full overflow-hidden" : "hidden"}
                       aria-hidden={activeTab !== "monitor"}
                     >
-                      <MonitorPage />
+                      <React.Suspense fallback={<TabFallback />}>
+                        <MonitorPage />
+                      </React.Suspense>
                     </div>
                   ) : null}
                   {visitedTabs.has("modules") ? (
@@ -202,7 +275,9 @@ export function App() {
                       className={activeTab === "modules" ? "sf-tab-enter h-full w-full overflow-hidden" : "hidden"}
                       aria-hidden={activeTab !== "modules"}
                     >
-                      <ModulesPage />
+                      <React.Suspense fallback={<TabFallback />}>
+                        <ModulesPage />
+                      </React.Suspense>
                     </div>
                   ) : null}
                   {visitedTabs.has("settings") ? (
@@ -210,7 +285,9 @@ export function App() {
                       className={activeTab === "settings" ? "sf-tab-enter h-full w-full overflow-hidden" : "hidden"}
                       aria-hidden={activeTab !== "settings"}
                     >
-                      <SettingsPage />
+                      <React.Suspense fallback={<TabFallback />}>
+                        <SettingsPage />
+                      </React.Suspense>
                     </div>
                   ) : null}
                 </main>
@@ -220,8 +297,16 @@ export function App() {
             </div>
           )}
 
-          <CommandPalette />
-          <ShortcutsDialog />
+          {mountedCommand ? (
+            <React.Suspense fallback={null}>
+              <CommandPalette />
+            </React.Suspense>
+          ) : null}
+          {mountedShortcuts ? (
+            <React.Suspense fallback={null}>
+              <ShortcutsDialog />
+            </React.Suspense>
+          ) : null}
           <QuitConfirmDialog />
           <UnsavedConfirmDialog />
           <GlobalDropVeil />

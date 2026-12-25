@@ -53,16 +53,20 @@ export function Titlebar() {
   return (
     <header
       data-tauri-drag-region
-      className="app-drag flex h-9.5 shrink-0 items-center justify-between border-b border-line bg-surface/95 px-3 select-none"
+      className="app-drag flex h-10 shrink-0 items-center justify-between border-b border-line bg-chrome px-3 select-none"
     >
       {/* Left: Brand & Workspace Pill */}
       <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
-        <div data-tauri-drag-region className="flex items-center gap-1.5">
+        <div data-tauri-drag-region className="flex items-center gap-2">
           <div
             data-tauri-drag-region
-            className="flex size-5 items-center justify-center rounded-md bg-accent text-accent-fg text-[11px] font-bold shadow-xs"
+            className="flex size-5.5 items-center justify-center rounded-[7px] bg-accent text-accent-fg shadow-xs"
           >
-            S
+            <svg viewBox="0 0 16 16" fill="none" className="size-3.5" aria-hidden="true">
+              <rect x="2.2" y="4" width="11.6" height="2.4" rx="1.2" fill="currentColor" />
+              <rect x="2.2" y="8.2" width="8.4" height="2.1" rx="1.05" fill="currentColor" fillOpacity="0.82" />
+              <circle cx="12.6" cy="9.25" r="1.2" fill="currentColor" fillOpacity="0.9" />
+            </svg>
           </div>
           <span data-tauri-drag-region className="text-[13px] font-semibold tracking-tight text-ink">
             SubFlow Parakeet
@@ -70,9 +74,9 @@ export function Titlebar() {
           <span
             data-tauri-drag-region
             title={`SubFlow Parakeet Workbench (v${appVersion})`}
-            className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-ink"
+            className="rounded-md border border-accent/20 bg-accent-soft px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-accent-ink leading-none"
           >
-            v{String(appVersion || "4.1.1").split("-")[0]}
+            v{String(appVersion || "4.2.0").split("-")[0]}
           </span>
         </div>
 
@@ -93,13 +97,13 @@ export function Titlebar() {
       <button
         type="button"
         onClick={() => setCommandOpen(true)}
-        className="app-no-drag hidden md:inline-flex h-6.5 w-64 items-center justify-between rounded-lg border border-line bg-canvas/80 px-2.5 text-[12px] text-ink-subtle hover:border-line-strong hover:text-ink-muted transition-colors cursor-pointer"
+        className="app-no-drag hidden md:inline-flex h-7 w-72 items-center justify-between rounded-lg border border-line bg-surface/90 px-2.5 text-[12px] text-ink-subtle shadow-[0_1px_1px_rgba(15,23,42,0.03)] hover:border-line-strong hover:text-ink-muted transition-colors cursor-pointer"
       >
         <span className="inline-flex items-center gap-1.5">
           <Command className="size-3" />
           <span>快速跳转项目、设置或命令...</span>
         </span>
-        <kbd className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink-muted border border-line">
+        <kbd className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted border border-line leading-none">
           Ctrl+K
         </kbd>
       </button>

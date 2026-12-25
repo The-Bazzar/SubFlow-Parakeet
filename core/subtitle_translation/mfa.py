@@ -150,6 +150,7 @@ def probe_mfa_wsl_hf(
     values: Mapping[str, str] | None = None,
     *,
     timeout: float = 15.0,
+    fast: bool = False,
 ) -> dict[str, Any]:
     """Probe the WSL HuggingFace MFA + G2P environment (e.g. ``subflow-align``)."""
     env = dict(os.environ if values is None else values)
@@ -181,10 +182,13 @@ def probe_mfa_wsl_hf(
         base["detail"] = "未配置 MFA_WSL_PYTHON / MFA_WSL_BIN（若使用 WSL MFA 请在 .env 中设置路径）"
         return base
     try:
+        worker_args = ["--probe", "--mfa-bin", mfa_bin, "--model", model_id]
+        if fast:
+            worker_args.append("--fast")
         cmd = _build_wsl_hf_command(
             distro,
             wsl_python,
-            ["--probe", "--mfa-bin", mfa_bin, "--model", model_id],
+            worker_args,
         )
     except Exception as exc:
         base["detail"] = str(exc)
@@ -226,9 +230,9 @@ class MfaRuntime:
     hf_model_revision: str = ""
 
     @classmethod
-    def for_wsl_hf(cls, values: Mapping[str, str] | None = None) -> "MfaRuntime":
+    def for_wsl_hf(cls, values: Mapping[str, str] | None = None, *, fast: bool = False) -> "MfaRuntime":
         env = dict(os.environ if values is None else values)
-        probe = probe_mfa_wsl_hf(env)
+        probe = probe_mfa_wsl_hf(env, fast=fast)
         if not probe.get("ok"):
             raise ValueError(f"WSL HF MFA is not ready: {probe.get('detail') or 'unknown error'}")
         distro = str(probe["distro"])
@@ -272,6 +276,8 @@ class MfaRuntime:
         cls,
         directory: Path,
         env: Mapping[str, str] | None = None,
+        *,
+        fast: bool = False,
     ) -> "MfaRuntime":
         merged_env: dict[str, str] = {}
         env_file = Path(directory) / ".env"
@@ -287,14 +293,16 @@ class MfaRuntime:
             raise ValueError("MFA_BACKEND must be 'wsl_hf', 'native', or 'auto'")
 
         if backend == "wsl_hf":
-            runtime = cls.for_wsl_hf(merged_env)
-            runtime.identity()
+            runtime = cls.for_wsl_hf(merged_env, fast=fast)
+            if not fast:
+                runtime.identity()
             return runtime
 
         if backend == "auto":
             try:
-                runtime = cls.for_wsl_hf(merged_env)
-                runtime.identity()
+                runtime = cls.for_wsl_hf(merged_env, fast=fast)
+                if not fast:
+                    runtime.identity()
                 return runtime
             except (OSError, ValueError):
                 pass
@@ -305,7 +313,8 @@ class MfaRuntime:
                 raise ValueError("MFA runtime is not configured; run subtitle-translation setup-mfa or set MFA_BACKEND=wsl_hf")
             raise ValueError("MFA runtime is not configured; run subtitle-translation setup-mfa")
         runtime = cls.from_file(path)
-        runtime.identity()
+        if not fast:
+            runtime.identity()
         return runtime
 
     @classmethod

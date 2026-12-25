@@ -2,6 +2,28 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [4.2.0] - 2026-12-25
+
+### Added
+- **专注双语字幕质检与外部专业工具联动**：
+  - 虚拟化双语字幕表支持同时编辑中文译文与清洗后的展示英文（`display_en`），新增多行软换行自适应撑高、英文已清洗筛选与一键还原、`Ctrl+H` 分作用域批量查找替换与整批撤销。
+  - 导出 `.ass` 自动写入 `[Aegisub Project Garbage]` 关联伴随视频与音轨，新增 Tauri 原生外部工具探测与启动器（支持 Aegisub、Subtitle Edit、mpv / PotPlayer / VLC / 系统默认播放器及点击时间码起播）。
+  - 新增外部 `.ass` 修改检测：在 Aegisub 精修后返回工作台自动提示，保存重导前弹出「仅存 JSON / 覆盖重导」覆盖保护弹窗，并支持直接硬压外部精修 `.ass`。
+- **全链路启动与环境探测提速**：
+  - Tauri 2 主窗口与本地 Python FastAPI 后端并行冷启动，按本地保存的主题设置原生窗口底色消除暗色白闪，加载期展示骨架屏。
+  - 新增基于配置文件指纹的持久化 SWR 探针缓存（`probe_cache.py`）与 `--fast` MFA 快速探针，环境健康、Harness 账号/模型列表与本地媒体工具二次打开毫秒级直出并后台静默刷新。
+  - 前端首屏按需拆包与可选字体懒加载（首屏 CSS 缩减 84%，CodeMirror 与 Markdown 引擎按需加载）；工作区项目扫描改用 `os.scandir`（提速约 9 倍）并移出首屏阻塞路径。
+
+### Changed
+- **视觉层次与响应式布局精修**：
+  - 建立三层表面层级（`chrome` / `canvas` / `surface`）、中性石墨暗色模式与 Windows ClearType 锐利字体栈，全面切换为 Tailwind v4 `@container` 容器查询响应式布局，消除中等/窄窗口下的按钮掉行、标题挤压与右缘裁切。
+  - 将 `AssStudioSection`、`HarnessAccountCard`、`HarnessInstallWizard` 拆分为聚焦子模块，精简多余解释性提示文案，新增实时日志列对齐与「定位警告」平滑跳转。
+
+### Fixed
+- 修复 10 项日常使用缺陷：`display_en` 编辑重导、多屏负坐标窗口恢复、`explorer /select` 定位、ASS 透明度保留、工具并发更新锁、运行中任务删除 409 拦截、结构化字段级 422 校验提示、`yt-dlp` 重复清缓存与链接复用。
+- 修复实时日志「定位警告」滚动外层折叠容器导致黑屏、高于 100% 缩放时主壳体溢出裁切、批量模式预计流程未中文化、重名 Harness 轨迹无法区分。
+- 修复 Markdown 预览在中文紧邻全角标点时 `**「...」**` 未解析为加粗的 CommonMark 兼容问题，以及右上角「目录」浮层遮挡正文第一行的问题。
+
 ## [4.1.1] - 2026-12-24
 
 ### Fixed

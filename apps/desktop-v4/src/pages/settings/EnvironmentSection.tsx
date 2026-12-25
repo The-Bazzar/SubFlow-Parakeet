@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { getPlatform } from "@/lib/platform";
 import type { ModelOption, ToolInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { ExternalToolsCard } from "@/pages/settings/ExternalToolsCard";
 import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
 import { HarnessInstallWizard } from "@/pages/settings/HarnessInstallWizard";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -210,6 +211,8 @@ export function EnvironmentSection() {
               <Button
                 variant="ghost"
                 size="iconSm"
+                aria-label="在资源管理器中打开工作区目录"
+                title="在资源管理器中打开工作区目录"
                 onClick={() => settings?.workspace_dir && void getPlatform().openInExplorer(settings.workspace_dir)}
               >
                 <FolderOpen className="size-3.5" />
@@ -229,6 +232,8 @@ export function EnvironmentSection() {
               <Button
                 variant="ghost"
                 size="iconSm"
+                aria-label="在资源管理器中打开配置目录"
+                title="在资源管理器中打开配置目录"
                 onClick={() => settings?.project_dir && void getPlatform().openInExplorer(settings.project_dir)}
               >
                 <FolderOpen className="size-3.5" />
@@ -243,21 +248,24 @@ export function EnvironmentSection() {
 
       {/* ASR & MFA & GPU */}
       <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">语音识别、声学对轴与硬件</h3>
+        <h3 className="text-[14px] font-semibold text-ink">语音识别与硬件</h3>
         <Card className="divide-y divide-line">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-col @[680px]:flex-row @[680px]:items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent shrink-0">
                 <Mic className="size-4" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium text-ink">ASR 语音识别 (Parakeet / Qwen3)</div>
-                <div className="truncate text-xs text-ink-muted">
+                <div
+                  className="truncate text-xs text-ink-muted"
+                  title={String(health?.parakeet?.detail || "")}
+                >
                   {String(health?.parakeet?.detail || (pkOk ? `${health?.parakeet?.engine || "parakeet"} (${health?.parakeet?.backend || "onnx"})` : "点击右上角重新探测"))}
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 pl-11 @[680px]:pl-0">
               <Badge tone={pkOk ? "ok" : "warn"} dot>
                 {pkOk ? "就绪" : "待安装"}
               </Badge>
@@ -278,19 +286,19 @@ export function EnvironmentSection() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
                 <Sliders className="size-4" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium text-ink">MFA 声学对轴</div>
-                <div className="truncate text-xs text-ink-muted">
+                <div className="truncate text-xs text-ink-muted" title={String(health?.mfa?.detail || "")}>
                   {String(health?.mfa?.detail || "可选：英文词级强制对齐")}
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 pl-11 @[560px]:pl-0">
               <Badge tone={mfaOk ? "ok" : "warn"} dot>
                 {mfaOk ? "就绪" : "未就绪"}
               </Badge>
@@ -300,19 +308,22 @@ export function EnvironmentSection() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
                 <Cpu className="size-4" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium text-ink">GPU 与视频硬编</div>
-                <div className="truncate text-xs text-ink-muted">
+                <div
+                  className="truncate text-xs text-ink-muted"
+                  title={String(health?.gpu?.version || health?.gpu?.detail || "")}
+                >
                   {String(health?.gpu?.version || health?.gpu?.detail || "正在探测 GPU...")}
                 </div>
               </div>
             </div>
-            <Badge tone={gpuOk ? "ok" : "neutral"} dot>
+            <Badge tone={gpuOk ? "ok" : "neutral"} dot className="shrink-0">
               {health?.gpu?.hevc_nvenc ? "HEVC NVENC" : gpuOk ? "GPU 就绪" : "CPU"}
             </Badge>
           </div>
@@ -322,30 +333,30 @@ export function EnvironmentSection() {
       {/* AI Translation Engine & Live Model Discovery */}
       <section className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎与模型在线发现</h3>
+          <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎</h3>
           <Button
             variant="outline"
             size="xs"
             onClick={() => openHarnessWizard(harnessProvider)}
           >
             <Wand2 className="size-3.5" />
-            CLI 安装与配置向导
+            CLI 安装向导
           </Button>
         </div>
         <Card className="p-4 flex flex-col gap-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+          <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent shrink-0">
                 <Sparkles className="size-4" />
               </div>
-              <div>
+              <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium text-ink">翻译执行方式</div>
-                <div className="text-xs text-ink-muted">支持本机已登录 AI Harness CLI，或直连任意 OpenAI / Gemini / DeepSeek 接口</div>
+                <div className="truncate text-xs text-ink-muted">选择本机 AI Harness CLI 或直连 LLM API</div>
               </div>
             </div>
 
             <Select value={engineKey} onValueChange={(v) => void handleEngineSwitch(v)}>
-              <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[560px]:w-64 shrink-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="harness:antigravity">AI Harness · Antigravity (agy)</SelectItem>
@@ -456,10 +467,13 @@ export function EnvironmentSection() {
         </Card>
       </section>
 
+      {/* External Professional Editors & Media Players */}
+      <ExternalToolsCard />
+
       {/* Media Tools Updater */}
       <section className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-semibold text-ink">媒体工具版本与在线更新</h3>
+          <h3 className="text-[14px] font-semibold text-ink">媒体工具</h3>
           <Button variant="outline" size="xs" disabled={checkingTools} onClick={() => void handleCheckUpdates()}>
             <RefreshCw className={cn("size-3.5", checkingTools ? "animate-spin" : "")} />
             {checkingTools ? "检查更新中..." : "检查最新版本"}
@@ -475,13 +489,13 @@ export function EnvironmentSection() {
               const prog = toolUpdateProgress[t.id];
               return (
                 <div key={t.id} className="flex flex-col gap-2 px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
                       <div className="flex size-8 items-center justify-center rounded-lg bg-subtle text-ink-muted shrink-0">
                         <Wrench className="size-3.5" />
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[13.5px] font-medium text-ink">{t.name || t.id}</span>
                           <span className="font-mono text-xs text-ink-muted">{t.currentVersion || (t.installed ? "已安装" : "未安装")}</span>
                           {t.originLabel && t.installed ? (
@@ -491,7 +505,10 @@ export function EnvironmentSection() {
                             <Badge tone="accent">可更新 → {t.latestVersion}</Badge>
                           ) : null}
                         </div>
-                        <div className="truncate font-mono text-[11px] text-ink-subtle">
+                        <div
+                          className="mt-0.5 truncate font-mono text-[11px] text-ink-subtle"
+                          title={t.path || t.description || "未检测到路径"}
+                        >
                           {t.path || t.description || "未检测到路径"}
                         </div>
                       </div>
@@ -499,6 +516,7 @@ export function EnvironmentSection() {
                     <Button
                       variant={t.updateAvailable || !t.installed ? "tonal" : "outline"}
                       size="xs"
+                      className="shrink-0"
                       disabled={Boolean(prog?.running)}
                       onClick={async () => {
                         if (!api) return;

@@ -8,8 +8,10 @@ import {
   Film,
   FolderOpen,
   MoreHorizontal,
+  Play,
   RefreshCw,
   Search,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -74,24 +76,55 @@ export function ProjectSidebar() {
     void openProject(target);
   };
 
-  const quickAction = async (p: ProjectSummary, action: "explorer" | "mpv" | "proofread" | "burn") => {
+  const quickAction = async (p: ProjectSummary, action: "explorer" | "aegisub" | "player" | "proofread" | "burn") => {
     setOpenMenuPath("");
+    const settings = useWorkbenchStore.getState().settings;
     if (action === "explorer") {
-      void getPlatform().openInExplorer(p.path);
+      void getPlatform().openInExplorer(p.artifacts?.ass_files?.[0] || p.path);
+      return;
+    }
+    if (action === "aegisub") {
+      const ass = p.artifacts?.ass_files?.[0] || "";
+      if (!ass) {
+        toast.warning("该项目尚未生成 ASS 字幕文件");
+        return;
+      }
+      try {
+        const res = await getPlatform().launchExternalTool({
+          tool: "aegisub",
+          filePath: ass,
+          configuredPath: settings?.aegisub_path,
+        });
+        toast.success(res.message);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (action === "player") {
+      const video = p.primary_video || p.artifacts?.videos?.[0]?.path || "";
+      const ass = p.artifacts?.ass_files?.[0] || "";
+      if (!video) {
+        toast.warning("该项目暂无本地视频文件");
+        return;
+      }
+      try {
+        const res = await getPlatform().launchExternalTool({
+          tool: "player",
+          filePath: video,
+          subtitlePath: ass || undefined,
+          startSec: 0,
+          configuredPath: settings?.external_player_path,
+        });
+        toast.success(res.message);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
     if (!api) return;
     try {
-      if (action === "mpv") {
-        const video = p.primary_video || p.artifacts?.videos?.[0]?.path || "";
-        const ass = p.artifacts?.ass_files?.[0] || "";
-        if (!video) {
-          toast.warning("该项目暂无本地视频文件");
-          return;
-        }
-        await api.openInMpv(video, ass, 0);
-        toast.info(`已在 mpv 中打开 ${p.name}`);
-      } else if (action === "proofread") {
+      if (action === "proofread") {
         const jPath = p.primary_beautified || p.artifacts?.beautified_jsons?.[0];
         if (!jPath) {
           toast.warning("该项目尚无双语翻译 JSON");
@@ -178,30 +211,28 @@ export function ProjectSidebar() {
           clearable
           onClear={() => setQuery("")}
         />
-        <div className="flex items-center justify-between gap-1 px-0.5">
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { key: "all", label: `全部 ${projects.length}` },
-                { key: "pending", label: "待成片" },
-                { key: "burned", label: burnedCount > 0 ? `已硬压 ${burnedCount}` : "已硬压" },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                onClick={() => setStatusFilter(f.key)}
-                className={cn(
-                  "rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer",
-                  statusFilter === f.key
-                    ? "bg-accent-soft text-accent-ink font-medium"
-                    : "text-ink-subtle hover:bg-subtle hover:text-ink"
-                )}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-1 px-0.5">
+          {(
+            [
+              { key: "all", label: `全部 ${projects.length}` },
+              { key: "pending", label: "待成片" },
+              { key: "burned", label: burnedCount > 0 ? `已硬压 ${burnedCount}` : "已硬压" },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setStatusFilter(f.key)}
+              className={cn(
+                "shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer",
+                statusFilter === f.key
+                  ? "bg-accent-soft text-accent-ink font-medium"
+                  : "text-ink-subtle hover:bg-subtle hover:text-ink"
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -289,20 +320,29 @@ export function ProjectSidebar() {
                     >
                       <button
                         type="button"
-                        onClick={() => void quickAction(p, "explorer")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle cursor-pointer"
+                        disabled={!p.artifacts?.ass_files?.length}
+                        onClick={() => void quickAction(p, "aegisub")}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
                       >
-                        <FolderOpen className="size-3.5 text-ink-subtle" />
-                        <span>在资源管理器打开</span>
+                        <Sparkles className="size-3.5 text-accent" />
+                        <span>在 Aegisub 中打开</span>
                       </button>
                       <button
                         type="button"
                         disabled={!p.primary_video && !p.artifacts?.videos?.length}
-                        onClick={() => void quickAction(p, "mpv")}
+                        onClick={() => void quickAction(p, "player")}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
                       >
-                        <ExternalLink className="size-3.5 text-ink-subtle" />
-                        <span>用外部 mpv 播放</span>
+                        <Play className="size-3.5 text-ink-subtle" />
+                        <span>外部播放器打开</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void quickAction(p, "explorer")}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle cursor-pointer"
+                      >
+                        <FolderOpen className="size-3.5 text-ink-subtle" />
+                        <span>在资源管理器高亮</span>
                       </button>
                       <button
                         type="button"

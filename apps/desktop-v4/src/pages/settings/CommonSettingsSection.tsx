@@ -91,10 +91,10 @@ export function CommonSettingsSection() {
       <section className="flex flex-col gap-2.5">
         <h3 className="text-[14px] font-semibold text-ink">语音识别与声学对轴</h3>
         <Card className="divide-y divide-line">
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">默认语音识别引擎</span>
             <Select value={vals.ASR_ENGINE || "parakeet"} onValueChange={(v) => setKey("ASR_ENGINE", v)}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="parakeet">Parakeet TDT（推荐）</SelectItem>
@@ -105,10 +105,10 @@ export function CommonSettingsSection() {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">Parakeet 运行后端</span>
             <Select value={vals.PARAKEET_BACKEND || "onnx"} onValueChange={(v) => setKey("PARAKEET_BACKEND", v)}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="onnx">ONNX 原生 GPU（推荐）</SelectItem>
@@ -118,10 +118,10 @@ export function CommonSettingsSection() {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">Parakeet 模型路由</span>
             <Select value={vals.PARAKEET_MODEL || "auto"} onValueChange={(v) => setKey("PARAKEET_MODEL", v)}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="auto">自动路由（英 v2 / 欧 v3）</SelectItem>
@@ -134,7 +134,7 @@ export function CommonSettingsSection() {
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
               <div className="text-[13.5px] font-medium text-ink">启用 MFA 声学对轴</div>
-              <div className="text-xs text-ink-muted">英文源文强制词级对齐；关闭时直接使用 Parakeet 原生词级时间戳</div>
+              <div className="text-xs text-ink-muted">英文词级强制对齐</div>
             </div>
             <Switch checked={isOn(vals.MFA_ENABLED)} onCheckedChange={(c) => setKey("MFA_ENABLED", c ? "1" : "0")} />
           </div>
@@ -156,10 +156,10 @@ export function CommonSettingsSection() {
       <section className="flex flex-col gap-2.5">
         <h3 className="text-[14px] font-semibold text-ink">AI 翻译与成片输出</h3>
         <Card className="divide-y divide-line">
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">语义翻译模式</span>
             <Select value={vals.SEMANTIC_BACKEND || "harness"} onValueChange={(v) => setKey("SEMANTIC_BACKEND", v)}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="harness">AI Harness 代理（推荐）</SelectItem>
@@ -168,10 +168,10 @@ export function CommonSettingsSection() {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">Harness CLI 厂商</span>
             <Select value={vals.HARNESS_PROVIDER || "antigravity"} onValueChange={(v) => setKey("HARNESS_PROVIDER", v)}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="antigravity">Antigravity (agy)</SelectItem>
@@ -183,8 +183,8 @@ export function CommonSettingsSection() {
           </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div className="text-[13.5px] font-medium text-ink">跳过视频硬压（仅出字幕）</div>
-              <div className="text-xs text-ink-muted">开启后只生成双语 ASS/SRT，不调用 FFmpeg 压制视频</div>
+              <div className="text-[13.5px] font-medium text-ink">跳过视频硬压</div>
+              <div className="text-xs text-ink-muted">仅导出 ASS / SRT，不压制视频</div>
             </div>
             <Switch
               checked={isOn(vals.PIPELINE_SKIP_BURN)}
@@ -197,8 +197,8 @@ export function CommonSettingsSection() {
           </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div className="text-[13.5px] font-medium text-ink">导出中文字幕标点清洗</div>
-              <div className="text-xs text-ink-muted">自动去句末句号并将停顿逗号转空格（保留数字/网址）</div>
+              <div className="text-[13.5px] font-medium text-ink">中文字幕标点清洗</div>
+              <div className="text-xs text-ink-muted">去句末句号、停顿逗号转空格</div>
             </div>
             <Switch
               checked={isOn(vals.ZH_PUNCTUATION_NORMALIZE)}

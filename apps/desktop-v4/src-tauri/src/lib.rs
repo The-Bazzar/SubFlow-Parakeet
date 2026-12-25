@@ -1,16 +1,18 @@
 //! SubFlow Parakeet v4 — Tauri 2 native shell (WebView2 + System Tray + FastAPI sidecar).
 
 mod backend;
+mod external_tools;
 
-use backend::{BackendConfig, BackendHandle, LaunchOptions};
+use backend::{BackendConfig, BackendHandle, LaunchOptions, SavedWindowPrefs};
+use external_tools::{ExternalToolStatus, ExternalToolsConfig, LaunchToolResult};
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::window::{ProgressBarState, ProgressBarStatus};
+use tauri::window::{Color, ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow, WindowEvent};
 
 #[cfg(windows)]
@@ -38,10 +40,32 @@ fn attach_parent_console_for_cli() {
     }
 }
 
+enum BackendSlot {
+    Starting,
+    Ready(BackendHandle),
+    Failed(String),
+    Stopped,
+}
+
 struct AppState {
-    backend: Mutex<Option<BackendHandle>>,
+    backend: Arc<(Mutex<BackendSlot>, Condvar)>,
     minimize_to_tray: AtomicBool,
     is_quitting: AtomicBool,
+}
+
+impl AppState {
+    fn take_backend_for_shutdown(&self) -> Option<BackendHandle> {
+        let (lock, cvar) = &*self.backend;
+        let prev = lock
+            .lock()
+            .ok()
+            .map(|mut guard| std::mem::replace(&mut *guard, BackendSlot::Stopped));
+        cvar.notify_all();
+        match prev {
+            Some(BackendSlot::Ready(handle)) => Some(handle),
+            _ => None,
+        }
+    }
 }
 
 fn parse_launch_options() -> LaunchOptions {
@@ -73,15 +97,24 @@ fn parse_launch_options() -> LaunchOptions {
 }
 
 #[tauri::command]
-fn get_backend_config(state: State<'_, AppState>) -> Result<BackendConfig, String> {
-    let guard = state
-        .backend
-        .lock()
-        .map_err(|_| "后端状态锁异常".to_string())?;
-    guard
-        .as_ref()
-        .map(|h| h.config.clone())
-        .ok_or_else(|| "本地 Python 后端尚未就绪".to_string())
+async fn get_backend_config(state: State<'_, AppState>) -> Result<BackendConfig, String> {
+    let slot = state.backend.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lock, cvar) = &*slot;
+        let mut guard = lock.lock().map_err(|_| "后端状态锁异常".to_string())?;
+        loop {
+            match &*guard {
+                BackendSlot::Starting => {
+                    guard = cvar.wait(guard).map_err(|_| "等待后端状态异常".to_string())?;
+                }
+                BackendSlot::Ready(h) => return Ok(h.config.clone()),
+                BackendSlot::Failed(msg) => return Err(msg.clone()),
+                BackendSlot::Stopped => return Err("本地 Python 后端已关闭".to_string()),
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("读取本地后端配置失败: {}", e))?
 }
 
 #[tauri::command]
@@ -158,6 +191,28 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn detect_external_tools(config: ExternalToolsConfig) -> Vec<ExternalToolStatus> {
+    external_tools::detect_all(&config)
+}
+
+#[tauri::command]
+fn launch_external_tool(
+    tool: String,
+    file_path: String,
+    subtitle_path: Option<String>,
+    start_sec: Option<f64>,
+    configured_path: Option<String>,
+) -> Result<LaunchToolResult, String> {
+    external_tools::launch_tool(
+        &tool,
+        &file_path,
+        subtitle_path.as_deref(),
+        start_sec.unwrap_or(0.0),
+        configured_path.as_deref(),
+    )
+}
+
+#[tauri::command]
 fn set_zoom_factor(webview: WebviewWindow, factor: f64) -> Result<(), String> {
     let clamped = factor.clamp(0.75, 1.5);
     webview.set_zoom(clamped).map_err(|e| e.to_string())
@@ -231,7 +286,7 @@ fn begin_fast_shutdown(app: AppHandle) {
         let _ = win.hide();
     }
 
-    let handle = state.backend.lock().ok().and_then(|mut g| g.take());
+    let handle = state.take_backend_for_shutdown();
     std::thread::spawn(move || {
         // Hide tray from background thread (never call remove_tray_by_id synchronously on UI thread)
         if let Some(tray) = app.tray_by_id("main-tray") {
@@ -254,18 +309,25 @@ fn force_quit(app: AppHandle) {
 
 fn save_main_window_bounds(app: &AppHandle, state: &AppState) {
     if let Some(b) = capture_main_window_bounds(app) {
-        if let Ok(guard) = state.backend.lock() {
-            if let Some(handle) = guard.as_ref() {
+        let (lock, _) = &*state.backend;
+        if let Ok(guard) = lock.lock() {
+            if let BackendSlot::Ready(handle) = &*guard {
                 handle.persist_window_bounds(b.width, b.height, b.x, b.y, b.maximized);
             }
         }
     }
 }
 
-fn restore_saved_window_geometry(window: &WebviewWindow, handle: &BackendHandle, state: &AppState) {
-    let prefs = handle.fetch_saved_window_prefs();
+fn restore_saved_window_geometry(window: &WebviewWindow, prefs: &SavedWindowPrefs, state: &AppState) {
     if let Some(tray_pref) = prefs.minimize_to_tray {
         state.minimize_to_tray.store(tray_pref, Ordering::Relaxed);
+    }
+
+    // Match native WebView2 background color to saved theme so dark mode opens with zero white flash
+    if prefs.theme.as_deref() == Some("dark") {
+        let _ = window.set_background_color(Some(Color(17, 20, 25, 255)));
+    } else {
+        let _ = window.set_background_color(Some(Color(250, 251, 253, 255)));
     }
 
     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
@@ -276,7 +338,45 @@ fn restore_saved_window_geometry(window: &WebviewWindow, handle: &BackendHandle,
     let _ = window.set_size(PhysicalSize::new(phys_w, phys_h));
 
     if let (Some(x), Some(y)) = (prefs.window_x, prefs.window_y) {
-        if x > -200 && y > -80 && x < 7680 && y < 4320 {
+        let monitors: Vec<(i32, i32, i32, i32)> = window
+            .available_monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let p = m.position();
+                let s = m.size();
+                (p.x, p.y, s.width as i32, s.height as i32)
+            })
+            .collect();
+
+        let win_w = phys_w as i32;
+        let win_h = phys_h as i32;
+        let win_area = (win_w as i64).max(1) * (win_h as i64).max(1);
+
+        let mut best_mon: Option<(i32, i32, i32, i32)> = None;
+        let mut best_area: i64 = 0;
+        for mon in &monitors {
+            let (mx, my, mw, mh) = *mon;
+            let ix = ((x + win_w).min(mx + mw) - x.max(mx)).max(0) as i64;
+            let iy = ((y + win_h).min(my + mh) - y.max(my)).max(0) as i64;
+            let area = ix * iy;
+            if area > best_area {
+                best_area = area;
+                best_mon = Some(*mon);
+            }
+        }
+
+        if let Some((mx, my, mw, mh)) = best_mon {
+            if best_area * 5 >= win_area {
+                let max_x = (mx + mw - 120).max(mx);
+                let max_y = (my + mh - 80).max(my);
+                let clamped_x = x.clamp(mx - (win_w / 2), max_x);
+                let clamped_y = y.clamp(my, max_y);
+                let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+            } else {
+                let _ = window.center();
+            }
+        } else if monitors.is_empty() && x > -4096 && y > -2160 && x < 7680 && y < 4320 {
             let _ = window.set_position(PhysicalPosition::new(x, y));
         } else {
             let _ = window.center();
@@ -367,7 +467,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
-            backend: Mutex::new(None),
+            backend: Arc::new((Mutex::new(BackendSlot::Starting), Condvar::new())),
             minimize_to_tray: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
         });
@@ -387,26 +487,59 @@ pub fn run() {
             get_backend_config,
             open_in_explorer,
             open_external,
+            detect_external_tools,
+            launch_external_tool,
             set_zoom_factor,
             set_minimize_to_tray,
             set_taskbar_progress,
             force_quit,
         ])
         .setup(move |app| {
-            let handle = backend::start_python_daemon(&launch_opts)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let state = app.state::<AppState>();
+            let backend_slot = state.backend.clone();
+            let opts_for_thread = launch_opts.clone();
 
+            // Boot local Python FastAPI daemon in parallel with WebView2 + React initialization
+            std::thread::spawn(move || {
+                let res = backend::start_python_daemon(&opts_for_thread);
+                let (lock, cvar) = &*backend_slot;
+                match res {
+                    Ok(mut handle) => {
+                        let mut early_stopped = false;
+                        if let Ok(mut guard) = lock.lock() {
+                            if matches!(*guard, BackendSlot::Stopped) {
+                                early_stopped = true;
+                            } else {
+                                *guard = BackendSlot::Ready(handle);
+                                cvar.notify_all();
+                                return;
+                            }
+                        } else {
+                            early_stopped = true;
+                        }
+                        if early_stopped {
+                            handle.stop();
+                        }
+                    }
+                    Err(msg) => {
+                        if let Ok(mut guard) = lock.lock() {
+                            if !matches!(*guard, BackendSlot::Stopped) {
+                                *guard = BackendSlot::Failed(msg);
+                            }
+                        }
+                        cvar.notify_all();
+                    }
+                }
+            });
+
+            // Restore saved bounds & show window immediately (<10ms) from local settings.json
+            let prefs = backend::read_saved_desktop_settings_file().unwrap_or_default();
             if let Some(win) = app.get_webview_window("main") {
-                restore_saved_window_geometry(&win, &handle, &state);
+                restore_saved_window_geometry(&win, &prefs, &state);
                 let _ = win.show();
                 if env::var("SUBFLOW_HEADLESS_QA").as_deref() != Ok("1") {
                     let _ = win.set_focus();
                 }
-            }
-
-            if let Ok(mut guard) = state.backend.lock() {
-                *guard = Some(handle);
             }
 
             let _ = setup_tray(app.handle());
@@ -438,8 +571,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             let state = app_handle.state::<AppState>();
             save_main_window_bounds(app_handle, &state);
-            let handle = state.backend.lock().ok().and_then(|mut g| g.take());
-            if let Some(mut h) = handle {
+            if let Some(mut h) = state.take_backend_for_shutdown() {
                 h.stop();
             }
         }

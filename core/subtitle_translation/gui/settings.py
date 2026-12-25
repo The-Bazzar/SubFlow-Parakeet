@@ -21,7 +21,7 @@ DEFAULT_WINDOW_HEIGHT = 860
 MIN_UI_ZOOM = 0.75
 MAX_UI_ZOOM = 1.50
 UI_ZOOM_STEPS: tuple[float, ...] = (
-    0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.25, 1.35, 1.50,
+    0.80, 0.90, 1.00, 1.10, 1.25, 1.50,
 )
 
 
@@ -98,6 +98,9 @@ class DesktopSettings:
     window_y: int | None = None
     window_maximized: bool = False
     auto_scroll_logs: bool = True
+    aegisub_path: str = ""
+    subtitle_edit_path: str = ""
+    external_player_path: str = ""
     monitor_splitter: list[int] = field(default_factory=lambda: [275, 920])
     rack_splitter: list[int] = field(default_factory=lambda: [255, 860])
 
@@ -165,6 +168,9 @@ def load_desktop_settings() -> DesktopSettings:
         window_y=window_y,
         window_maximized=bool(raw.get("window_maximized", defaults.window_maximized)),
         auto_scroll_logs=bool(raw.get("auto_scroll_logs", defaults.auto_scroll_logs)),
+        aegisub_path=str(raw.get("aegisub_path") or "").strip(),
+        subtitle_edit_path=str(raw.get("subtitle_edit_path") or "").strip(),
+        external_player_path=str(raw.get("external_player_path") or "").strip(),
         monitor_splitter=_parse_int_pair(raw.get("monitor_splitter"), defaults.monitor_splitter),
         rack_splitter=_parse_int_pair(raw.get("rack_splitter"), defaults.rack_splitter),
     )

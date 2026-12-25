@@ -61,7 +61,7 @@ def _environment_fingerprint() -> str:
     ).hexdigest()
 
 
-def run_probe(model_id: str, aligner_bin: str) -> dict[str, Any]:
+def run_probe(model_id: str, aligner_bin: str, *, fast: bool = False) -> dict[str, Any]:
     aligner_version: str | None = None
     praatio_version: str | None = None
     try:
@@ -93,7 +93,7 @@ def run_probe(model_id: str, aligner_bin: str) -> dict[str, Any]:
         "praatio_version": praatio_version or "",
         "mfa_bin": aligner_bin,
         "model": cache,
-        "environment_sha256": _environment_fingerprint() if ok else "",
+        "environment_sha256": "" if fast else (_environment_fingerprint() if ok else ""),
         "detail": detail,
     }
 
@@ -246,6 +246,7 @@ def run_align(
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="WSL MFA align_hf corpus runner")
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--fast", action="store_true")
     parser.add_argument("--manifest", default="")
     parser.add_argument("--output", default="")
     parser.add_argument("--mfa-bin", dest="aligner_bin", default="mfa")
@@ -262,7 +263,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.probe:
-        payload = run_probe(args.model, args.aligner_bin)
+        payload = run_probe(args.model, args.aligner_bin, fast=bool(args.fast))
         if args.output:
             _atomic_write_json(Path(args.output), payload)
         else:

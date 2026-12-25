@@ -37,6 +37,14 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ["ai", "llm", "api", "harness", "agy", "antigravity", "codex", "deepseek", "dsh", "gemini", "openai", "模型", "翻译", "账号", "切换账号", "登录", "退出", "配额", "quota", "oauth", "安装", "向导", "wizard", "npm", "node"],
   },
   {
+    id: "external-tools",
+    section: "env",
+    sectionLabel: "环境与更新",
+    title: "外部专业工具（Aegisub / Subtitle Edit / 外部播放器）",
+    description: "自动探测或手动配置 Aegisub、Subtitle Edit 与 mpv/PotPlayer/VLC 路径",
+    keywords: ["aegisub", "subtitle edit", "potplayer", "vlc", "mpv", "播放器", "打轴", "外部工具", "精校"],
+  },
+  {
     id: "media-tools-update",
     section: "env",
     sectionLabel: "环境与更新",

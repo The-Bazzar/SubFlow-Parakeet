@@ -106,7 +106,7 @@ export function DownloadBurnSection() {
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
               <div className="text-[13.5px] font-medium text-ink">启用下载代理</div>
-              <div className="text-xs text-ink-muted">同时用于 yt-dlp 视频下载与工具在线更新</div>
+              <div className="text-xs text-ink-muted">用于视频下载与工具更新</div>
             </div>
             <Switch
               checked={isOn(vals.YTDLP_PROXY_ENABLED)}
@@ -114,33 +114,33 @@ export function DownloadBurnSection() {
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
-              <Globe className="size-4 text-ink-subtle" />
+          <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-[13.5px] font-medium text-ink whitespace-nowrap">
+              <Globe className="size-4 text-ink-subtle shrink-0" />
               <span>代理地址</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 w-full @[560px]:w-auto shrink-0">
               <Input
                 value={vals.YTDLP_PROXY || ""}
                 onChange={(e) => setKey("YTDLP_PROXY", e.target.value)}
                 placeholder="http://127.0.0.1:7897"
                 mono
-                className="w-64"
+                className="flex-1 min-w-0 @[560px]:w-64 @[560px]:flex-initial"
               />
-              <Button variant="outline" size="sm" disabled={testingProxy} onClick={() => void testProxy()}>
+              <Button variant="outline" size="sm" className="shrink-0" disabled={testingProxy} onClick={() => void testProxy()}>
                 <Wifi className="size-3.5" />
                 {testingProxy ? "测速中..." : "测试连通"}
               </Button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">yt-dlp 更新通道</span>
             <Select
               value={vals.YTDLP_UPDATE_CHANNEL || "stable"}
               onValueChange={(v) => setKey("YTDLP_UPDATE_CHANNEL", v)}
             >
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[500px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="stable">正式版 (Stable)</SelectItem>
@@ -151,13 +151,13 @@ export function DownloadBurnSection() {
             </Select>
           </div>
 
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">SponsorBlock 广告跳过</span>
             <Select
               value={vals.YTDLP_SPONSORBLOCK_MODE || "off"}
               onValueChange={(v) => setKey("YTDLP_SPONSORBLOCK_MODE", v)}
             >
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full @[500px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="off">关闭（保留原片）</SelectItem>
@@ -171,7 +171,7 @@ export function DownloadBurnSection() {
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
               <div className="text-[13.5px] font-medium text-ink">cookies.txt 凭据文件</div>
-              <div className="text-xs text-ink-muted">用于会员 / 年龄限制 / 防风控视频下载</div>
+              <div className="text-xs text-ink-muted">用于会员与防风控视频下载</div>
             </div>
             <Button
               variant="tonal"
@@ -217,7 +217,7 @@ export function DownloadBurnSection() {
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
               <div className="text-[13.5px] font-medium text-ink">稳轴转码质量系数 (PREPARE_VIDEO_CQ)</div>
-              <div className="text-xs text-ink-muted">数值越小画质越高，推荐 18~22</div>
+              <div className="text-xs text-ink-muted">数值越小画质越高（推荐 18–22）</div>
             </div>
             <Input
               value={vals.PREPARE_VIDEO_CQ || "18"}

@@ -68,6 +68,13 @@ def preview_stages(payload: PreviewStagePayload, request: Request) -> dict[str, 
 @router.post("")
 def submit_job(payload: SubmitJobPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
+    from ..config_api import validate_env_updates
+
+    if payload.env_overrides:
+        env_errors = validate_env_updates({str(k): str(v) for k, v in payload.env_overrides.items() if v is not None})
+        if env_errors:
+            summary = "；".join(f"{k}: {v}" for k, v in list(env_errors.items())[:3])
+            raise HTTPException(status_code=422, detail=f"覆盖参数无效：{summary}")
     try:
         job = st.job_manager.submit(
             payload.command,
@@ -79,7 +86,7 @@ def submit_job(payload: SubmitJobPayload, request: Request) -> dict[str, Any]:
         return {"job": job, "progress": st.job_manager.get_job_progress(str(job.get("id") or ""))}
     except (ValueError, KeyError, OSError) as exc:
         logger.warning("Invalid job submission: %s", exc)
-        raise HTTPException(status_code=400, detail="提交任务失败，请检查输入链接或参数") from exc
+        raise HTTPException(status_code=400, detail="提交任务失败，请检查输入链接、文件路径或命令参数") from exc
 
 
 @router.get("/{job_id}/progress")
@@ -133,7 +140,10 @@ def retry_job(job_id: str, request: Request) -> dict[str, Any]:
 @router.delete("/{job_id}")
 def delete_job(job_id: str, request: Request) -> dict[str, Any]:
     st = _state(request)
-    ok = st.job_manager.delete(job_id)
+    try:
+        ok = st.job_manager.delete(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="任务正在运行或停止中，请先停止后再移除") from exc
     if not ok:
-        raise HTTPException(status_code=404, detail="Job not found or currently running")
+        raise HTTPException(status_code=404, detail="任务不存在或已被移除")
     return {"deleted": True, "job_id": job_id}

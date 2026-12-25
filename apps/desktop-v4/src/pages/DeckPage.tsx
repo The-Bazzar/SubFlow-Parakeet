@@ -20,7 +20,10 @@ import { TaskQueueCard } from "./deck/TaskQueueCard";
 const STAGE_LABELS: Record<string, string> = {
   download: "下载",
   prepare: "稳轴转码",
+  extract_audio: "提取音频",
+  asr: "语音识别",
   whisper: "语音识别",
+  align: "词级对齐",
   glossary: "词表审阅",
   "glossary/source_review": "词表审阅",
   translate: "翻译断句",
@@ -32,6 +35,22 @@ const STAGE_LABELS: Record<string, string> = {
   burn: "字幕硬压",
   existing_ass: "已有字幕",
 };
+
+const HARNESS_PROVIDER_NAMES: Record<string, string> = {
+  antigravity: "Antigravity",
+  codex: "Codex",
+  deepseek: "DeepSeek",
+};
+
+function formatStageLabel(key: string): string {
+  if (STAGE_LABELS[key]) return STAGE_LABELS[key];
+  const m = /^harness\(([^)]+)\)$/i.exec(key);
+  if (m) {
+    const prov = m[1].toLowerCase();
+    return `AI Harness (${HARNESS_PROVIDER_NAMES[prov] || m[1]})`;
+  }
+  return key;
+}
 
 function buildPipelineParams(
   rawInput: string,
@@ -105,8 +124,8 @@ export function DeckPage() {
         const res = await api.previewStages(command, params, buildOverridesEnv(overrides));
         const pills = (res.stages || []).map((key) => ({
           key,
-          label: STAGE_LABELS[key] || key,
-          primary: key === "harness" || key === "translate" || key === "mfa",
+          label: formatStageLabel(key),
+          primary: key === "harness" || key.startsWith("harness(") || key === "translate" || key === "mfa",
         }));
         setStagePills(pills);
         setStageError((res.errors || []).join("；"));
@@ -181,11 +200,14 @@ export function DeckPage() {
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto flex max-w-[1060px] flex-col gap-4">
-        {/* Hero Creation Card */}
-        <Card className="p-5 flex flex-col gap-3.5">
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-4">
+        {/* Hero Creation Card (Raycast-inspired Focused Composer) */}
+        <Card className="p-5 flex flex-col gap-4 focus-within:ring-1 focus-within:ring-accent/25 transition-shadow">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-[20px] font-bold tracking-tight text-ink">开始制作</h1>
+            <div>
+              <h1 className="text-[19px] font-semibold tracking-tight text-ink">开始制作</h1>
+              <p className="mt-0.5 text-[12px] text-ink-muted">{engineLine}</p>
+            </div>
             <SegmentedControl
               id="deck-mode"
               size="sm"
@@ -243,20 +265,18 @@ export function DeckPage() {
             </div>
           )}
 
-          {/* Engine summary + Live planned stage pills */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <span className="text-xs text-ink-muted">{engineLine}</span>
-            {stagePills.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1">
-                {stagePills.map((st, idx) => (
-                  <span key={st.key} className="inline-flex items-center gap-1">
-                    {idx > 0 ? <ChevronRight className="size-3 text-ink-subtle" /> : null}
-                    <Badge tone={st.primary ? "accent" : "neutral"}>{st.label}</Badge>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
+          {/* Live planned stage flow */}
+          {stagePills.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
+              <span className="text-[11.5px] font-medium text-ink-subtle mr-1 shrink-0">预计流程</span>
+              {stagePills.map((st, idx) => (
+                <span key={st.key} className="inline-flex items-center gap-1 whitespace-nowrap">
+                  {idx > 0 ? <ChevronRight className="size-3 text-ink-subtle/70 shrink-0" /> : null}
+                  <Badge tone={st.primary ? "accent" : "neutral"}>{st.label}</Badge>
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           {stageError ? <Badge tone="danger">{stageError}</Badge> : null}
         </Card>

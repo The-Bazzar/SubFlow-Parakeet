@@ -35,6 +35,7 @@ pub struct SavedWindowPrefs {
     pub window_maximized: Option<bool>,
     pub minimize_to_tray: Option<bool>,
     pub project_dir: Option<String>,
+    pub theme: Option<String>,
 }
 
 pub struct BackendHandle {
@@ -49,7 +50,7 @@ pub struct LaunchOptions {
     pub show_info: bool,
 }
 
-fn read_saved_desktop_settings_file() -> Option<SavedWindowPrefs> {
+pub fn read_saved_desktop_settings_file() -> Option<SavedWindowPrefs> {
     #[cfg(windows)]
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
     #[cfg(not(windows))]
@@ -344,21 +345,6 @@ pub fn start_python_daemon(opts: &LaunchOptions) -> Result<BackendHandle, String
 }
 
 impl BackendHandle {
-    pub fn fetch_saved_window_prefs(&self) -> SavedWindowPrefs {
-        let url = format!("{}/api/settings", self.config.base_url);
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_millis(1500))
-            .build();
-        match agent
-            .get(&url)
-            .set("X-SubFlow-Token", &self.config.token)
-            .call()
-        {
-            Ok(resp) => resp.into_string().ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
-            Err(_) => SavedWindowPrefs::default(),
-        }
-    }
-
     pub fn persist_window_bounds(&self, width: u32, height: u32, x: i32, y: i32, maximized: bool) {
         let url = format!("{}/api/settings", self.config.base_url);
         let payload = serde_json::json!({

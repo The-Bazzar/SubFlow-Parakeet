@@ -148,7 +148,7 @@ class DownloadAndPrepareSettingsTests(unittest.TestCase):
 
             self.assertTrue(res.success, res.diagnostics)
             title_args = calls[1]
-            dl_args = calls[3]
+            dl_args = calls[2]
             for a in (title_args, dl_args):
                 self.assertIn("--proxy", a)
                 self.assertEqual(a[a.index("--proxy") + 1], "http://127.0.0.1:7890")
@@ -188,7 +188,7 @@ class DownloadAndPrepareSettingsTests(unittest.TestCase):
                 res = stages.download_video("https://example.invalid/watch?v=2", config)
 
             self.assertTrue(res.success, res.diagnostics)
-            dl_args = calls[3]
+            dl_args = calls[2]
             self.assertNotIn("--sponsorblock-remove", dl_args)
             self.assertNotIn("--sponsorblock-mark", dl_args)
 

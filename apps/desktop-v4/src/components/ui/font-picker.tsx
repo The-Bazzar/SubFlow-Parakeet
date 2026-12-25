@@ -4,6 +4,7 @@ import { Check, ChevronDown, RefreshCw, Search, Sparkles } from "lucide-react";
 import {
   BUNDLED_MONO_PRESETS,
   BUNDLED_UI_PRESETS,
+  ensureAllBundledFontPreviews,
   quoteCssFontFamily,
   type FontPreset,
 } from "@/lib/fonts";
@@ -32,6 +33,12 @@ export function FontPicker({
 }: FontPickerProps) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+
+  React.useEffect(() => {
+    if (open && kind !== "system") {
+      ensureAllBundledFontPreviews();
+    }
+  }, [open, kind]);
 
   const presets: FontPreset[] =
     kind === "system" ? [] : kind === "mono" ? BUNDLED_MONO_PRESETS : BUNDLED_UI_PRESETS;

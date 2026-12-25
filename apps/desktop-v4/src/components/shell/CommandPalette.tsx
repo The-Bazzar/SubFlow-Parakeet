@@ -73,7 +73,7 @@ export function CommandPalette() {
                 className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"
               >
                 <Clapperboard className="size-4" />
-                <span className="flex-1">字幕审校 · 视频与波形工作台</span>
+                <span className="flex-1">字幕审校 · 双语精校与外部工具联动</span>
                 <kbd className="font-mono text-[11px] text-ink-subtle">Ctrl+2</kbd>
               </Command.Item>
               <Command.Item

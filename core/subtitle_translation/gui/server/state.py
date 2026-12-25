@@ -12,7 +12,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .. import config_api
+from ...config import ProjectConfig, resolve_harness_effort, resolve_harness_model
+from .. import config_api, harness_account, probe_cache, tool_updater
 from ..harness_account import HarnessAuthManager
 from ..harness_installer import HarnessInstallManager
 from ..jobs import JobManager, default_gui_state_dir
@@ -62,6 +63,15 @@ class ServerState:
         self.health_snapshot: dict[str, Any] = {}
         self.health_loading: bool = False
         self._health_thread: threading.Thread | None = None
+        self._health_cache_age: float = float("inf")
+        self._bg_harness_refreshing: set[str] = set()
+
+        if self.persist_settings:
+            fp = probe_cache.compute_env_fingerprint(self.project_dir, self.workspace_dir)
+            cached_health, age = probe_cache.get_cached_probe("env_health", fp)
+            if isinstance(cached_health, dict) and cached_health:
+                self.health_snapshot = cached_health
+                self._health_cache_age = age
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ws_clients: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -85,6 +95,13 @@ class ServerState:
                 daemon=True,
             )
             self._bridge_thread.start()
+
+        # Pre-warm environment health probe on real desktop daemon startup (silent SWR when cache is warm)
+        if self.persist_settings:
+            if not self.health_snapshot:
+                self.trigger_health_refresh(silent=False)
+            elif self._health_cache_age > 300.0:
+                self.trigger_health_refresh(silent=True)
 
     def detach_and_shutdown(self) -> None:
         """Stop background pump and gracefully shut down JobManager."""
@@ -199,19 +216,24 @@ class ServerState:
                     payload["progress"] = prog
             self.broadcast(payload)
 
-    def trigger_health_refresh(self) -> bool:
+    def trigger_health_refresh(self, *, silent: bool = False) -> bool:
         """Run inspect_environment on a background thread and broadcast partial/final updates."""
         with self._lock:
-            if self.health_loading and self._health_thread and self._health_thread.is_alive():
+            if self._health_thread and self._health_thread.is_alive():
                 return False
-            self.health_loading = True
+            if not silent:
+                self.health_loading = True
             proj = self.project_dir
             ws = self.workspace_dir
+            persist = self.persist_settings
 
-        self.broadcast({"type": "health_loading", "loading": True})
+        if not silent:
+            self.broadcast({"type": "health_loading", "loading": True})
 
         def _worker() -> None:
             def _on_partial(partial: dict[str, Any]) -> None:
+                if silent:
+                    return
                 with self._lock:
                     self.health_snapshot = dict(partial)
                 self.broadcast({"type": "health_updated", "loading": True, "data": partial})
@@ -221,18 +243,115 @@ class ServerState:
                 with self._lock:
                     self.health_snapshot = dict(result)
                     self.health_loading = False
+                    self._health_cache_age = 0.0
+                if persist:
+                    fp = probe_cache.compute_env_fingerprint(proj, ws)
+                    probe_cache.set_cached_probe("env_health", fp, result)
                 self.broadcast({"type": "health_updated", "loading": False, "data": result})
             except (OSError, ValueError, RuntimeError) as exc:
                 logger.warning("Environment health refresh failed: %s", exc)
                 with self._lock:
                     self.health_loading = False
-                self.broadcast({"type": "health_updated", "loading": False, "error": str(exc)})
+                if not silent:
+                    self.broadcast({"type": "health_updated", "loading": False, "error": str(exc)})
 
         t = threading.Thread(target=_worker, name="v4-health-probe", daemon=True)
         with self._lock:
             self._health_thread = t
         t.start()
         return True
+
+    def get_or_refresh_harness_account(
+        self,
+        canonical: str,
+        *,
+        include_models: bool = False,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Return harness account status using SWR disk/memory cache when persistent mode is active."""
+        proj = self.project_dir
+        ws = self.workspace_dir
+        cache_key = f"harness_account:{canonical}"
+        fp = probe_cache.compute_env_fingerprint(proj, ws) if self.persist_settings else ""
+
+        if self.persist_settings and not force_refresh:
+            cached, age = probe_cache.get_cached_probe(cache_key, fp, max_age_sec=900.0)
+            if isinstance(cached, dict) and (not include_models or cached.get("_models_loaded")):
+                # Always overlay live model/effort values from .env (< 1ms)
+                try:
+                    cfg = ProjectConfig.load(proj, ws)
+                    cached["current_model"] = resolve_harness_model(cfg.values, canonical)
+                    cached["current_effort"] = resolve_harness_effort(cfg.values, canonical)
+                except OSError:
+                    pass
+                cached.pop("_models_loaded", None)
+                if age > 120.0:
+                    self._schedule_bg_harness_refresh(canonical, include_models=True)
+                return cached
+
+        info = harness_account.inspect_harness_account(
+            proj,
+            ws,
+            canonical,
+            include_models=include_models,
+            force_refresh=force_refresh,
+        )
+        if self.persist_settings:
+            to_store = dict(info)
+            to_store["_models_loaded"] = bool(include_models or info.get("models"))
+            probe_cache.set_cached_probe(cache_key, fp, to_store)
+        return info
+
+    def _schedule_bg_harness_refresh(self, canonical: str, *, include_models: bool = True) -> None:
+        with self._lock:
+            if canonical in self._bg_harness_refreshing:
+                return
+            self._bg_harness_refreshing.add(canonical)
+            proj = self.project_dir
+            ws = self.workspace_dir
+            persist = self.persist_settings
+
+        def _worker() -> None:
+            try:
+                info = harness_account.inspect_harness_account(
+                    proj,
+                    ws,
+                    canonical,
+                    include_models=include_models,
+                    force_refresh=True,
+                )
+                if persist:
+                    fp = probe_cache.compute_env_fingerprint(proj, ws)
+                    to_store = dict(info)
+                    to_store["_models_loaded"] = bool(include_models or info.get("models"))
+                    probe_cache.set_cached_probe(f"harness_account:{canonical}", fp, to_store)
+                info["auth_session"] = self.harness_auth.get_session(canonical)
+                self.broadcast({"type": "harness_account_updated", "provider": canonical, "account": info})
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.debug("Background harness refresh failed for %s: %s", canonical, exc)
+            finally:
+                with self._lock:
+                    self._bg_harness_refreshing.discard(canonical)
+
+        threading.Thread(target=_worker, name=f"v4-harness-swr-{canonical}", daemon=True).start()
+
+    def get_or_refresh_local_tools(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """Return local media tools list using SWR cache in persistent mode."""
+        proj = self.project_dir
+        ws = self.workspace_dir
+        fp = probe_cache.compute_env_fingerprint(proj, ws) if self.persist_settings else ""
+        if self.persist_settings and not force_refresh:
+            cached, _age = probe_cache.get_cached_probe("local_tools", fp, max_age_sec=300.0)
+            if isinstance(cached, list) and cached:
+                return cached
+        tools = tool_updater.inspect_local_tools(proj, ws)
+        if self.persist_settings:
+            probe_cache.set_cached_probe("local_tools", fp, tools)
+        return tools
+
+    def invalidate_caches(self, *prefixes: str) -> None:
+        if self.persist_settings:
+            probe_cache.invalidate_probe_cache(*prefixes)
 
     def settings_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -267,6 +386,12 @@ class ServerState:
                 self.settings.minimize_to_tray = bool(patch["minimize_to_tray"])
             if "auto_scroll_logs" in patch:
                 self.settings.auto_scroll_logs = bool(patch["auto_scroll_logs"])
+            if "aegisub_path" in patch:
+                self.settings.aegisub_path = str(patch["aegisub_path"] or "").strip()
+            if "subtitle_edit_path" in patch:
+                self.settings.subtitle_edit_path = str(patch["subtitle_edit_path"] or "").strip()
+            if "external_player_path" in patch:
+                self.settings.external_player_path = str(patch["external_player_path"] or "").strip()
             if "window_width" in patch and patch["window_width"]:
                 self.settings.window_width = max(860, int(patch["window_width"]))
             if "window_height" in patch and patch["window_height"]:

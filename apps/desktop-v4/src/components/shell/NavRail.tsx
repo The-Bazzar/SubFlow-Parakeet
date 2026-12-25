@@ -102,7 +102,7 @@ export function NavRail() {
   return (
     <aside
       style={{ width: expanded ? 196 : 58 }}
-      className="flex h-full shrink-0 flex-col justify-between border-r border-line bg-canvas/70 px-2 py-2.5 overflow-hidden select-none transition-[width] duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
+      className="flex h-full shrink-0 flex-col justify-between border-r border-line bg-chrome px-2 py-2.5 overflow-hidden select-none transition-[width] duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
     >
       <div className="flex flex-col gap-1">
         <div className="mb-1 flex items-center justify-between px-1">

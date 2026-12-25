@@ -937,12 +937,22 @@ def inspect_environment(
     }
 
     def _probe_tools() -> tuple[str, dict[str, Any]]:
-        return "tools", {
-            "ffmpeg": _probe_binary_version(ffmpeg_path, ["-version"]),
-            "ffprobe": _probe_binary_version(ffprobe_path, ["-version"]),
-            "yt_dlp": _probe_binary_version(ytdlp_path, ["--version"]),
-            "mpv": _probe_binary_version(mpv_path, ["--version"]),
-        }
+        specs = (
+            ("ffmpeg", ffmpeg_path, ["-version"]),
+            ("ffprobe", ffprobe_path, ["-version"]),
+            ("yt_dlp", ytdlp_path, ["--version"]),
+            ("mpv", mpv_path, ["--version"]),
+        )
+        out: dict[str, Any] = {}
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="env-tool") as tpool:
+            futs = {tpool.submit(_probe_binary_version, p, args): name for name, p, args in specs}
+            for fut in as_completed(futs):
+                name = futs[fut]
+                try:
+                    out[name] = fut.result()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    out[name] = {"ok": False, "path": None, "version": None, "detail": str(exc)}
+        return "tools", out
 
     def _probe_gpu() -> tuple[str, dict[str, Any]]:
         nvidia_bin = shutil.which("nvidia-smi")
@@ -1007,7 +1017,7 @@ def inspect_environment(
         try:
             from ..mfa import MFA_WSL_HF_PROFILE, MfaRuntime
 
-            runtime = MfaRuntime.for_project(project_root, config.values)
+            runtime = MfaRuntime.for_project(project_root, config.values, fast=True)
             mfa_status["ready"] = True
             mfa_status["profile"] = getattr(runtime, "profile", None)
             mfa_status["version"] = getattr(runtime, "version", None)

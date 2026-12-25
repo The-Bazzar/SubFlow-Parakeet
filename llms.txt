@@ -1,6 +1,6 @@
 # SubFlow Parakeet
 
-> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v4 Tauri 2 + React 19 + FastAPI). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, NLE waveform review, and HDR-safe hardsub burning.
+> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v4 Tauri 2 + React 19 + FastAPI). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, bilingual text QC with Aegisub handoff, and HDR-safe hardsub burning.
 
 ## For AI Agents
 
@@ -53,9 +53,9 @@ subtitle-translation setup-mfa                                        # Install 
 
 ## Desktop Workbench (v4 Tauri 2)
 
-- Windows releases publish three assets: `SubFlow-Parakeet-v4.0.0-windows.zip` (run `install.bat` once to initialize `.venv`), `SubFlow-Parakeet-4.0.0-x64-setup.exe` (NSIS per-user installer), and `SubFlowParakeet-v4.exe` (single-file portable binary).
+- Windows releases publish three assets: `SubFlow-Parakeet-v*-windows.zip` (run `install.bat` once to initialize `.venv`), `SubFlow-Parakeet-*-x64-setup.exe` (NSIS per-user installer), and `SubFlowParakeet-v4.exe` (single-file portable binary).
 - Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Tauri 2 + Vite HMR) or `.\scripts\dev_v4.ps1 -Shell electron`.
-- Build release binaries: `.\scripts\build_v4_tauri.ps1` (outputs `dist/SubFlowParakeet-v4.exe` and `dist/SubFlow-Parakeet-4.0.0-x64-setup.exe`).
+- Build release binaries: `.\scripts\build_v4_tauri.ps1` (outputs `dist/SubFlowParakeet-v4.exe` and `dist/SubFlow-Parakeet-<version>-x64-setup.exe`).
 - Maintenance CLI flags on `SubFlowParakeet-v4.exe`: `--info`, `--project-dir <DIR>`, `--workspace <DIR>`.
 
 ## Configuration Templates

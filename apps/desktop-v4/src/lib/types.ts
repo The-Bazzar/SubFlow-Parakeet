@@ -19,12 +19,33 @@ export interface DesktopSettings {
   ui_zoom: number;
   minimize_to_tray: boolean;
   auto_scroll_logs: boolean;
+  aegisub_path?: string;
+  subtitle_edit_path?: string;
+  external_player_path?: string;
   window_width: number;
   window_height: number;
   window_x: number | null;
   window_y: number | null;
   window_maximized: boolean;
   windows_accent?: string | null;
+}
+
+export interface ExternalToolStatus {
+  id: "aegisub" | "subtitle_edit" | "player" | string;
+  name: string;
+  installed: boolean;
+  executable?: string | null;
+  detectedLabel: string;
+  source: "configured" | "detected" | "system_default" | "missing" | string;
+  supportsSeek: boolean;
+  downloadUrl: string;
+}
+
+export interface LaunchToolResult {
+  ok: boolean;
+  toolLabel: string;
+  sought: boolean;
+  message: string;
 }
 
 export interface LocalFontEntry {
@@ -142,6 +163,7 @@ export interface SplitEventItem {
   en: string;
   zh: string;
   display_en?: string;
+  has_display_en?: boolean;
   coarse?: boolean;
   timing_quality?: string;
 }
@@ -166,6 +188,10 @@ export interface SubtitleDocument {
   source_lang: string;
   target_lang: string;
   videos?: ProjectVideoItem[];
+  ass_path?: string | null;
+  json_mtime?: number | null;
+  ass_mtime?: number | null;
+  ass_modified_externally?: boolean;
   segments: SubtitleSegment[];
   ass_styles?: { styles?: Record<string, Record<string, unknown>> };
 }
@@ -177,14 +203,6 @@ export interface ArtifactDocument {
   sha256: string;
   writable: boolean;
   exists?: boolean;
-}
-
-export interface WaveformPeaksResponse {
-  path: string;
-  duration: number;
-  buckets: number;
-  peaks: number[];
-  cached: boolean;
 }
 
 export interface EnvFieldSchema {

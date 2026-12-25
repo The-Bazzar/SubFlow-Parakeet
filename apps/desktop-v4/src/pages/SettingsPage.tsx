@@ -16,13 +16,26 @@ import { SETTINGS_SEARCH_INDEX } from "@/lib/settingsIndex";
 import type { EnvFieldSchema, SettingsSection } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { AppearanceSection } from "./settings/AppearanceSection";
-import { AssStudioSection } from "./settings/AssStudioSection";
-import { CommonSettingsSection } from "./settings/CommonSettingsSection";
-import { ConfigFilesSection } from "./settings/ConfigFilesSection";
-import { DownloadBurnSection } from "./settings/DownloadBurnSection";
-import { EnvParamsSection } from "./settings/EnvParamsSection";
 import { EnvironmentSection } from "./settings/EnvironmentSection";
+
+const AppearanceSection = React.lazy(() =>
+  import("./settings/AppearanceSection").then((m) => ({ default: m.AppearanceSection }))
+);
+const AssStudioSection = React.lazy(() =>
+  import("./settings/AssStudioSection").then((m) => ({ default: m.AssStudioSection }))
+);
+const CommonSettingsSection = React.lazy(() =>
+  import("./settings/CommonSettingsSection").then((m) => ({ default: m.CommonSettingsSection }))
+);
+const ConfigFilesSection = React.lazy(() =>
+  import("./settings/ConfigFilesSection").then((m) => ({ default: m.ConfigFilesSection }))
+);
+const DownloadBurnSection = React.lazy(() =>
+  import("./settings/DownloadBurnSection").then((m) => ({ default: m.DownloadBurnSection }))
+);
+const EnvParamsSection = React.lazy(() =>
+  import("./settings/EnvParamsSection").then((m) => ({ default: m.EnvParamsSection }))
+);
 
 type NormalizedSection = Exclude<SettingsSection, "advanced">;
 
@@ -37,23 +50,23 @@ const NAV_GROUPS: { group: string; items: NavItem[] }[] = [
   {
     group: "工作台与引擎",
     items: [
-      { key: "env", label: "环境与更新", subtitle: "工作目录、ASR/MFA/GPU、AI 模型与媒体工具更新", icon: Cpu },
-      { key: "download", label: "下载与压制", subtitle: "yt-dlp 代理、cookies 凭据与硬压编码参数", icon: Download },
-      { key: "common", label: "常用设置", subtitle: "语音识别路由、切窗时长与双语导出开关", icon: Sliders },
+      { key: "env", label: "环境与更新", subtitle: "工作目录、ASR/MFA、AI 引擎与外部工具", icon: Cpu },
+      { key: "download", label: "下载与压制", subtitle: "下载代理、cookies 与硬压编码", icon: Download },
+      { key: "common", label: "常用设置", subtitle: "语音识别、翻译与字幕导出选项", icon: Sliders },
     ],
   },
   {
     group: "视觉与排版",
     items: [
-      { key: "styles", label: "字幕样式", subtitle: "16:9 实时预览与 template.ass 双语成片预设", icon: Subtitles },
-      { key: "appearance", label: "外观与字体", subtitle: "浅深主题、强调色、双源字体与矢量缩放", icon: Palette },
+      { key: "styles", label: "字幕样式", subtitle: "16:9 预览与 template.ass 样式", icon: Subtitles },
+      { key: "appearance", label: "外观与字体", subtitle: "主题、强调色、字体与缩放", icon: Palette },
     ],
   },
   {
     group: "高级与配置文件",
     items: [
-      { key: "env_all", label: "全部 .env 参数", subtitle: "可视化全量参数表、差异标记与原始文本编辑", icon: SlidersHorizontal },
-      { key: "config_files", label: "提示词与配置文件", subtitle: "providers.json / cookies.txt / 提示词双栏对照编辑", icon: FileCode2 },
+      { key: "env_all", label: "全部 .env 参数", subtitle: "全量参数表单与原始文本编辑", icon: SlidersHorizontal },
+      { key: "config_files", label: "提示词与配置文件", subtitle: "providers.json / cookies.txt 与提示词", icon: FileCode2 },
     ],
   },
 ];
@@ -76,22 +89,37 @@ export function SettingsPage() {
   const activeMeta = ALL_ITEMS.find((i) => i.key === section) || ALL_ITEMS[0];
   const isFullHeight = section === "env_all" || section === "config_files";
 
-  // Preload lightweight .env schema index once so global settings search covers every key
+  // Preload lightweight .env schema index during idle time (or immediately when searching)
   React.useEffect(() => {
     if (!api || envFieldsIndex.length > 0) return;
-    void api
-      .getEnvConfig()
-      .then((res) => {
-        const flat: { group: string; field: EnvFieldSchema }[] = [];
-        for (const g of res.groups || []) {
-          for (const f of g.fields || []) {
-            flat.push({ group: g.title, field: f });
+    let cancelled = false;
+    const loadIndex = () => {
+      void api
+        .getEnvConfig()
+        .then((res) => {
+          if (cancelled) return;
+          const flat: { group: string; field: EnvFieldSchema }[] = [];
+          for (const g of res.groups || []) {
+            for (const f of g.fields || []) {
+              flat.push({ group: g.title, field: f });
+            }
           }
-        }
-        setEnvFieldsIndex(flat);
-      })
-      .catch(() => {});
-  }, [api, envFieldsIndex.length]);
+          setEnvFieldsIndex(flat);
+        })
+        .catch(() => {});
+    };
+    if (globalQuery.trim()) {
+      loadIndex();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setTimeout(loadIndex, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, envFieldsIndex.length, globalQuery]);
 
   // Ctrl+F focuses global settings search when on Settings page (unless inside CodeMirror)
   React.useEffect(() => {
@@ -155,7 +183,7 @@ export function SettingsPage() {
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
       {/* Linear / Obsidian-style Left Settings Sidebar */}
-      <aside className="flex w-[228px] shrink-0 flex-col border-r border-line bg-canvas/60 overflow-hidden">
+      <aside className="flex w-[208px] shrink-0 flex-col border-r border-line bg-canvas/60 overflow-hidden">
         <div className="flex flex-col gap-2.5 border-b border-line px-3.5 py-3.5 shrink-0">
           <div className="flex items-center justify-between">
             <h1 className="text-[16px] font-bold tracking-tight text-ink">设置</h1>
@@ -296,8 +324,8 @@ export function SettingsPage() {
         <div
           className={
             isFullHeight
-              ? "min-h-0 flex-1 overflow-hidden px-6 py-4"
-              : "min-h-0 flex-1 overflow-y-auto px-6 py-5"
+              ? "@container min-h-0 flex-1 overflow-hidden px-5 py-4"
+              : "@container min-h-0 flex-1 overflow-y-auto px-5 py-5"
           }
         >
           <div
@@ -311,12 +339,18 @@ export function SettingsPage() {
             }
           >
             {section === "env" ? <EnvironmentSection /> : null}
-            {section === "download" ? <DownloadBurnSection /> : null}
-            {section === "common" ? <CommonSettingsSection /> : null}
-            {section === "styles" ? <AssStudioSection /> : null}
-            {section === "appearance" ? <AppearanceSection /> : null}
-            {section === "env_all" ? <EnvParamsSection /> : null}
-            {section === "config_files" ? <ConfigFilesSection /> : null}
+            <React.Suspense
+              fallback={
+                <div className="py-12 text-center text-xs text-ink-subtle">正在加载设置分区...</div>
+              }
+            >
+              {section === "download" ? <DownloadBurnSection /> : null}
+              {section === "common" ? <CommonSettingsSection /> : null}
+              {section === "styles" ? <AssStudioSection /> : null}
+              {section === "appearance" ? <AppearanceSection /> : null}
+              {section === "env_all" ? <EnvParamsSection /> : null}
+              {section === "config_files" ? <ConfigFilesSection /> : null}
+            </React.Suspense>
           </div>
         </div>
       </div>

@@ -34,5 +34,34 @@ export default defineConfig({
     emptyOutDir: true,
     target: "chrome130",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("@codemirror") || id.includes("@lezer") || id.includes("/codemirror/")) {
+            return "vendor-codemirror";
+          }
+          if (
+            id.includes("react-markdown") ||
+            id.includes("remark-") ||
+            id.includes("micromark") ||
+            id.includes("mdast") ||
+            id.includes("hast") ||
+            id.includes("unist") ||
+            id.includes("unified")
+          ) {
+            return "vendor-markdown";
+          }
+          if (id.includes("framer-motion")) return "vendor-motion";
+          if (id.includes("@radix-ui") || id.includes("cmdk") || id.includes("sonner")) {
+            return "vendor-radix";
+          }
+          if (id.includes("lucide-react")) return "vendor-icons";
+          if (id.includes("react-dom") || id.includes("/react/") || id.includes("scheduler") || id.includes("zustand")) {
+            return "vendor-react";
+          }
+        },
+      },
+    },
   },
 });

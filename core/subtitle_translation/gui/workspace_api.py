@@ -125,6 +125,7 @@ def _classify_project_dir(
 ) -> dict[str, Any] | None:
     if not directory.is_dir():
         return None
+    dir_resolved = str(directory.resolve())
     beautified_jsons: list[str] = []
     asr_jsons: list[str] = []
     videos: list[dict[str, Any]] = []
@@ -139,25 +140,33 @@ def _classify_project_dir(
     thumbnail: str | None = None
     has_info_json = False
     has_stage_cache_json = False
+    has_asr_work = False
     latest_mtime = 0.0
 
     try:
-        children = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+        with os.scandir(dir_resolved) as it:
+            entries = sorted(it, key=lambda e: e.name.lower())
     except OSError:
         return None
 
-    for child in children:
-        if not child.is_file():
+    for entry in entries:
+        name = entry.name
+        if name == ".asr_work":
+            try:
+                has_asr_work = entry.is_dir()
+            except OSError:
+                has_asr_work = False
             continue
-        name = child.name
-        lower = name.lower()
         try:
-            st = child.stat()
+            if not entry.is_file():
+                continue
+            st = entry.stat()
             latest_mtime = max(latest_mtime, st.st_mtime)
         except OSError:
             continue
 
-        resolved = str(child.resolve())
+        lower = name.lower()
+        resolved = os.path.join(dir_resolved, name)
         if lower == "glossary.md":
             glossary = resolved
         elif lower == "subtitle-translation.log":
@@ -192,32 +201,49 @@ def _classify_project_dir(
             srt_files.append(resolved)
         elif lower.endswith(".description"):
             descriptions.append(resolved)
-        elif child.suffix.lower() in VIDEO_EXTS:
-            role = "original" if ".original." in lower else ("burned" if "burned" in lower else "edit")
-            videos.append({
-                "name": name,
-                "path": resolved,
-                "ext": child.suffix.lower(),
-                "size": st.st_size,
-                "role": role,
-            })
-        elif child.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and thumbnail is None:
-            thumbnail = resolved
+        else:
+            _, ext = os.path.splitext(lower)
+            if ext in VIDEO_EXTS:
+                role = "original" if ".original." in lower else ("burned" if "burned" in lower else "edit")
+                videos.append({
+                    "name": name,
+                    "path": resolved,
+                    "ext": ext,
+                    "size": st.st_size,
+                    "role": role,
+                })
+            elif ext in {".png", ".jpg", ".jpeg", ".webp"} and thumbnail is None:
+                thumbnail = resolved
 
-    asr_work_dir = directory / ".asr_work"
-    has_asr_work = asr_work_dir.is_dir()
     harness_traces: list[str] = []
-    harness_jobs_dir = asr_work_dir / "harness_jobs"
-    if harness_jobs_dir.is_dir():
-        try:
-            candidates = sorted(
-                harness_jobs_dir.glob("*/*/trace_*.md"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            harness_traces = [str(p.resolve()) for p in candidates[:10] if p.is_file()]
-        except OSError:
-            harness_traces = []
+    if has_asr_work:
+        harness_jobs_path = os.path.join(dir_resolved, ".asr_work", "harness_jobs")
+        if os.path.isdir(harness_jobs_path):
+            trace_hits: list[tuple[float, str]] = []
+            try:
+                with os.scandir(harness_jobs_path) as job_it:
+                    for job_entry in job_it:
+                        if not job_entry.is_dir():
+                            continue
+                        try:
+                            with os.scandir(job_entry.path) as run_it:
+                                for run_entry in run_it:
+                                    if not run_entry.is_dir():
+                                        continue
+                                    try:
+                                        with os.scandir(run_entry.path) as f_it:
+                                            for f_entry in f_it:
+                                                fn = f_entry.name
+                                                if fn.startswith("trace_") and fn.endswith(".md") and f_entry.is_file():
+                                                    trace_hits.append((f_entry.stat().st_mtime, f_entry.path))
+                                    except OSError:
+                                        continue
+                        except OSError:
+                            continue
+                trace_hits.sort(key=lambda item: item[0], reverse=True)
+                harness_traces = [path for _, path in trace_hits[:10]]
+            except OSError:
+                harness_traces = []
 
     has_core_pipeline_artifact = any((
         beautified_jsons,
@@ -617,11 +643,16 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
             is_coarse = ev_timing_status == "coarse" or ev_quality == "coarse" or seg_quality == "coarse"
             if is_coarse:
                 stats["coarse_count"] += 1
+            raw_en = str(ev.get("en") or "")
+            raw_display_en = str(ev.get("display_en") or "").strip()
+            effective_display_en = raw_display_en or raw_en
             events_out.append({
                 "id": str(ev.get("id") or f"{seg_id}:{ev_idx}"),
                 "start": ev.get("start"),
                 "end": ev.get("end"),
-                "en": str(ev.get("en") or ""),
+                "en": raw_en,
+                "display_en": effective_display_en,
+                "has_display_en": bool(raw_display_en and raw_display_en != raw_en.strip()),
                 "zh": str(ev.get("zh") or ""),
                 "timing_status": ev_timing_status,
                 "timing_quality": ev_quality,
@@ -643,6 +674,11 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
 
     project_info = _classify_project_dir(target.parent, is_workspace_root=False, only_standard=False)
     sibling_videos = project_info["artifacts"]["videos"] if project_info else []
+    ass_files = project_info["artifacts"]["ass_files"] if project_info else []
+    primary_ass_path = _find_primary_bilingual_ass(target, source_lang, target_lang, ass_files)
+    json_mtime = float(target.stat().st_mtime)
+    ass_mtime = float(primary_ass_path.stat().st_mtime) if primary_ass_path and primary_ass_path.is_file() else None
+    ass_modified_externally = bool(ass_mtime is not None and ass_mtime > json_mtime + 1.5)
     template_path = _resolve_template_path(project_root)
 
     return {
@@ -656,8 +692,83 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
         "stats": stats,
         "segments": segments_out,
         "videos": sibling_videos,
+        "ass_path": str(primary_ass_path) if primary_ass_path else None,
+        "json_mtime": round(json_mtime, 3),
+        "ass_mtime": round(ass_mtime, 3) if ass_mtime is not None else None,
+        "ass_modified_externally": ass_modified_externally,
         "ass_styles": parse_ass_styles(template_path),
     }
+
+
+def _find_primary_bilingual_ass(
+    subtitle_json: Path,
+    source_lang: str,
+    target_lang: str,
+    ass_files: list[str],
+) -> Path | None:
+    stem = subtitle_json.name
+    if stem.lower().endswith(".beautified.json"):
+        base = stem[: -len(".beautified.json")]
+    else:
+        base = subtitle_json.stem
+    preferred_name = f"{base}.{source_lang}-{target_lang}.ass".lower()
+    for raw in ass_files:
+        p = Path(raw)
+        if p.name.lower() == preferred_name and p.is_file():
+            return p.resolve()
+    for raw in ass_files:
+        p = Path(raw)
+        if f".{source_lang}-{target_lang}.ass" in p.name.lower() and p.is_file():
+            return p.resolve()
+    for raw in ass_files:
+        p = Path(raw)
+        if p.is_file():
+            return p.resolve()
+    return None
+
+
+def validate_subtitle_patches(segments_patch: Any) -> list[str]:
+    """Return user-facing validation errors for subtitle patches without exposing internals."""
+    if not isinstance(segments_patch, list):
+        return ["segments_patch 必须是数组"]
+    errors: list[str] = []
+    for entry in segments_patch:
+        if not isinstance(entry, dict) or type(entry.get("id")) is not int:
+            errors.append("每个句段补丁必须包含整数 id")
+            continue
+        seg_id = entry["id"]
+        if "translation" in entry:
+            trans = entry["translation"]
+            if not isinstance(trans, str) or not trans.strip():
+                errors.append(f"句段 #{seg_id} 的整句译文不能为空")
+        if "split_events" in entry:
+            evs = entry["split_events"]
+            if not isinstance(evs, list):
+                errors.append(f"句段 #{seg_id} 的 split_events 必须是数组")
+                continue
+            for ev in evs:
+                if not isinstance(ev, dict) or not isinstance(ev.get("id"), str):
+                    errors.append(f"句段 #{seg_id} 存在缺少 id 的字幕事件")
+                    continue
+                ev_id = ev["id"]
+                if "zh" in ev:
+                    if not isinstance(ev["zh"], str) or not ev["zh"].strip():
+                        errors.append(f"字幕事件 {ev_id} 的目标译文不能为空")
+                if "display_en" in ev and ev["display_en"] is not None:
+                    if not isinstance(ev["display_en"], str):
+                        errors.append(f"字幕事件 {ev_id} 的英文展示文本必须是字符串")
+                if "start" in ev and "end" in ev:
+                    try:
+                        s_val = float(ev["start"])
+                        e_val = float(ev["end"])
+                    except (TypeError, ValueError):
+                        errors.append(f"字幕事件 {ev_id} 的起止时间格式无效")
+                        continue
+                    if not (math.isfinite(s_val) and math.isfinite(e_val) and 0.0 <= s_val < e_val):
+                        errors.append(f"字幕事件 {ev_id} 的起止时间无效 ({s_val:.3f} -> {e_val:.3f})")
+        if len(errors) >= 5:
+            break
+    return errors
 
 
 def save_subtitle_document(
@@ -732,6 +843,15 @@ def save_subtitle_document(
                     if cleaned_zh != event.zh:
                         event.zh = cleaned_zh
                         ev_changed = True
+                if "display_en" in ev_patch and ev_patch["display_en"] is not None:
+                    new_display_en = ev_patch["display_en"]
+                    if not isinstance(new_display_en, str):
+                        raise ValueError(f"字幕事件 {event.id} 的英文展示文本必须是字符串")
+                    cleaned_en = new_display_en.strip()
+                    normalized_en = "" if (not cleaned_en or cleaned_en == event.en.strip()) else cleaned_en
+                    if normalized_en != (event.display_en or ""):
+                        event.display_en = normalized_en
+                        ev_changed = True
                 if "start" in ev_patch or "end" in ev_patch:
                     new_start = float(ev_patch.get("start", event.start if event.start is not None else 0.0))
                     new_end = float(ev_patch.get("end", event.end if event.end is not None else 0.0))
@@ -768,7 +888,12 @@ def save_subtitle_document(
     exported_files: list[str] = []
     if reexport:
         import translate_srt as t
+        from ..stages import _ffprobe_path
 
+        project_info = _classify_project_dir(target.parent, is_workspace_root=False, only_standard=False)
+        primary_video = str((project_info or {}).get("primary_video") or "")
+        ffmpeg_bin = config.resolve_tool("FFMPEG_PATH_WIN" if os.name == "nt" else "FFMPEG_PATH_LINUX", "ffmpeg") or "ffmpeg"
+        ffprobe_bin = _ffprobe_path(ffmpeg_bin)
         local_template = _resolve_template_path(project_root)
         if local_template is not None:
             t.load_template(str(local_template))
@@ -782,6 +907,8 @@ def save_subtitle_document(
                 ctx,
                 str(local_template),
                 env=config.values,
+                video_path=primary_video,
+                ffprobe_path=ffprobe_bin,
             )
         else:
             resource = importlib.resources.files("subtitle_translation").joinpath("examples", "template.ass.example")
@@ -797,6 +924,8 @@ def save_subtitle_document(
                     ctx,
                     str(fallback_template),
                     env=config.values,
+                    video_path=primary_video,
+                    ffprobe_path=ffprobe_bin,
                 )
         exported_files = [str(Path(getattr(ctx, field)).resolve()) for field in pr.EXPORT_FIELDS]
     else:
@@ -805,6 +934,11 @@ def save_subtitle_document(
             row["translation"] = segment.translation
             for event_dict, event_obj in zip(row["split_events"], segment.split_events):
                 event_dict["zh"] = event_obj.zh
+                cleaned_display_en = str(getattr(event_obj, "display_en", "") or "").strip()
+                if cleaned_display_en and cleaned_display_en != str(event_obj.en or "").strip():
+                    event_dict["display_en"] = cleaned_display_en
+                else:
+                    event_dict.pop("display_en", None)
         updated.pop("word_segments", None)
         updated["subtitle_languages"] = {
             **updated.get("subtitle_languages", {}),
@@ -1003,10 +1137,16 @@ def open_in_file_manager(path: Path) -> None:
     target = Path(path).expanduser().resolve()
     if not target.exists():
         raise FileNotFoundError(f"路径不存在: {target}")
-    folder = target if target.is_dir() else target.parent
     if os.name == "nt":
-        os.startfile(str(folder))  # type: ignore[attr-defined]
+        if target.is_file():
+            subprocess.Popen(["explorer.exe", f"/select,{target}"])
+        else:
+            os.startfile(str(target))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(folder)])
+        if target.is_file():
+            subprocess.Popen(["open", "-R", str(target)])
+        else:
+            subprocess.Popen(["open", str(target)])
     else:
+        folder = target if target.is_dir() else target.parent
         subprocess.Popen(["xdg-open", str(folder)])

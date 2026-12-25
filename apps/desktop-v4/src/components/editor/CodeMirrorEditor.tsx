@@ -272,31 +272,35 @@ export function CodeMirrorEditor({
   }, [readOnly, roComp]);
 
   return (
-    <div className={cn("flex h-full flex-col overflow-hidden rounded-xl border border-line bg-surface", className)}>
+    <div className={cn("@container flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface", className)}>
       {showToolbar ? (
-        <div className="flex h-8 shrink-0 items-center justify-between border-b border-line bg-canvas/70 px-2.5 text-[11.5px] text-ink-muted select-none">
-          <div className="flex items-center gap-1">
+        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-line bg-canvas/70 px-2.5 text-[11.5px] text-ink-muted select-none overflow-hidden">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              title="查找 / 替换 (Ctrl+F)"
+              aria-label="查找或替换"
               onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
-              className="inline-flex h-6 items-center gap-1 rounded px-2 hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
+              className="inline-flex h-6 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
             >
-              <Search className="size-3" />
-              <span>查找 / 替换</span>
+              <Search className="size-3 shrink-0" />
+              <span className="hidden @[310px]:inline">查找 / 替换</span>
             </button>
             <button
               type="button"
+              title="切换自动换行"
+              aria-label="切换自动换行"
               onClick={() => setSoftWrap((w) => !w)}
               className={cn(
-                "inline-flex h-6 items-center gap-1 rounded px-2 transition-colors cursor-pointer",
+                "inline-flex h-6 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 transition-colors cursor-pointer",
                 softWrap ? "bg-accent-soft text-accent-ink" : "hover:bg-subtle hover:text-ink"
               )}
             >
-              <WrapText className="size-3" />
-              <span>自动换行</span>
+              <WrapText className="size-3 shrink-0" />
+              <span className="hidden @[310px]:inline">自动换行</span>
             </button>
           </div>
-          <span className="font-mono text-[11px] tabular-nums text-ink-subtle">
+          <span className="truncate font-mono text-[11px] tabular-nums text-ink-subtle whitespace-nowrap">
             {readOnly ? "只读 · " : ""}行 {cursorInfo.line}/{cursorInfo.lines} · 列 {cursorInfo.col}
           </span>
         </div>

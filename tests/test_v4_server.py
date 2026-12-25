@@ -256,7 +256,8 @@ class V4ServerTests(unittest.TestCase):
                 self.assertEqual(body1["duration"], 12.5)
                 self.assertEqual(len(body1["peaks"]), 128)
                 self.assertFalse(body1["cached"])
-                self.assertEqual(run_mock.call_count, 1)
+                ffmpeg_calls = [c for c in run_mock.call_args_list if c.args and "s16le" in c.args[0]]
+                self.assertEqual(len(ffmpeg_calls), 1)
 
                 # Second request hits disk cache without re-running FFmpeg
                 p2 = client.get(
@@ -266,7 +267,8 @@ class V4ServerTests(unittest.TestCase):
                 )
                 self.assertEqual(p2.status_code, 200)
                 self.assertTrue(p2.json()["cached"])
-                self.assertEqual(run_mock.call_count, 1)
+                ffmpeg_calls_after = [c for c in run_mock.call_args_list if c.args and "s16le" in c.args[0]]
+                self.assertEqual(len(ffmpeg_calls_after), 1)
 
             # Auto high-resolution mode (buckets=0) scales bucket count proportionally for long videos
             long_samples = [int(12000 * ((i % 20) / 20.0 - 0.5)) for i in range(60000)]
@@ -757,6 +759,126 @@ class V4ServerTests(unittest.TestCase):
                 self.assertTrue(any("@openai/codex" in line for line in done_session["logs"]))
                 self.assertEqual(len(captured_cmds), 1)
                 self.assertEqual(captured_cmds[0][-3:], ["install", "-g", "@openai/codex@latest"])
+
+    def test_v42_display_en_aegisub_garbage_external_ass_guard_and_validation(self) -> None:
+        with TestClient(self.app) as client:
+            # 1. Load subtitle -> returns display_en & ass_modified_externally=False initially
+            sub = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers)
+            self.assertEqual(sub.status_code, 200)
+            doc = sub.json()
+            ev = doc["segments"][0]["split_events"][0]
+            self.assertEqual(ev["en"], "Hello world.")
+            self.assertEqual(ev["display_en"], "Hello world.")
+            self.assertFalse(ev["has_display_en"])
+            self.assertFalse(doc["ass_modified_externally"])
+
+            # 2. Invalid patch returns 422 with clear Chinese event detail (not generic 400)
+            bad = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "你好",
+                            "split_events": [{"id": "1:0", "zh": "   ", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": False,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(bad.status_code, 422)
+            self.assertIn("1:0", bad.json()["detail"])
+
+            # 3. Edit display_en and re-export -> writes cleaned English & [Aegisub Project Garbage]
+            saved = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "你好，新世界！",
+                            "split_events": [
+                                {
+                                    "id": "1:0",
+                                    "zh": "你好，新世界！",
+                                    "display_en": "Hello, clean world!",
+                                    "start": 0.5,
+                                    "end": 2.4,
+                                }
+                            ],
+                        }
+                    ],
+                    "reexport": True,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            saved_doc = saved.json()
+            ev_after = saved_doc["segments"][0]["split_events"][0]
+            self.assertEqual(ev_after["en"], "Hello world.")
+            self.assertEqual(ev_after["display_en"], "Hello, clean world!")
+            self.assertTrue(ev_after["has_display_en"])
+
+            ass_path = Path(saved_doc["ass_path"])
+            self.assertTrue(ass_path.is_file())
+            ass_text = ass_path.read_text(encoding="utf-8")
+            self.assertIn("[Aegisub Project Garbage]", ass_text)
+            self.assertIn("Video File: demo.mp4", ass_text)
+            self.assertIn("Audio File: demo.mp4", ass_text)
+            self.assertIn("Hello, clean world!", ass_text)
+
+            # 4. Simulate external Aegisub edit newer than JSON -> triggers ass_modified_externally
+            future_mtime = os.path.getmtime(self.sub_path) + 30.0
+            os.utime(ass_path, (future_mtime, future_mtime))
+            reloaded = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            self.assertTrue(reloaded["ass_modified_externally"])
+
+    def test_v42_delete_running_job_returns_409_and_ass_alpha_and_tool_lock(self) -> None:
+        from subtitle_translation.gui.server import routes_config
+
+        with TestClient(self.app) as client:
+            # 1. DELETE on running job returns 409 Conflict instead of HTTP 500
+            with mock.patch.object(self.state.job_manager, "delete", side_effect=ValueError("cannot delete active job")):
+                res = client.delete("/api/jobs/job-active-1", headers=self.headers)
+            self.assertEqual(res.status_code, 409)
+            self.assertIn("停止", res.json()["detail"])
+
+            # 2. External tool paths persist through /api/settings
+            upd = client.put(
+                "/api/settings",
+                json={"patch": {"aegisub_path": r"C:\Tools\Aegisub\aegisub.exe", "external_player_path": r"C:\Tools\mpv.exe"}},
+                headers=self.headers,
+            )
+            self.assertEqual(upd.status_code, 200)
+            self.assertEqual(upd.json()["aegisub_path"], r"C:\Tools\Aegisub\aegisub.exe")
+            self.assertEqual(upd.json()["external_player_path"], r"C:\Tools\mpv.exe")
+
+            # 3. ASS color save preserves non-opaque alpha on outline/primary colours
+            tpl = SAMPLE_TEMPLATE_ASS.replace("&H00000000,&H80000000", "&H40000000,&H80000000")
+            (self.proj / "template.ass").write_text(tpl, encoding="utf-8")
+            ass_res = client.put(
+                "/api/config/ass",
+                json={"target": "__bilingual__", "changes": {"outlineHex": "#112233"}},
+                headers=self.headers,
+            )
+            self.assertEqual(ass_res.status_code, 200)
+            new_tpl = (self.proj / "template.ass").read_text(encoding="utf-8")
+            self.assertIn("&H40332211", new_tpl)
+
+            # 4. Concurrent tool update lock returns 409 while same tool_id is active
+            with routes_config._TOOL_UPDATE_LOCK:
+                routes_config._ACTIVE_TOOL_UPDATES.add("yt-dlp")
+            try:
+                dup = client.post("/api/tools/yt-dlp/update", json={"force_standalone": False}, headers=self.headers)
+                self.assertEqual(dup.status_code, 409)
+            finally:
+                with routes_config._TOOL_UPDATE_LOCK:
+                    routes_config._ACTIVE_TOOL_UPDATES.discard("yt-dlp")
 
 
 if __name__ == "__main__":

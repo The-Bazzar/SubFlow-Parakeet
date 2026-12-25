@@ -76,6 +76,9 @@ def load_subtitles(request: Request, path: str = Query(...)) -> dict[str, Any]:
 @router.put("/subtitles")
 def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, Any]:
     st = _state(request)
+    patch_errors = workspace_api.validate_subtitle_patches(payload.segments_patch)
+    if patch_errors:
+        raise HTTPException(status_code=422, detail="；".join(patch_errors))
     try:
         scoped = resolve_scoped_existing_path(
             payload.path,

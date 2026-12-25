@@ -3269,6 +3269,41 @@ ASS_OUTPUT_TRACKS: dict[AssOutputMode, tuple[AssTrack, ...]] = {
 }
 
 
+def _apply_aegisub_project_garbage(
+    header: str,
+    output_path: str,
+    video_path: str,
+    *,
+    base_dir: str = "",
+) -> str:
+    """Attach standard [Aegisub Project Garbage] linking the companion video/audio when present."""
+    raw_video = str(video_path or "").strip()
+    if not raw_video or "[aegisub project garbage]" in header.lower():
+        return header
+    video_p = Path(raw_video)
+    out_dir = Path(base_dir).resolve() if base_dir else Path(output_path).resolve().parent
+    try:
+        rel_video = os.path.relpath(str(video_p.resolve()), str(out_dir))
+    except ValueError:
+        rel_video = str(video_p.resolve())
+    ending = "\r\n" if "\r\n" in header else "\n"
+    garbage_block = (
+        f"[Aegisub Project Garbage]{ending}"
+        f"Audio File: {rel_video}{ending}"
+        f"Video File: {rel_video}{ending}"
+        f"{ending}"
+    )
+    match = re.search(r"(?im)^\[V4\+ Styles\]", header)
+    if match:
+        idx = match.start()
+        prefix = header[:idx]
+        if prefix and not prefix.endswith(ending + ending):
+            prefix = prefix.rstrip("\r\n") + ending + ending
+        return prefix + garbage_block + header[idx:]
+    sep = "" if header.endswith(ending + ending) else (ending if header.endswith(ending) else ending + ending)
+    return header + sep + garbage_block
+
+
 @logged_stage("export")
 def write_ass(
     output_path: str,
@@ -3279,6 +3314,8 @@ def write_ass(
     *,
     validate: bool = True,
     video_info: Mapping[str, Any] | None = None,
+    video_path: str = "",
+    aegisub_base_dir: str = "",
 ) -> None:
     output_mode = AssOutputMode.normalize(mode)
     if validate:
@@ -3289,6 +3326,8 @@ def write_ass(
         from subtitle_translation.hdr_ass import apply_video_ass_header
 
         header = apply_video_ass_header(header, video_info)
+    if video_path:
+        header = _apply_aegisub_project_garbage(header, output_path, video_path, base_dir=aegisub_base_dir)
     lines = [header, events_header]
     if output_mode == AssOutputMode.BILINGUAL:
         for event in events:
@@ -3363,10 +3402,13 @@ def export_subtitles(
         from subtitle_translation.hdr_ass import probe_video_stream
 
         video_info = probe_video_stream(probe_target, ffprobe=ffprobe_path or "ffprobe")
+    # Prefer the Aegisub-friendly edit video (<base>.mkv) when linking [Aegisub Project Garbage]
+    edit_mkv = os.path.join(ctx.dir, ctx.base + ".mkv")
+    aegisub_video = edit_mkv if os.path.isfile(edit_mkv) else (probe_target if probe_target and os.path.isfile(probe_target) else "")
     # Render ASS first so a broken template cannot leave fresh SRTs behind.
-    write_ass(ctx.source_ass, template_path, ctx.base, events, AssOutputMode.SOURCE, validate=False, video_info=video_info)
-    write_ass(ctx.target_ass, template_path, ctx.base, events, AssOutputMode.TARGET, validate=False, video_info=video_info)
-    write_ass(ctx.bilingual_ass, template_path, ctx.base, events, AssOutputMode.BILINGUAL, validate=False, video_info=video_info)
+    write_ass(ctx.source_ass, template_path, ctx.base, events, AssOutputMode.SOURCE, validate=False, video_info=video_info, video_path=aegisub_video, aegisub_base_dir=ctx.dir)
+    write_ass(ctx.target_ass, template_path, ctx.base, events, AssOutputMode.TARGET, validate=False, video_info=video_info, video_path=aegisub_video, aegisub_base_dir=ctx.dir)
+    write_ass(ctx.bilingual_ass, template_path, ctx.base, events, AssOutputMode.BILINGUAL, validate=False, video_info=video_info, video_path=aegisub_video, aegisub_base_dir=ctx.dir)
     write_srt_events(ctx.split_source_srt, events, "en", validate=False)
     write_srt_events(ctx.split_target_srt, events, "zh", validate=False)
     return events

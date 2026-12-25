@@ -10,7 +10,7 @@
 
   <p>
     <strong>Cross-platform video subtitle automation pipeline and modern desktop workbench (Tauri 2 + React 19 + FastAPI).</strong><br />
-    Structured <code>.json</code> as the single source of truth from media ingest and multi-engine ASR to semantic translation, MFA alignment, NLE waveform review, and HDR hardsub burning.
+    Structured <code>.json</code> as the single source of truth from media ingest and multi-engine ASR to semantic translation, MFA alignment, bilingual text QC with Aegisub handoff, and HDR hardsub burning.
   </p>
 
   <p>
@@ -42,7 +42,7 @@
     <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-deck-light.png" />
     <img alt="SubFlow Parakeet Desktop Workbench" src="docs/images/workbench-deck-light.png" width="100%" />
   </picture>
-  <sub>Tauri 2 (WebView2) + React 19 + FastAPI workbench &mdash; live stage telemetry, batch queueing, NLE waveform review, and adaptive Light / Dark themes.</sub>
+  <sub>Tauri 2 (WebView2) + React 19 + FastAPI workbench &mdash; live stage telemetry, batch queueing, bilingual text QC with Aegisub handoff, and adaptive Light / Dark themes.</sub>
 </p>
 
 ---
@@ -52,10 +52,10 @@
 - **JSON-first source of truth**: Raw transcription `.json` stays immutable; translation, cue splitting, acoustic alignment, proofreading, and ASS export evolve atomically via `.beautified.json`.
 - **Word-safe multi-engine ASR**: Powered by **Parakeet TDT ONNX** (Silero VAD + 100ms RMS energy-valley chunking, `v2` English / `v3` 25-language routing, automatic CPU `int8`), with **Qwen3-ASR** and **WhisperX** support.
 - **Dual semantic backends**: Run **AI Harness** (`antigravity` / `codex` / `deepseek` with autonomous glossary research, review, translation, splitting, and `inspect-frame` verification) or **Direct LLM API** (live provider model discovery and two-stage translation + independent `split_prompt.md`).
-- **Studio-grade review & NLE waveform**:
-  - Embedded video preview (HTTP 206 byte ranges for MP4/WebM plus real-time FFmpeg fMP4 transcoding and deep seek for `.mkv`) with live bilingual overlay;
-  - Duration-adaptive waveform peaks (up to 48,000 peaks), absolute time-scale zoom (up to `400 px/s`), full-video minimap, and `±0.1s / ±0.05s` precision micro-trim bar;
-  - Inline subtitle QC (duration, CPS speed, overlap, missing target) and Aegisub shortcuts (`S` single cue, `L` loop, `[` / `]` playhead snap).
+- **Focused bilingual text QC & external pro-tool handoff**:
+  - Virtualized bilingual cue table supports inline editing of both **target translation** and **cleaned display English (`display_en`)**, real-time QC badges (duration, CPS speed, overlap, missing target, cleaned English), and scoped Find & Replace (`Ctrl+H` with batch undo);
+  - Exported `.ass` files automatically embed `[Aegisub Project Garbage]` referencing the companion video/audio for one-click **Aegisub / Subtitle Edit / external player (mpv, PotPlayer, VLC, or system default)** handoff with clickable timecode jump;
+  - Automatic external `.ass` modification detection warns before overwriting Aegisub edits and allows burning the externally refined `.ass` directly.
 - **Lightweight Tauri 2 desktop shell**: 12–14 MB WebView2 binary with dual-source typography (bundled OFL presets + local OS fonts), command palette (`Ctrl+K`), two-pane Settings with `Ctrl+F` global `.env` search, CodeMirror 6 split editing, and live ASS Style Studio.
 - **Hardware auto-detection & batch scheduling**: Automatically detects CUDA 12.1–12.8 / Apple MPS / CPU / NVENC; `batch` scales concurrency to host cores with checkpoint resume and clean process-tree teardown.
 
@@ -77,9 +77,9 @@ The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/
 
 Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest):
 
-1. **Initialize runtime**: Extract `SubFlow-Parakeet-v4.0.0-windows.zip` and run `install.bat` once to set up the local Python `.venv`, FFmpeg, yt-dlp, and ASR runtime.
+1. **Initialize runtime**: Extract `SubFlow-Parakeet-v*-windows.zip` from the latest release and run `install.bat` once to set up the local Python `.venv`, FFmpeg, yt-dlp, and ASR runtime.
 2. **Launch desktop workbench (pick one)**:
-   - `SubFlow-Parakeet-4.0.0-x64-setup.exe` (~12 MB): standard per-user Windows installer with Desktop/Start Menu shortcuts, uninstall entry, and automatic WebView2 bootstrapper.
+   - `SubFlow-Parakeet-*-x64-setup.exe` (~12 MB): standard per-user Windows installer with Desktop/Start Menu shortcuts, uninstall entry, and automatic WebView2 bootstrapper.
    - `SubFlowParakeet-v4.exe` (~14 MB): single-file portable executable.
 
 On first launch, open **Settings -> Environment & Updates** to configure your LLM API key (`providers.json`) or switch to **AI Harness**.
@@ -129,10 +129,10 @@ subtitle-translation proofread "video.beautified.json"                # Standalo
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-monitor-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-monitor.png" />
-        <img alt="Bilingual Review & NLE Waveform Studio" src="docs/images/workbench-monitor.png" width="100%" />
+        <img alt="Bilingual Text QC & Aegisub Handoff" src="docs/images/workbench-monitor.png" width="100%" />
       </picture>
-      <strong>Bilingual Review &amp; NLE Waveform Studio</strong><br />
-      <sub>Embedded video preview, absolute-scale waveform zoom, CPS QC filtering, <code>S / L / [ / ]</code> shortcuts, and atomic ASS re-export</sub>
+      <strong>Bilingual Text QC &amp; Aegisub Handoff</strong><br />
+      <sub>Full-height bilingual table (with <code>display_en</code> editing), CPS QC filters, one-click Aegisub / external player launch, and external ASS overwrite protection</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <picture>
@@ -163,8 +163,8 @@ subtitle-translation proofread "video.beautified.json"                # Standalo
 | **Source of Truth** | Plain-text SRT overwritten repeatedly; word timing lost | Structured `.json` single source of truth; raw ASR immutable |
 | **Speech Recognition** | Long clips fed straight to ASR; hallucinations & clipped words | Parakeet ONNX + VAD/RMS valley chunking; automatic CPU `int8` |
 | **Translation & Split** | Single-pass translation with drifting terms & awkward breaks | Sandboxed AI Harness gates or live-model 2-stage API splitting |
-| **Timing Precision** | Coarse sentence spans; tough to edit dense hour-long timelines | Post-translation MFA alignment + absolute-scale NLE waveform |
-| **Review & Delivery** | Manual text edits, blind CLI burn, blown-out HDR captions | Tauri 2 embedded preview, CPS QC, live ASS Studio, 203-nit HDR burn |
+| **Timing Precision** | Coarse sentence spans; tough to edit dense hour-long timelines | Post-translation MFA alignment + auto-embedded `[Aegisub Project Garbage]` video/audio binding |
+| **Review & Delivery** | Manual text edits, blind CLI burn, blown-out HDR captions | Focused bilingual text QC, one-click Aegisub / external player handoff, live ASS Studio, 203-nit HDR burn |
 
 ---
 
@@ -216,7 +216,7 @@ subtitle-translation setup-mfa
 
 - **YouTube login / HTTP 403 / age-gate errors**: Enable browser cookie import or configure `cookies.txt` and proxy in **Settings -> Download & Burn**, and switch `yt-dlp` to the `Nightly` channel in **Settings -> Environment & Updates**.
 - **Export bilingual subtitles without re-encoding video**: Enable **Subtitles Only** (or set `PIPELINE_SKIP_BURN=1` in `.env`) to emit `.en-zh.ass`, `.split.zh.srt` / `.split.en.srt`, and `.beautified.json`.
-- **Fine-tuning dense subtitles on long videos**: Switch the waveform bar to **Precision** or zoom up to `400 px/s` with `Ctrl+Wheel`, using the minimap, micro-trim bar (`±0.1s` / `Shift±0.05s`), and shortcuts (`S`, `L`, `[` / `]`).
+- **Precision timing & styling adjustments**: Click **Open in Aegisub** (with auto-embedded `[Aegisub Project Garbage]` video/audio metadata) or **Subtitle Edit** from the Review toolbar; returning to the workbench automatically detects external `.ass` edits with overwrite protection and direct hardsub burning.
 - **Resuming interrupted jobs**: Re-submit the same URL or drop the existing `.json` into the workbench; completed download, ASR, and translation checkpoints resume automatically.
 - **Moving ASR model cache off the system drive**: Set the `HF_HOME` environment variable (e.g. `D:\HF_Cache`); media outputs always stay in the selected workspace folder.
 

@@ -6,6 +6,7 @@ import { getPlatform } from "@/lib/platform";
 import { applyThemeAndAccent } from "@/lib/theme";
 import type {
   DesktopSettings,
+  ExternalToolStatus,
   HarnessAccountInfo,
   HarnessAuthSession,
   HarnessInstallSession,
@@ -18,7 +19,7 @@ import type {
   SettingsSection,
 } from "@/lib/types";
 
-const ZOOM_STEPS = [0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.35, 1.5];
+const ZOOM_STEPS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
 
 interface DroppedPayload {
   kind: "single" | "batch" | "json" | "ass";
@@ -61,6 +62,8 @@ interface WorkbenchState {
   effectiveTheme: "light" | "dark";
   localFonts: LocalFontEntry[];
   fontsLoading: boolean;
+  externalTools: ExternalToolStatus[];
+  externalToolsLoading: boolean;
 
   health: Record<string, any>;
   healthLoading: boolean;
@@ -111,6 +114,7 @@ interface WorkbenchState {
     opts?: { includeModels?: boolean; refresh?: boolean }
   ) => Promise<HarnessAccountInfo | null>;
   refreshFonts: (force?: boolean) => Promise<void>;
+  refreshExternalTools: () => Promise<void>;
   refreshJobs: () => Promise<void>;
   selectJob: (jobId: string) => Promise<void>;
   refreshProjects: () => Promise<void>;
@@ -136,7 +140,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   api: null,
   ready: false,
   bootError: null,
-  appVersion: "4.1.1",
+  appVersion: "4.2.0",
   wsConnected: false,
 
   activeTab: "deck",
@@ -152,6 +156,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   effectiveTheme: "light",
   localFonts: [],
   fontsLoading: false,
+  externalTools: [],
+  externalToolsLoading: false,
 
   health: {},
   healthLoading: false,
@@ -181,23 +187,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const platform = getPlatform();
       const cfg = await platform.getBackendConfig();
       const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
-      set({ api, appVersion: cfg.version || "4.1.1" });
+      set({ api, appVersion: cfg.version || "4.2.0" });
 
-      const [settings, fontsRes, jobsRes, healthRes, projRes] = await Promise.all([
+      // Phase 1 (Critical path): only fetch tiny local settings, jobs & cached health so first paint is instant
+      const [settings, jobsRes, healthRes] = await Promise.all([
         api.getSettings(),
-        api.getSystemFonts(false).catch(() => ({
-          installed: [],
-          recommended_ui: [],
-          recommended_mono: [],
-          count: 0,
-          windows_accent: null,
-        })),
         api.listJobs().catch(() => ({ jobs: [], progress: {} })),
         api.getEnvHealth().catch(() => ({ loading: false, data: {} })),
-        api.listProjects(true).catch(() => ({ projects: [], workspace_dir: "" })),
       ]);
 
-      const eff = applyVisualPrefs(settings, fontsRes.installed);
+      const eff = applyVisualPrefs(settings, []);
       const firstJobId = jobsRes.jobs[0]?.id || "";
 
       set({
@@ -205,27 +204,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         bootError: null,
         settings,
         effectiveTheme: eff,
-        localFonts: fontsRes.installed,
         jobs: jobsRes.jobs,
         jobProgress: jobsRes.progress,
         selectedJobId: firstJobId,
         health: healthRes.data || {},
         healthLoading: Boolean(healthRes.loading),
-        projects: projRes.projects || [],
+        projectsLoading: true,
+        fontsLoading: true,
       });
+
+      // Phase 2 (Non-blocking background hydration): projects scan, OS fonts, external tools, logs
+      void api
+        .listProjects(true)
+        .then((projRes) => {
+          set({ projects: projRes.projects || [], projectsLoading: false });
+        })
+        .catch(() => {
+          set({ projectsLoading: false });
+        });
+
+      void api
+        .getSystemFonts(false)
+        .then((fontsRes) => {
+          const curSettings = get().settings;
+          const installed = fontsRes.installed || [];
+          set({ localFonts: installed, fontsLoading: false });
+          if (curSettings) {
+            applyFontVariables(curSettings.ui_font, curSettings.mono_font, installed);
+          }
+        })
+        .catch(() => {
+          set({ fontsLoading: false });
+        });
 
       if (firstJobId) {
         void get().selectJob(firstJobId);
       }
 
+      void get().refreshExternalTools();
+
       const initHarness = (healthRes.data as Record<string, any> | undefined)?.harness;
       if (
-        !healthRes.loading &&
-        initHarness?.backend === "harness" &&
-        initHarness?.active_cli?.ok &&
-        initHarness?.provider
+        initHarness &&
+        !initHarness.probing &&
+        initHarness.backend === "harness" &&
+        initHarness.active_cli?.ok &&
+        initHarness.provider
       ) {
-        void get().refreshHarnessAccount(String(initHarness.provider).toLowerCase(), { includeModels: false });
+        void get().refreshHarnessAccount(String(initHarness.provider).toLowerCase(), { includeModels: true });
       }
 
       // Connect real-time WebSocket event stream with auto-reconnect and missed-event resync
@@ -262,14 +288,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               });
               const harnessData = msg.data?.harness;
               if (
-                !msg.loading &&
-                harnessData?.backend === "harness" &&
-                harnessData?.active_cli?.ok &&
-                harnessData?.provider
+                harnessData &&
+                !harnessData.probing &&
+                harnessData.backend === "harness" &&
+                harnessData.active_cli?.ok &&
+                harnessData.provider
               ) {
                 const prov = String(harnessData.provider).toLowerCase();
                 if (!get().harnessAccounts[prov]) {
-                  void get().refreshHarnessAccount(prov, { includeModels: false });
+                  void get().refreshHarnessAccount(prov, { includeModels: true });
                 }
               }
             } else if (t === "harness_auth_session") {
@@ -495,9 +522,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!api) return;
     const prevWs = get().settings?.workspace_dir;
     const prevProj = get().settings?.project_dir;
+    const prevToolsSig = [
+      get().settings?.aegisub_path || "",
+      get().settings?.subtitle_edit_path || "",
+      get().settings?.external_player_path || "",
+    ].join("|");
     const updated = await api.updateSettings(patch);
     const eff = applyVisualPrefs(updated, get().localFonts);
     set({ settings: updated, effectiveTheme: eff });
+    const nextToolsSig = [
+      updated.aegisub_path || "",
+      updated.subtitle_edit_path || "",
+      updated.external_player_path || "",
+    ].join("|");
+    if (nextToolsSig !== prevToolsSig) {
+      void get().refreshExternalTools();
+    }
     if (updated.workspace_dir !== prevWs) {
       void get().refreshProjects();
       if (!silent) toast.success(`工作区已切换至 ${updated.workspace_dir}`);
@@ -581,6 +621,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (force) toast.success(`已扫描到本机 ${res.count} 个字体家族`);
     } catch {
       set({ fontsLoading: false });
+    }
+  },
+
+  async refreshExternalTools() {
+    set({ externalToolsLoading: true });
+    try {
+      const s = get().settings;
+      const tools = await getPlatform().detectExternalTools({
+        aegisubPath: s?.aegisub_path,
+        subtitleEditPath: s?.subtitle_edit_path,
+        externalPlayerPath: s?.external_player_path,
+      });
+      set({ externalTools: tools, externalToolsLoading: false });
+    } catch {
+      set({ externalToolsLoading: false });
     }
   },
 

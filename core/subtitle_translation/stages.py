@@ -355,9 +355,6 @@ def _find_cached_download_for_url(output_dir: Path, url: str) -> Path | None:
         info_path = folder / f"{folder_name}.info.json"
         if not info_path.is_file():
             continue
-        has_sidecar = (folder / f"{folder_name}.png").is_file() or (folder / f"{folder_name}.description").is_file()
-        if not has_sidecar:
-            continue
         if _info_json_matches_url(info_path, url, yt_id):
             return existing_video
     return None
@@ -432,10 +429,6 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
             url,
         ]
         render_video = None
-    cache_result = run_command([ytdlp, "--rm-cache-dir"], cwd=config.output_dir, label="yt-dlp cache cleanup")
-    failed = _run_failed(cache_result, "yt-dlp cache cleanup")
-    if failed:
-        return failed
     result = run_command([ytdlp, *ytdlp_args], cwd=config.output_dir, label="yt-dlp")
     failed = _run_failed(result, "yt-dlp")
     if failed:

@@ -17,7 +17,6 @@ import type {
   SubtitleDocument,
   SystemFontsResponse,
   ToolInfo,
-  WaveformPeaksResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -65,14 +64,6 @@ export class SubFlowApiClient {
       throw new ApiError(res.status, msg, parsed);
     }
     return parsed as T;
-  }
-
-  mediaStreamUrl(filePath: string, transcode = false, start = 0, nonce = 0): string {
-    const qs = new URLSearchParams({ path: filePath, token: this.token });
-    if (transcode) qs.set("transcode", "1");
-    if (start > 0.05) qs.set("start", start.toFixed(3));
-    if (transcode && nonce > 0) qs.set("_s", String(nonce));
-    return `${this.baseUrl}/api/media/stream?${qs.toString()}`;
   }
 
   wsEventsUrl(): string {
@@ -189,9 +180,6 @@ export class SubFlowApiClient {
   }
 
   // Media
-  getWaveformPeaks(filePath: string, buckets = 0): Promise<WaveformPeaksResponse> {
-    return this.req(`/api/media/peaks?path=${encodeURIComponent(filePath)}&buckets=${buckets}`);
-  }
   openInMpv(mediaPath: string, subtitlePath = "", start = 0) {
     return this.req<{ ok: boolean }>("/api/media/open-mpv", {
       method: "POST",

@@ -125,9 +125,9 @@ export function ConfigFilesSection() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[232px_1fr] gap-3.5 overflow-hidden">
-        {/* File List */}
-        <Card className="p-2 min-h-0 overflow-y-auto space-y-1">
+      <div className="flex min-h-0 flex-1 flex-col @[780px]:grid @[780px]:grid-cols-[210px_1fr] gap-3 overflow-hidden">
+        {/* File List (compact horizontal strip when narrow, vertical sidebar when wide) */}
+        <Card className="p-2 shrink-0 max-h-[126px] @[780px]:max-h-none @[780px]:min-h-0 overflow-y-auto flex flex-wrap @[780px]:flex-col gap-1">
           {cfgFiles.map((f) => {
             const active = f.key === activeCfgKey;
             return (
@@ -135,8 +135,9 @@ export function ConfigFilesSection() {
                 key={f.key}
                 type="button"
                 onClick={() => requestSelectFile(f.key)}
+                title={`${f.filename} · ${f.label}`}
                 className={cn(
-                  "flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer",
+                  "flex @[780px]:w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 @[780px]:py-2 text-left transition-colors cursor-pointer",
                   active ? "bg-accent-soft text-accent-ink" : "hover:bg-subtle text-ink"
                 )}
               >
@@ -144,27 +145,30 @@ export function ConfigFilesSection() {
                   <span className={cn("size-1.5 rounded-full shrink-0", f.exists ? "bg-ok" : "bg-ink-subtle/40")} />
                   <span className="truncate">{f.filename}</span>
                 </div>
-                <span className="text-[11.5px] text-ink-muted truncate">{f.label}</span>
+                <span className="hidden @[780px]:block text-[11.5px] text-ink-muted truncate">{f.label}</span>
               </button>
             );
           })}
         </Card>
 
         {/* CodeMirror Split Editor */}
-        <Card className="p-3.5 flex min-h-0 flex-col gap-2.5 overflow-hidden">
+        <Card className="p-3.5 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="min-w-0">
+            <div className="min-w-[160px] flex-1">
               <div className="truncate text-[14px] font-semibold text-ink">
                 {activeCfg?.filename || "选择左侧配置文件"}{" "}
                 {activeCfg?.label ? `· ${activeCfg.label}` : ""}
               </div>
-              <div className="truncate font-mono text-[11px] text-ink-subtle">{activeCfg?.path || ""}</div>
+              <div className="truncate font-mono text-[11px] text-ink-subtle" title={activeCfg?.path || ""}>
+                {activeCfg?.path || ""}
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <Button
                 variant="ghost"
                 size="iconSm"
+                aria-label="在资源管理器中定位"
                 title="在资源管理器中定位"
                 onClick={() => activeCfg?.path && void getPlatform().openInExplorer(activeCfg.path)}
               >
@@ -196,20 +200,25 @@ export function ConfigFilesSection() {
           </div>
 
           {activeCfg && !activeCfg.exists ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/25 bg-accent-soft/45 px-3 py-2 text-xs text-accent-ink shrink-0">
-              <span>
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-accent/25 bg-accent-soft/45 px-3 py-2 text-xs text-accent-ink shrink-0">
+              <span className="min-w-0 flex-1">
                 本地尚无 <code className="font-mono font-semibold">{activeCfg.filename}</code>
                 （运行期间自动回退内置默认模板）。点击右侧可一键生成本地可编辑副本。
               </span>
               {activeCfg.can_reset ? (
-                <Button variant="tonal" size="xs" onClick={() => void resetCfg()}>
+                <Button variant="tonal" size="xs" className="shrink-0" onClick={() => void resetCfg()}>
                   从示例一键创建
                 </Button>
               ) : null}
             </div>
           ) : null}
 
-          <div className={cn("grid min-h-0 flex-1 gap-2.5 overflow-hidden", showExample ? "grid-cols-2" : "grid-cols-1")}>
+          <div
+            className={cn(
+              "grid min-h-0 flex-1 gap-2.5 overflow-hidden",
+              showExample ? "grid-cols-1 grid-rows-2 @[760px]:grid-rows-1 @[760px]:grid-cols-2" : "grid-cols-1"
+            )}
+          >
             <CodeMirrorEditor value={cfgDraft} onChange={setCfgDraft} language={cfgLang} />
             {showExample ? (
               <CodeMirrorEditor

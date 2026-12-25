@@ -213,17 +213,17 @@ export function ModulesPage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5">
+    <div className="@container h-full overflow-y-auto px-6 py-5">
       <div className="mx-auto flex max-w-[1060px] flex-col gap-6">
         <div>
-          <h1 className="text-[20px] font-bold tracking-tight text-ink">工具箱</h1>
-          <p className="mt-0.5 text-xs text-ink-muted">按需单独执行流水线中的任意子环节，结果将同步显示在「开始制作」任务队列</p>
+          <h1 className="text-[19px] font-semibold tracking-tight text-ink">工具箱</h1>
+          <p className="mt-0.5 text-xs text-ink-muted">单独执行流水线中的任意子环节</p>
         </div>
 
         {CATEGORIES.map((cat) => (
           <section key={cat} className="flex flex-col gap-3">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle">{cat}</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 @[760px]:grid-cols-2 gap-3.5">
               {MODULES.filter((m) => m.category === cat).map((mod) => {
                 const Icon = mod.icon;
                 const modVals = values[mod.id] || {};

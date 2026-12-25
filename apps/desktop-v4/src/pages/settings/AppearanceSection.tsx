@@ -154,14 +154,13 @@ export function AppearanceSection() {
       {/* Dual-Source Typography System */}
       <section className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-semibold text-ink">排版与字体（内置预设 + 本机已装字体）</h3>
-          <Badge tone="neutral">已发现本机 {localFonts.length} 个字体家族</Badge>
+          <h3 className="text-[14px] font-semibold text-ink">排版与字体</h3>
+          <Badge tone="neutral">本机 {localFonts.length} 款字体</Badge>
         </div>
         <Card className="divide-y divide-line">
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-            <div>
-              <div className="text-[13.5px] font-medium text-ink">界面主字体</div>
-              <div className="text-xs text-ink-muted">内置 OFL 免费商用预设与本机所有已装字体随时切换，即时生效</div>
+          <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3 px-4 py-3.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-medium text-ink">界面字体</div>
             </div>
             <FontPicker
               kind="ui"
@@ -170,14 +169,14 @@ export function AppearanceSection() {
               loading={fontsLoading}
               onChange={(v) => void updateSettings({ ui_font: v }, true)}
               onRefreshLocal={() => void refreshFonts(true)}
-              className="w-80"
+              className="w-full @[560px]:w-72 shrink-0"
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-            <div>
-              <div className="text-[13.5px] font-medium text-ink">等宽字体（时间码 / 代码 / .env）</div>
-              <div className="text-xs text-ink-muted">支持内置 JetBrains Mono / IBM Plex Mono 及本机等宽字体</div>
+          <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3 px-4 py-3.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-medium text-ink">等宽字体</div>
+              <div className="text-xs text-ink-muted">用于时间码、日志与配置文件</div>
             </div>
             <FontPicker
               kind="mono"
@@ -186,7 +185,7 @@ export function AppearanceSection() {
               loading={fontsLoading}
               onChange={(v) => void updateSettings({ mono_font: v }, true)}
               onRefreshLocal={() => void refreshFonts(true)}
-              className="w-80"
+              className="w-full @[560px]:w-72 shrink-0"
             />
           </div>
 
@@ -194,7 +193,7 @@ export function AppearanceSection() {
           <div className="bg-canvas/60 px-4 py-3.5 flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
               <Sparkles className="size-3 text-accent" />
-              <span>实时排版预览（DirectWrite 1:1 矢量渲染）</span>
+              <span>实时预览</span>
             </div>
             <div className="text-[15px] font-semibold text-ink">
               双语字幕精校预览：《现代纪录片多语种排版引擎 2026》
@@ -209,27 +208,60 @@ export function AppearanceSection() {
         </Card>
       </section>
 
-      {/* Native Chromium UI Zoom */}
+      {/* Native Optical UI Zoom */}
       <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">界面缩放（1:1 原生矢量）</h3>
-        <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <div>
+        <h3 className="text-[14px] font-semibold text-ink">界面缩放</h3>
+        <Card className="flex flex-col @[660px]:flex-row @[660px]:items-center justify-between gap-3 px-4 py-3.5">
+          <div className="min-w-0 flex-1">
             <div className="text-[13.5px] font-medium text-ink">全局缩放比例</div>
-            <div className="text-xs text-ink-muted">快捷键：Ctrl + = 放大 / Ctrl + - 缩小 / Ctrl + 0 复位</div>
+            <div className="text-xs text-ink-muted">快捷键 Ctrl + = / - / 0</div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="icon" disabled={zoomPct <= 75} onClick={() => void zoomOut()}>
-              <Minus className="size-3.5" />
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {[0.8, 0.9, 1.0, 1.1, 1.25, 1.5].map((z) => {
+              const pct = Math.round(z * 100);
+              const active = zoomPct === pct;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => void updateSettings({ ui_zoom: z }, true)}
+                  className={cn(
+                    "h-7 rounded-md border px-2 font-mono text-[11.5px] tabular-nums transition-colors cursor-pointer",
+                    active
+                      ? "border-accent bg-accent-soft text-accent-ink font-semibold"
+                      : "border-line bg-canvas/70 text-ink-muted hover:bg-subtle hover:text-ink"
+                  )}
+                >
+                  {pct}%
+                </button>
+              );
+            })}
+            <span className="mx-0.5 h-4 w-px bg-line-strong" />
+            <Button
+              variant="outline"
+              size="iconSm"
+              aria-label="缩小界面"
+              title="缩小界面 (Ctrl+-)"
+              disabled={zoomPct <= 80}
+              onClick={() => void zoomOut()}
+            >
+              <Minus className="size-3" />
             </Button>
-            <span className="w-14 text-center font-mono text-sm font-semibold tabular-nums text-ink">
-              {zoomPct}%
-            </span>
-            <Button variant="outline" size="icon" disabled={zoomPct >= 150} onClick={() => void zoomIn()}>
-              <Plus className="size-3.5" />
+            <Button
+              variant="outline"
+              size="iconSm"
+              aria-label="放大界面"
+              title="放大界面 (Ctrl+=)"
+              disabled={zoomPct >= 150}
+              onClick={() => void zoomIn()}
+            >
+              <Plus className="size-3" />
             </Button>
-            <Button variant="ghost" size="sm" disabled={zoomPct === 100} onClick={() => void resetZoom()}>
-              恢复 100%
-            </Button>
+            {zoomPct !== 100 ? (
+              <Button variant="ghost" size="xs" onClick={() => void resetZoom()}>
+                复位
+              </Button>
+            ) : null}
           </div>
         </Card>
       </section>
@@ -241,7 +273,7 @@ export function AppearanceSection() {
           <div className="flex items-center justify-between px-4 py-3">
             <div>
               <div className="text-[13.5px] font-medium text-ink">关闭窗口时最小化到系统托盘</div>
-              <div className="text-xs text-ink-muted">后台继续跑队列任务，双击托盘图标随时恢复</div>
+              <div className="text-xs text-ink-muted">后台继续运行队列任务</div>
             </div>
             <Switch
               checked={Boolean(settings?.minimize_to_tray)}
@@ -249,10 +281,7 @@ export function AppearanceSection() {
             />
           </div>
           <div className="flex items-center justify-between px-4 py-3">
-            <div>
-              <div className="text-[13.5px] font-medium text-ink">实时运行日志自动滚屏</div>
-              <div className="text-xs text-ink-muted">任务输出新日志时自动滚动到底部</div>
-            </div>
+            <div className="text-[13.5px] font-medium text-ink">实时运行日志自动滚屏</div>
             <Switch
               checked={Boolean(settings?.auto_scroll_logs ?? true)}
               onCheckedChange={(c) => void updateSettings({ auto_scroll_logs: c }, true)}
@@ -277,7 +306,7 @@ export function AppearanceSection() {
                       : runtime === "electron"
                         ? "Electron"
                         : "Web";
-                  const ver = String(appInfo?.version || "4.1.1");
+                  const ver = String(appInfo?.version || "4.2.0");
                   const commit =
                     appInfo?.git_commit && appInfo.git_commit !== "unknown"
                       ? ` (${appInfo.git_commit}${appInfo.git_dirty ? "*" : ""})`
@@ -294,7 +323,7 @@ export function AppearanceSection() {
                 const runtime = getPlatform().runtime;
                 const shellLabel =
                   runtime === "tauri" ? "Tauri 2 (WebView2)" : runtime === "electron" ? "Electron" : "Web";
-                const ver = String(appInfo?.version || "4.1.1");
+                const ver = String(appInfo?.version || "4.2.0");
                 const commit = appInfo?.git_commit && appInfo.git_commit !== "unknown" ? ` (${appInfo.git_commit})` : "";
                 const pyVer = appInfo?.python_version ? ` · Python ${appInfo.python_version}` : "";
                 await navigator.clipboard.writeText(

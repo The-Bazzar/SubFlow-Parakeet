@@ -272,17 +272,17 @@ export function EnvParamsSection() {
                             data-env-key={f.key}
                             data-env-modified={isModified ? "true" : "false"}
                             className={cn(
-                              "group/row relative flex flex-wrap items-center justify-between gap-4 px-4 py-2.5 transition-colors",
+                              "group/row relative flex flex-col @[680px]:flex-row @[680px]:items-center justify-between gap-2.5 @[680px]:gap-4 px-4 py-2.5 transition-colors",
                               isModified
                                 ? "border-l-2 border-l-accent bg-accent-soft/15 pl-[14px]"
                                 : "hover:bg-subtle/30"
                             )}
                           >
-                            <div className="min-w-[220px] flex-1">
-                              <div className="flex items-center gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-[13px] font-medium text-ink">{f.label || f.key}</span>
                                 {f.label && f.label !== f.key ? (
-                                  <span className="font-mono text-[11px] text-ink-subtle">{f.key}</span>
+                                  <span className="font-mono text-[11px] text-ink-subtle break-all">{f.key}</span>
                                 ) : null}
                                 {isUnsaved ? (
                                   <span className="size-1.5 rounded-full bg-warn shrink-0" title="尚未保存" />
@@ -292,10 +292,10 @@ export function EnvParamsSection() {
                                     type="button"
                                     title={`恢复默认值${f.default ? ` (${f.default})` : "（留空）"}`}
                                     onClick={() => setEnvValues((p) => ({ ...p, [f.key]: f.default ?? "" }))}
-                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-accent-ink opacity-75 hover:opacity-100 hover:bg-accent-soft transition cursor-pointer"
+                                    className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-accent-ink opacity-80 hover:opacity-100 hover:bg-accent-soft transition cursor-pointer"
                                   >
-                                    <RotateCcw className="size-2.5" />
-                                    恢复默认
+                                    <RotateCcw className="size-2.5 shrink-0" />
+                                    <span>恢复默认</span>
                                   </button>
                                 ) : null}
                               </div>
@@ -304,7 +304,7 @@ export function EnvParamsSection() {
                               ) : null}
                             </div>
 
-                            <div className="w-full sm:w-96 shrink-0 flex justify-end">
+                            <div className="w-full @[680px]:w-[340px] shrink-0 flex justify-end">
                               {f.type === "boolean" ? (
                                 <Switch
                                   checked={["1", "true", "yes", "on"].includes(val.toLowerCase())}

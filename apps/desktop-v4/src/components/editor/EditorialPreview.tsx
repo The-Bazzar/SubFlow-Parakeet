@@ -6,6 +6,7 @@ import { Check, ChevronDown, Clock, Copy, ExternalLink, ListTree } from "lucide-
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { getPlatform } from "@/lib/platform";
+import { remarkCjkEmphasis } from "@/lib/remarkCjkEmphasis";
 import { cn, parseTimestampStr } from "@/lib/utils";
 
 interface ParsedMeta {
@@ -212,15 +213,16 @@ export function EditorialPreview({ filename, content, onSeekVideo }: EditorialPr
   let headingCounter = 0;
 
   return (
-    <div className="relative h-full overflow-y-auto px-6 py-5">
-      {/* Floating TOC Popover (sticky non-overlapping row, auto-closes on outside click & Esc, skips code blocks) */}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {/* Non-overlapping TOC Header Strip */}
       {headings.length > 1 ? (
-        <div className="sticky top-0 z-20 -mb-7 flex justify-end pointer-events-none">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-canvas/70 px-5 py-1.5">
+          <span className="truncate font-mono text-[11.5px] text-ink-subtle">{filename}</span>
           <PopoverPrimitive.Root open={tocOpen} onOpenChange={setTocOpen}>
             <PopoverPrimitive.Trigger asChild>
               <button
                 type="button"
-                className="pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-line-strong bg-surface/95 px-2.5 text-xs font-medium text-ink-muted shadow-xs backdrop-blur-sm hover:text-ink cursor-pointer"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-muted shadow-xs hover:text-ink cursor-pointer"
               >
                 <ListTree className="size-3.5 text-accent" />
                 <span>目录 · {headings.length}</span>
@@ -252,6 +254,7 @@ export function EditorialPreview({ filename, content, onSeekVideo }: EditorialPr
         </div>
       ) : null}
 
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
       <div className="mx-auto max-w-3xl flex flex-col gap-4">
         {/* Obsidian-style Video Metadata Card */}
         {hasMeta ? (
@@ -334,7 +337,7 @@ export function EditorialPreview({ filename, content, onSeekVideo }: EditorialPr
         {/* Editorial GFM Markdown Body */}
         <article className="sf-prose">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[remarkGfm, remarkCjkEmphasis]}
             components={{
               h1: ({ children }) => {
                 const id = `h-${headingCounter++}`;
@@ -369,6 +372,7 @@ export function EditorialPreview({ filename, content, onSeekVideo }: EditorialPr
             {parsed.bodyMarkdown}
           </ReactMarkdown>
         </article>
+      </div>
       </div>
     </div>
   );

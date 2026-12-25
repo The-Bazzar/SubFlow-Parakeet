@@ -1,11 +1,15 @@
 import * as React from "react";
 import { Copy, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
-import { CodeMirrorEditor } from "@/components/editor/CodeMirrorEditor";
 import { EditorialPreview } from "@/components/editor/EditorialPreview";
 import { Button } from "@/components/ui/button";
+
+const CodeMirrorEditor = React.lazy(() =>
+  import("@/components/editor/CodeMirrorEditor").then((m) => ({ default: m.CodeMirrorEditor }))
+);
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { getPlatform } from "@/lib/platform";
 import { basename, cn } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -23,8 +27,29 @@ export function ArtifactStudio() {
   const setDraft = useMonitorStore((s) => s.setArtifactDraft);
   const setMode = useMonitorStore((s) => s.setArtifactMode);
   const saveArtifact = useMonitorStore((s) => s.saveArtifact);
-  const requestSeek = useMonitorStore((s) => s.requestSeek);
-  const setActiveView = useMonitorStore((s) => s.setActiveView);
+  const doc = useMonitorStore((s) => s.doc);
+  const settings = useWorkbenchStore((s) => s.settings);
+
+  const seekInExternalPlayer = async (sec: number) => {
+    const video = project?.primary_video || project?.artifacts?.videos?.[0]?.path || doc?.videos?.[0]?.path || "";
+    const ass = doc?.ass_path || project?.artifacts?.ass_files?.[0] || "";
+    if (!video) {
+      toast.warning("当前项目暂无本地视频文件");
+      return;
+    }
+    try {
+      const res = await getPlatform().launchExternalTool({
+        tool: "player",
+        filePath: video,
+        subtitlePath: ass || undefined,
+        startSec: sec,
+        configuredPath: settings?.external_player_path,
+      });
+      toast.success(res.message);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const choices = React.useMemo(() => {
     const out: { path: string; label: string }[] = [];
@@ -46,8 +71,21 @@ export function ArtifactStudio() {
       out.push({ path: srt, label: `[SRT] ${basename(srt)}` });
     }
     if (a?.log) out.push({ path: a.log, label: `[日志] ${basename(a.log)}` });
-    for (const tr of a?.harness_traces || []) {
-      out.push({ path: tr, label: `[Harness 轨迹] ${basename(tr)}` });
+    const traces = a?.harness_traces || [];
+    const traceBaseCounts = new Map<string, number>();
+    for (const tr of traces) {
+      const b = basename(tr);
+      traceBaseCounts.set(b, (traceBaseCounts.get(b) || 0) + 1);
+    }
+    for (const tr of traces) {
+      const b = basename(tr);
+      let suffix = "";
+      if ((traceBaseCounts.get(b) || 0) > 1) {
+        const parts = tr.replace(/\\/g, "/").split("/");
+        const runId = parts.length >= 2 ? parts[parts.length - 2] : "";
+        if (runId) suffix = ` · ${runId.slice(0, 8)}`;
+      }
+      out.push({ path: tr, label: `[Harness 轨迹] ${b}${suffix}` });
     }
     return out;
   }, [project]);
@@ -77,12 +115,12 @@ export function ArtifactStudio() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
+    <div className="@container flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
       {/* Studio Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Select value={selectedPath} onValueChange={handleSelectArtifact}>
-            <SelectTrigger className="w-64"><SelectValue placeholder="选择项目附属文件" /></SelectTrigger>
+            <SelectTrigger className="w-56 @[640px]:w-64"><SelectValue placeholder="选择项目附属文件" /></SelectTrigger>
             <SelectContent>
               <SelectGroup>
                 {choices.map((c) => (
@@ -101,13 +139,13 @@ export function ArtifactStudio() {
             onChange={(k) => setMode(k as "preview" | "edit" | "split")}
             items={[
               { key: "preview", label: "成品预览" },
-              { key: "edit", label: "CodeMirror 编辑" },
+              { key: "edit", label: "源码编辑" },
               { key: "split", label: "双栏分屏" },
             ]}
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <Button
             variant="ghost"
             size="xs"
@@ -122,6 +160,8 @@ export function ArtifactStudio() {
           <Button
             variant="ghost"
             size="iconSm"
+            aria-label="刷新当前文件"
+            title="重新读取当前文件"
             disabled={!selectedPath || loading}
             onClick={() => selectedPath && void openArtifact(selectedPath)}
           >
@@ -149,21 +189,12 @@ export function ArtifactStudio() {
           <EditorialPreview
             filename={filename}
             content={draft}
-            onSeekVideo={(sec) => {
-              setActiveView("subtitles");
-              requestSeek(sec);
-            }}
+            onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
           />
         ) : mode === "edit" ? (
-          <CodeMirrorEditor
-            value={draft}
-            onChange={setDraft}
-            language={lang}
-            readOnly={!artifactDoc?.writable}
-            className="border-0 rounded-none"
-          />
-        ) : (
-          <div className="grid h-full grid-cols-2 divide-x divide-line overflow-hidden">
+          <React.Suspense
+            fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
+          >
             <CodeMirrorEditor
               value={draft}
               onChange={setDraft}
@@ -171,13 +202,24 @@ export function ArtifactStudio() {
               readOnly={!artifactDoc?.writable}
               className="border-0 rounded-none"
             />
+          </React.Suspense>
+        ) : (
+          <div className="grid h-full grid-cols-1 grid-rows-2 @[760px]:grid-rows-1 @[760px]:grid-cols-2 divide-y @[760px]:divide-y-0 @[760px]:divide-x divide-line overflow-hidden">
+            <React.Suspense
+              fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
+            >
+              <CodeMirrorEditor
+                value={draft}
+                onChange={setDraft}
+                language={lang}
+                readOnly={!artifactDoc?.writable}
+                className="border-0 rounded-none"
+              />
+            </React.Suspense>
             <EditorialPreview
               filename={filename}
               content={draft}
-              onSeekVideo={(sec) => {
-                setActiveView("subtitles");
-                requestSeek(sec);
-              }}
+              onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
             />
           </div>
         )}

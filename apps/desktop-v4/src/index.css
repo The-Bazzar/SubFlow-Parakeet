@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @theme inline {
+  --color-chrome: var(--bg-chrome);
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
   --color-elevated: var(--bg-elevated);
@@ -30,49 +31,51 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #f5f6f8;
+  --bg-chrome: #f2f4f7;
+  --bg-canvas: #fafbfd;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-subtle: #edf0f4;
-  --bg-hover: #e3e8ef;
-  --ink: #111827;
-  --ink-muted: #505b6d;
-  --ink-subtle: #7c8799;
-  --line: rgba(15, 23, 42, 0.085);
-  --line-strong: rgba(15, 23, 42, 0.16);
+  --bg-subtle: #edf0f5;
+  --bg-hover: #e3e8f0;
+  --ink: #0f172a;
+  --ink-muted: #4b5563;
+  --ink-subtle: #788295;
+  --line: rgba(15, 23, 42, 0.08);
+  --line-strong: rgba(15, 23, 42, 0.15);
 
   --accent: #1a73e8;
-  --accent-soft: rgba(26, 115, 232, 0.11);
+  --accent-soft: rgba(26, 115, 232, 0.10);
   --accent-ink: #1558b0;
   --accent-fg: #ffffff;
 
   --ok: #15803d;
-  --ok-soft: rgba(21, 128, 61, 0.11);
+  --ok-soft: rgba(21, 128, 61, 0.10);
   --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.12);
+  --warn-soft: rgba(180, 83, 9, 0.11);
   --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.11);
+  --danger-soft: rgba(220, 38, 38, 0.10);
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--line);
-  --shadow-popover: 0 10px 30px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.06), 0 0 0 1px var(--line);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035), 0 4px 12px -4px rgba(15, 23, 42, 0.03), 0 0 0 1px var(--line);
+  --shadow-popover: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.05), 0 0 0 1px var(--line);
   --shadow-modal: 0 24px 64px -12px rgba(15, 23, 42, 0.24), 0 0 0 1px var(--line);
 
-  --font-sans-stack: "Inter Variable", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-sans-stack: "Segoe UI Variable Text", "Segoe UI", "Inter Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   --font-mono-stack: "JetBrains Mono Variable", "Cascadia Mono", Consolas, monospace;
 }
 
 .dark {
   color-scheme: dark;
-  --bg-canvas: #0f1116;
-  --bg-surface: #161922;
-  --bg-elevated: #1c202c;
-  --bg-subtle: #1f2431;
-  --bg-hover: #272d3d;
-  --ink: #eef2f7;
-  --ink-muted: #98a3b6;
-  --ink-subtle: #6b7689;
-  --line: rgba(255, 255, 255, 0.08);
-  --line-strong: rgba(255, 255, 255, 0.15);
+  --bg-chrome: #0c0e11;
+  --bg-canvas: #111419;
+  --bg-surface: #171b22;
+  --bg-elevated: #1e232c;
+  --bg-subtle: #20252f;
+  --bg-hover: #282e3b;
+  --ink: #f1f5f9;
+  --ink-muted: #9aa4b4;
+  --ink-subtle: #6b7485;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.14);
 
   --accent: #5b9dff;
   --accent-soft: rgba(91, 157, 255, 0.15);
@@ -86,9 +89,9 @@
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.15);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--line);
-  --shadow-popover: 0 16px 38px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--line-strong);
-  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--line-strong);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.34), 0 0 0 1px var(--line);
+  --shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 16px 40px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line-strong);
+  --shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 28px 72px -12px rgba(0, 0, 0, 0.74), 0 0 0 1px var(--line-strong);
 }
 
 html,
@@ -98,8 +101,10 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
+  overflow: hidden;
   font-family: var(--font-sans-stack);
   text-rendering: auto;
+  -webkit-font-smoothing: auto;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
@@ -228,8 +233,8 @@ body,
 }
 .sf-prose h2 {
   font-size: 1.12rem;
-  font-weight: 650;
-  margin: 1.35rem 0 0.6rem;
+  font-weight: 600;
+  margin: 1.4rem 0 0.65rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -299,6 +304,8 @@ body,
   background: var(--bg-subtle);
   color: var(--accent-ink);
   border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .sf-prose blockquote {
   margin: 0.75rem 0;
@@ -312,4 +319,5 @@ body,
   color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }

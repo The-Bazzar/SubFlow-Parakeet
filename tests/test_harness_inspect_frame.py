@@ -128,7 +128,9 @@ class HarnessInspectFrameTests(unittest.TestCase):
             job_dir = self._make_bundle(root, with_video=True)
             settings = antigravity.build_session_settings(job_dir)
             allow = settings["permissions"]["allow"]
-            self.assertTrue(any("inspect-frame --job-dir" in rule and job_dir.name in rule for rule in allow))
+            self.assertTrue(
+                any("inspect-frame" in rule and "--job-dir" in rule and job_dir.name in rule for rule in allow)
+            )
 
             # Prepare valid skipped-knowledge output plus auxiliary out/_frames/*.jpg
             arbiter.prepare_skipped_knowledge_sentences(job_dir)

@@ -22,6 +22,8 @@ from ..maintenance import collect_app_info, export_diagnostics_bundle, reset_ui_
 from .state import ServerState
 
 router = APIRouter(tags=["config"])
+_TOOL_UPDATE_LOCK = threading.Lock()
+_ACTIVE_TOOL_UPDATES: set[str] = set()
 
 
 class SaveEnvPayload(BaseModel):
@@ -145,7 +147,8 @@ def get_env_health(request: Request) -> dict[str, Any]:
 @router.post("/api/health/env/refresh")
 def refresh_env_health(request: Request) -> dict[str, Any]:
     st = _state(request)
-    started = st.trigger_health_refresh()
+    st.invalidate_caches("env_health")
+    started = st.trigger_health_refresh(silent=False)
     return {"started": started, "loading": st.health_loading}
 
 
@@ -171,6 +174,7 @@ def save_env_config(payload: SaveEnvPayload, request: Request) -> dict[str, Any]
             updates=payload.updates,
             raw_text=payload.raw_text,
         )
+        st.invalidate_caches("env_health", "local_tools")
         return res
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -311,8 +315,9 @@ def save_ass_style(payload: SaveAssStylePayload, request: Request) -> dict[str, 
             if "alignment" in chg:
                 item.alignment = int(chg["alignment"])
             if "outlineHex" in chg:
+                _, _, _, oa = ass_color_to_rgba(item.outline_colour)
                 r, g, b = _hex_to_rgb(str(chg["outlineHex"]))
-                item.outline_colour = rgba_to_ass_color(r, g, b, 255)
+                item.outline_colour = rgba_to_ass_color(r, g, b, oa)
             if "backHex" in chg or "backAlpha" in chg:
                 br, bg, bb, ba = ass_color_to_rgba(item.back_colour)
                 if "backHex" in chg:
@@ -326,16 +331,18 @@ def save_ass_style(payload: SaveAssStylePayload, request: Request) -> dict[str, 
             if "zhSize" in chg:
                 item.fontsize = max(12.0, float(chg["zhSize"]))
             if "primaryHex" in chg:
+                _, _, _, pa = ass_color_to_rgba(item.primary_colour)
                 r, g, b = _hex_to_rgb(str(chg["primaryHex"]))
-                item.primary_colour = rgba_to_ass_color(r, g, b, 255)
+                item.primary_colour = rgba_to_ass_color(r, g, b, pa)
             doc.mark_dirty(item.name)
 
         for item in en_targets:
             if "enSize" in chg:
                 item.fontsize = max(10.0, float(chg["enSize"]))
             if "enPrimaryHex" in chg:
+                _, _, _, epa = ass_color_to_rgba(item.primary_colour)
                 r, g, b = _hex_to_rgb(str(chg["enPrimaryHex"]))
-                item.primary_colour = rgba_to_ass_color(r, g, b, 255)
+                item.primary_colour = rgba_to_ass_color(r, g, b, epa)
             doc.mark_dirty(item.name)
 
         if "marginV" in chg or "lineGap" in chg:
@@ -404,9 +411,7 @@ def get_harness_account(
         canonical = harness_account.normalize_harness_provider(provider)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="不支持的 Harness 提供商") from exc
-    info = harness_account.inspect_harness_account(
-        st.project_dir,
-        st.workspace_dir,
+    info = st.get_or_refresh_harness_account(
         canonical,
         include_models=include_models,
         force_refresh=refresh,
@@ -437,6 +442,7 @@ def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Re
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail="执行 CLI 退出登录失败，请稍后重试") from exc
         account["auth_session"] = st.harness_auth.get_session(canonical)
+        st.invalidate_caches(f"harness_account:{canonical}", "env_health")
         st.broadcast({"type": "harness_account_updated", "provider": canonical, "account": account})
         st.trigger_health_refresh()
         return {"ok": True, "account": account}
@@ -445,9 +451,8 @@ def trigger_harness_auth(provider: str, payload: HarnessAuthPayload, request: Re
         st.broadcast({"type": "harness_auth_session", "provider": canonical, "session": session_snap})
 
     def _on_complete(done_provider: str, session_snap: dict[str, Any]) -> None:
-        refreshed = harness_account.inspect_harness_account(
-            st.project_dir,
-            st.workspace_dir,
+        st.invalidate_caches(f"harness_account:{done_provider}", "env_health")
+        refreshed = st.get_or_refresh_harness_account(
             done_provider,
             include_models=True,
             force_refresh=True,
@@ -532,9 +537,8 @@ def trigger_harness_install(provider: str, request: Request) -> dict[str, Any]:
         st.broadcast({"type": "harness_install_session", "provider": canonical, "session": session_snap})
 
     def _on_complete(done_provider: str, session_snap: dict[str, Any]) -> None:
-        refreshed = harness_account.inspect_harness_account(
-            st.project_dir,
-            st.workspace_dir,
+        st.invalidate_caches(f"harness_account:{done_provider}", "env_health")
+        refreshed = st.get_or_refresh_harness_account(
             done_provider,
             include_models=(done_provider == "antigravity"),
             force_refresh=True,
@@ -582,14 +586,15 @@ def cancel_harness_install(provider: str, request: Request) -> dict[str, Any]:
 
 
 @router.get("/api/tools")
-def list_local_tools(request: Request) -> dict[str, Any]:
+def list_local_tools(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     st = _state(request)
-    return {"tools": tool_updater.inspect_local_tools(st.project_dir, st.workspace_dir)}
+    return {"tools": st.get_or_refresh_local_tools(force_refresh=refresh)}
 
 
 @router.post("/api/tools/check-updates")
 def check_tool_updates(request: Request) -> dict[str, Any]:
     st = _state(request)
+    st.invalidate_caches("local_tools")
     return {"tools": tool_updater.check_all_tool_updates(st.project_dir, st.workspace_dir)}
 
 
@@ -601,6 +606,10 @@ def test_proxy(payload: ProxyTestPayload) -> dict[str, Any]:
 @router.post("/api/tools/{tool_id}/update")
 def trigger_tool_update(tool_id: str, payload: ToolUpdatePayload, request: Request) -> dict[str, Any]:
     st = _state(request)
+    with _TOOL_UPDATE_LOCK:
+        if tool_id in _ACTIVE_TOOL_UPDATES:
+            raise HTTPException(status_code=409, detail=f"{tool_id} 正在更新中，请稍候")
+        _ACTIVE_TOOL_UPDATES.add(tool_id)
 
     def _worker() -> None:
         st.broadcast({"type": "tool_update_progress", "tool_id": tool_id, "percent": 5, "message": f"开始更新 {tool_id}..."})
@@ -616,9 +625,13 @@ def trigger_tool_update(tool_id: str, payload: ToolUpdatePayload, request: Reque
                 force_standalone=payload.force_standalone,
                 on_progress=_on_prog,
             )
+            st.invalidate_caches("local_tools", "env_health")
             st.broadcast({"type": "tool_update_done", "tool_id": tool_id, "ok": True, "result": result})
         except (OSError, ValueError, RuntimeError) as exc:
             st.broadcast({"type": "tool_update_done", "tool_id": tool_id, "ok": False, "error": str(exc)})
+        finally:
+            with _TOOL_UPDATE_LOCK:
+                _ACTIVE_TOOL_UPDATES.discard(tool_id)
 
     threading.Thread(target=_worker, name=f"v4-tool-update-{tool_id}", daemon=True).start()
     return {"started": True, "tool_id": tool_id}

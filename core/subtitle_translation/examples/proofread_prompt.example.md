@@ -20,7 +20,7 @@ Step 2 — Check the ${TARGET_LANG} translation against the corrected source:
 - Fix tone mismatches — register must match the original
 - Enforce Netflix Timed Text punctuation conventions for ${TARGET_LANG}
 - Remove sentence-final commas or periods when the target-language Netflix guide disallows them
-- For Simplified Chinese / zh-Hans / zh-CN: remove commas and periods; replace them with a single space when a pause is needed, and keep only necessary question marks, exclamation marks, enumeration commas, colons, quotes, or ellipses
+- For Simplified Chinese / zh-Hans / zh-CN: omit trailing commas/periods, remove English-style commas before closing quotes (`，」`), keep quotes consistent for quoted passages/direct speech, and apply Pangu spacing between Chinese characters and Latin words or digits
 - Use the single ellipsis character `…` when an ellipsis is appropriate; do not use three dots `...`
 - Do not merge, split, reorder, add, or remove items
 - Timing has already been aligned and must not be changed

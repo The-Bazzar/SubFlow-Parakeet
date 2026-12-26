@@ -1,6 +1,6 @@
 [package]
 name = "subflow-parakeet-desktop"
-version = "4.2.1"
+version = "4.2.2"
 description = "SubFlow Parakeet v4 Next-Gen Desktop Workbench (Tauri 2 + React 19 + FastAPI)"
 authors = ["SubFlow Parakeet Contributors"]
 edition = "2021"

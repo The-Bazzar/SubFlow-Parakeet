@@ -60,6 +60,7 @@ def render_task_markdown(
     has_metadata: bool,
     unit_count: int,
     has_proofread_prompt: bool = False,
+    proofread_enabled: bool = True,
     has_video: bool = False,
     max_inspect_frames: int = 24,
 ) -> str:
@@ -87,7 +88,7 @@ def render_task_markdown(
         )
         phase_one = f"""## Phase 1: Research, Glossary, and Source Review
 1. Read `input/raw_asr.json` ({unit_count} ASR units), `input/metadata.json`, and `input/prompts/glossary_prompt.md`.
-2. Use your web search tools as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors.
+2. Use your web search tools as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors. Combine related terms into concise batched queries (typically 4–10 targeted searches; avoid repetitive micro-searches once key names/terms are verified).
 3. Write `out/glossary.md` in {target_lang_name} following `input/prompts/glossary_prompt.md`.
 4. Write `out/source_review.json` using the sparse edit format (any unit ID omitted is kept verbatim as `keep`/`candidate`):
    ```json
@@ -116,32 +117,22 @@ def render_task_markdown(
 
     if split_enabled:
         subtitle_item_schema = f"""```json
-{{
-  "items": [
-    {{
-      "id": 1,
-      "{target_lang_code}": "natural complete {target_lang_name} translation of the whole sentence",
-      "source_parts": ["exact contiguous span 1", "exact contiguous span 2"],
-      "target_parts": ["matching {target_lang_name} subtitle 1", "matching {target_lang_name} subtitle 2"]
-    }}
-  ]
-}}
+{{"items":[
+  {{"id":1,"{target_lang_code}":"natural single-cue {target_lang_name} subtitle (unsplit shorthand)"}},
+  {{"id":2,"source_parts":["exact contiguous span 1","exact contiguous span 2"],"target_parts":["matching {target_lang_name} subtitle 1","matching {target_lang_name} subtitle 2"]}}
+]}}
 ```
-- `source_parts` MUST copy exact contiguous spans from each frozen sentence's `"source"` in order, covering every word with no edits, omissions, or word-internal splits (downstream timing alignment depends on exact word matching).
-- Optional `"display_source_parts"` (same length as `source_parts`, omit whenever `source_parts` is already clean for display): use ONLY when a split event's source subtitle still needs display-only cleanup discovered during translation/proofread (such as residual punctuation/capitalization, normalizing spoken notation like `r slash anti-work` -> `r/antiwork`, or fixing a clear missed ASR slip) while keeping `source_parts` verbatim for alignment. Preserve speaker voice — never paraphrase spoken English into formal prose.
+- **Compact zero-redundancy JSON (required to save tokens)**:
+  - For **unsplit single-cue sentences**, write `{{"id": N, "{target_lang_code}": "..."}}` (omit `source_parts` and `target_parts` — downstream automatically maps it to the full frozen sentence).
+  - For **split multi-cue sentences (2+ parts)**, write `source_parts` and `target_parts` and **omit the redundant `"{target_lang_code}"` field** (downstream derives sentence text from `target_parts` automatically).
+  - Prefer compact JSON (minimal indentation/whitespace) to avoid wasting output tokens.
+- `source_parts` (when splitting into 2+ cues) MUST copy exact contiguous spans from each frozen sentence's `"source"` in order, covering every word with no edits, omissions, or word-internal splits (downstream timing alignment depends on exact word matching).
+- Optional `"display_source"` (unsplit) or `"display_source_parts"` (split, same length as `source_parts`): omit whenever the frozen source is already clean for display; use ONLY when display-only cleanup is needed (residual punctuation/capitalization, normalizing spoken notation like `r slash anti-work` -> `r/antiwork`, or fixing a clear missed ASR slip) while keeping `source_parts` verbatim for alignment. Preserve speaker voice — never paraphrase spoken English into formal prose.
 - `target_parts` MUST have the same length as `source_parts`, contain non-empty natural subtitles, and follow `input/prompts/split_prompt.md`.
-- **Anti-Translationese & Natural Flow Rule**: NEVER force stiff English clause-order inversion into `target_parts` just to mirror `source_parts` word-for-word. Use natural flowing target-language clauses (e.g. for Chinese, convert English post-modifiers, passive voice, and trailing temporal/causal clauses into smooth chronological/topic-comment continuation clauses using natural connectors like 「当时…」「结果…」「而那…」「其实…」). If splitting a short or tightly inverted clause would inevitably break target-language word order, keep that clause unified as a single element in `source_parts` and `target_parts`!
-- Short complete sentences may stay a single element in `source_parts` and `target_parts`."""
+- **Anti-Translationese & Natural Flow Rule**: NEVER force stiff English clause-order inversion into `target_parts` just to mirror `source_parts` word-for-word. Use natural flowing target-language clauses (e.g. for Chinese, convert English post-modifiers, passive voice, and trailing temporal/causal clauses into smooth chronological/topic-comment continuation clauses using natural connectors like 「当时…」「结果…」「而那…」「其实…」). If splitting a short or tightly inverted clause would inevitably break target-language word order, keep that clause unified as a single cue."""
     else:
         subtitle_item_schema = f"""```json
-{{
-  "items": [
-    {{
-      "id": 1,
-      "{target_lang_code}": "natural complete {target_lang_name} translation of the whole sentence"
-    }}
-  ]
-}}
+{{"items":[{{"id":1,"{target_lang_code}":"natural complete {target_lang_name} translation of the whole sentence"}}]}}
 ```"""
 
     metadata_section = (
@@ -170,28 +161,36 @@ def render_task_markdown(
         """
 ### 中文本位与去翻译腔硬红线（每条字幕必守）
 - **先写自然中文，再配分片**：`zh` 整句必须先按成熟中文口语语序自然表达，禁止为了凑 `source_parts` 对齐而把 `zh` 写成英文倒装句。
-- **消除欧化结构**：禁止机械直译英文后置定语、后置时间/原因/条件状语（如「他在2019年被捕 / 在警方发现证据之后 / 在一台废弃十年的服务器上」）；拆分时改用**中文顺译流水句**（如「2019年他落网了 / 当时警方挖出了关键证据 / 而那台服务器其实早就荒废了十年」），既贴合说话时间线，又完全像母语者口播。
+- **消除欧化结构**：禁止机械直译英文后置定语、后置时间/原因/条件状语（如「他在 2019 年被捕 / 在警方发现证据之后 / 在一台废弃十年的服务器上」）；拆分时改用**中文顺译流水句**（如「2019 年他落网了 / 当时警方挖出了关键证据 / 而那台服务器其实早就荒废了十年」），既贴合说话时间线，又完全像母语者口播。
+- **双语单屏舒适长度（中英双向把关）**：中文每条宜控制在 **12–20 字**（超过 **22 字** 有自然逗号/分句边界时主动拆条，尽量 ≤26 字）；对应英文每条宜控制在 **40–70 字符**（超过 **75–80 字符** 且有自然停顿时，即便中文较短也应主动拆条，尽量 ≤90 字符，避免英文折成两行压住中文）。
 - **小词逻辑、画面与语义自检**：`and / while / so / only to` 等虚词按真实句间逻辑重选中文小词（转折不硬翻「还」）；补实英文悬空省略（忌干瘪的「便已足够」），避免「以 + 名词 + 同义动词」叠床架屋、多成语连缀作定语及字面违和画面（如 `满身肥皂` → `满身肥皂泡`）；标题与核心双关先在内部比选 2–3 个候选再定稿。
-- **杜绝翻译腔高频词**：警惕多余的「被」「进行」「该」「其」「以及」「使得」「有着」「位于」「……的……的……」「对于……而言」「作为一个……」「通过……来……」。
-- **标点规范**：中文全角、英文/数字半角、引号用直角引号「」，省略号用单字符 `…`，**严控破折号「——」（仅限话语突然打断，解释/插入语改用自然停顿或拆短句）**，**删除每条字幕末尾逗号和句号**。
+- **杜绝翻译腔高频词**：警惕多余的「被」「进行」「该」「其」「以及」「使得」「有着」「位于」「……的……的……」「在某种程度上」「对于……而言」「作为一个……」「通过……来……」。
+- **标点与排版规范**：中文全角、英文/数字半角，**中英/数字之间统一加 1 个盘古空格**（如 `2026 年`、`Source 2 引擎`），引号用直角引号「」（朗读古籍/信函/史料或引述他人原话统一加引号，**禁用英式 `，」` 标点**，忌 `「话虽如此，」他说`），省略号用单字符 `…`，**严控破折号「——」（仅限话语突然打断，解释/插入语改用自然停顿或拆短句）**，**删除每条字幕末尾逗号和句号**。
 """
         if target_lang_code == "zh"
         else ""
     )
 
-    proofread_step = (
-        f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
+    if proofread_enabled:
+        proofread_step = (
+            f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
 Before running `verify-bundle`, read `input/prompts/proofread_prompt.md` and do a dedicated **read-through and bilingual back-check** of every `out/subtitles_part_*.json`:
 1. Read `target_parts` (or `{target_lang_code}`) sequentially like a native viewer watching the video **without looking at English syntax**, and distinguish three cases: **translation errors** (mistranslation, omission, unsupported addition, shifted negation/scope/epistemic modality — MUST fix), **expression issues** (stiff/inverted syntax, misleading small words/connectors, translationese, dangling omissions, unnatural literal imagery, em-dash overuse, unclear referent, broken pacing — fix when genuinely improved), and **pure preference** (keep already-accurate, natural lines; do not ban words mechanically when natural in context).
 2. **Anti-anchoring rewrite & source back-check**: when a line reads stiffly or feels contaminated by source syntax/connectors/em-dashes, **do not patch word-by-word on top of the draft** — set the draft aside, re-express the meaning freshly as natural spoken {target_lang_name}, then **back-check every substantive target rewrite against the source** so polishing never alters facts, subjects/objects, negation, certainty boundaries (`allegedly`/`might`/`unconfirmed`), glossary terms, or comedic/reveal timing.
-3. **Sync source display track when needed**: if you notice a residual source punctuation, capitalization, spoken-symbol (`r slash X` -> `r/X`), or unmistakable ASR typo that the target line already got right, set optional `"display_source_parts"` (matching `len(source_parts)`) instead of editing `source_parts`.
-4. Never modify `source_parts` during polish; keep `len(target_parts) == len(source_parts)` and ensure `{target_lang_code}` stays consistent with the polished `target_parts`.
+3. **Sync source display track when needed**: if you notice a residual source punctuation, capitalization, spoken-symbol (`r slash X` -> `r/X`), or unmistakable ASR typo that the target line already got right, set optional `"display_source"` / `"display_source_parts"` instead of editing `source_parts`.
+4. Never modify `source_parts` during polish; keep `len(target_parts) == len(source_parts)` for split items.
 """
-        if has_proofread_prompt
-        else f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
-Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at source syntax, fix genuine translation errors and stiff/inverted phrasing (when a line feels anchored to source syntax or overuses em-dashes, set the draft aside and rewrite freshly in natural spoken {target_lang_name} rather than patching word-by-word, while keeping already-natural lines intact), back-check substantive edits against the source so facts/modality/timing never drift, and use optional `"display_source_parts"` if any source line still has residual punctuation/casing/ASR display glitches while keeping `source_parts` untouched.
+            if has_proofread_prompt
+            else f"""## Phase 2.5: Standalone Target-Language Read-Through, Back-Check & Source Display Sync (Required)
+Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in pure {target_lang_name} without looking at source syntax, fix genuine translation errors and stiff/inverted phrasing (when a line feels anchored to source syntax or overuses em-dashes, set the draft aside and rewrite freshly in natural spoken {target_lang_name} rather than patching word-by-word, while keeping already-natural lines intact), back-check substantive edits against the source so facts/modality/timing never drift, and use optional `"display_source"` / `"display_source_parts"` if any source line still has residual punctuation/casing/ASR display glitches while keeping `source_parts` untouched.
 """
-    )
+        )
+    else:
+        proofread_step = f"""## Phase 2.5: Targeted In-Pass Self-Check & Warning-Driven Polish (`PROOFREAD=0`)
+- Self-check each sentence aloud in natural spoken {target_lang_name} **as you write each part** so it is publication-ready on the first write (sync obvious English display glitches via optional `"display_source"` / `"display_source_parts"` right away).
+- **Do NOT blindly re-read or `edit_file` every completed part file.** Run `verify-bundle` directly after Phase 2, and ONLY edit the specific parts/items flagged by `errors` or `quality_warnings` (or any genuine mistranslation/awkward line you spot).
+- Whenever you rewrite a stiff or translationese-tainted line, **do not patch word-by-word on top of the draft** — re-express the meaning cleanly in natural spoken {target_lang_name} and back-check facts, subjects, negation, and qualifiers against the source.
+"""
 
     visual_section = (
         f"""
@@ -311,6 +310,7 @@ def prepare_job_bundle(
     reuse_glossary: bool = False,
     python_executable: str | None = None,
     proofread_prompt: str = "",
+    proofread_enabled: bool = True,
     video_path: Path | None = None,
     ffmpeg_executable: str = "ffmpeg",
     max_inspect_frames: int = 24,
@@ -384,6 +384,7 @@ def prepare_job_bundle(
         "mfa_enabled": bool(mfa_enabled),
         "split_enabled": bool(split_enabled),
         "skip_knowledge": bool(skip_knowledge),
+        "proofread_enabled": bool(proofread_enabled),
         "has_metadata": has_metadata,
         "sentence_part_size": int(sentence_part_size),
         "python_executable": py_exe,
@@ -412,6 +413,7 @@ def prepare_job_bundle(
         has_metadata=has_metadata,
         unit_count=len(source_units),
         has_proofread_prompt=bool(proofread_prompt),
+        proofread_enabled=bool(proofread_enabled),
         has_video=bool(resolved_video),
         max_inspect_frames=clamped_frame_quota,
     )

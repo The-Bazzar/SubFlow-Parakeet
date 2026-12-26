@@ -75,8 +75,15 @@ class AntigravityAdapterTests(unittest.TestCase):
 
     def test_session_settings_restricts_writes_to_out_and_job_gates(self):
         with tempfile.TemporaryDirectory() as tmp:
-            job_dir = Path(tmp) / "run_abc123"
+            root = Path(tmp)
+            source_json = root / "clip.json"
+            source_json.write_text("{}", encoding="utf-8")
+            job_dir = root / ".asr_work" / "harness_jobs" / "id1" / "run_abc123"
             (job_dir / "out").mkdir(parents=True)
+            (job_dir / "job_manifest.json").write_text(
+                json.dumps({"source_json_path": str(source_json)}),
+                encoding="utf-8",
+            )
             settings = build_session_settings(job_dir)
             allow = settings["permissions"]["allow"]
             # Exact directory target (no /** glob) and no unsupported edit_file/run_command actions
@@ -84,8 +91,9 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertFalse(any("/**" in rule for rule in allow))
             self.assertFalse(any(rule.startswith("edit_file(") for rule in allow))
             self.assertFalse(any(rule.startswith("run_command(") for rule in allow))
-            # Python runtime directories are mounted read-only for Windows sandbox compatibility
+            # Python runtime directories and source transcript JSON are mounted read-only
             self.assertTrue(any(rule.startswith("read_file(") for rule in allow))
+            self.assertIn(f"read_file({source_json.resolve().as_posix()})", allow)
             self.assertTrue(any(rule.startswith("command(regex:") and "commit-review" in rule and "run_abc123" in rule for rule in allow))
             self.assertTrue(any(rule.startswith("command(regex:") and "verify-bundle" in rule and "run_abc123" in rule for rule in allow))
             self.assertTrue(any(rule.startswith("command(regex:") and "inspect-frame" in rule and "run_abc123" in rule for rule in allow))

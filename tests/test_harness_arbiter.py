@@ -9,6 +9,7 @@ import translate_srt as t
 from subtitle_translation import cli
 from subtitle_translation.chapters import Chapter
 from subtitle_translation.harness.arbiter import (
+    extract_part_tail_context,
     import_verified_bundle,
     lint_bundle_deliverables,
     run_commit_review,
@@ -701,6 +702,219 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertIn("every 3 parts", task_text)
             self.assertIn("do not patch word-by-word on top of the draft", task_text)
             self.assertIn("严控破折号", task_text)
+            self.assertIn("盘古空格", task_text)
+            self.assertIn("12–20 字", task_text)
+            self.assertIn("40–70 字符", task_text)
+
+    def test_zh_quote_comma_and_26_char_lint_thresholds(self):
+        # Mid-cue English-style comma inside closing Chinese corner quote triggers warning.
+        mid_quote = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "「话虽如此，」他说",
+                    "source_parts": ["Still, he said,"],
+                    "target_parts": ["「话虽如此，」他说"],
+                }
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual([w["code"] for w in mid_quote], ["english_style_quote_comma_in_zh"])
+
+        # Natural Chinese dialogue punctuation without comma before 」 passes cleanly.
+        clean_quote = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "「话虽如此」他说",
+                    "source_parts": ["Still, he said,"],
+                    "target_parts": ["「话虽如此」他说"],
+                }
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual(clean_quote, [])
+
+        # Trailing comma before closing quote at end of cue triggers only trailing_zh_punctuation (no duplicate).
+        trailing_quote = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "「话虽如此，」",
+                    "source_parts": ["Still,"],
+                    "target_parts": ["「话虽如此，」"],
+                }
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual([w["code"] for w in trailing_quote], ["trailing_zh_punctuation"])
+
+        # 27 compact chars now triggers overlong_target_event (threshold 26), while 26 passes.
+        over_26 = "这是一条刻意拉到二十七个汉字长度的单屏中文测试字幕样例"
+        self.assertEqual(len(over_26), 27)
+        over_warn = lint_bundle_deliverables(
+            {1: {"whole": over_26, "source_parts": ["Long line."], "target_parts": [over_26]}},
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual([w["code"] for w in over_warn], ["overlong_target_event"])
+
+        exact_26 = over_26[:26]
+        ok_26 = lint_bundle_deliverables(
+            {1: {"whole": exact_26, "source_parts": ["Line."], "target_parts": [exact_26]}},
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual(ok_26, [])
+
+        # English source span > 90 chars triggers overlong_en_event even when Chinese is concise.
+        en_91 = "But then most of the guests seemed to have been other wealthy people and foreign dignitaries"
+        self.assertGreater(len(en_91), 90)
+        en_warn = lint_bundle_deliverables(
+            {1: {"whole": "其余宾客多为达官显贵和外国使节", "source_parts": [en_91], "target_parts": ["其余宾客多为达官显贵和外国使节"]}},
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual([w["code"] for w in en_warn], ["overlong_en_event"])
+
+        en_ok = "But then most of the guests seemed to be wealthy nobles and foreign dignitaries."
+        self.assertLessEqual(len(en_ok), 90)
+        en_clean = lint_bundle_deliverables(
+            {1: {"whole": "其余宾客多为达官显贵和外国使节", "source_parts": [en_ok], "target_parts": ["其余宾客多为达官显贵和外国使节"]}},
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual(en_clean, [])
+
+    def test_compact_subtitle_schema_partial_batch_verify_and_tail_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "sample.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "segments": [
+                            {"start": 0.0, "end": 1.5, "text": "Hello world.", "words": [{"word": "Hello", "start": 0.0, "end": 0.7}, {"word": "world.", "start": 0.7, "end": 1.5}]},
+                            {"start": 1.6, "end": 4.2, "text": "It is cool, and it works fast.", "words": [{"word": "It", "start": 1.6, "end": 1.8}, {"word": "is", "start": 1.8, "end": 2.0}, {"word": "cool,", "start": 2.0, "end": 2.4}, {"word": "and", "start": 2.5, "end": 2.7}, {"word": "it", "start": 2.7, "end": 2.9}, {"word": "works", "start": 2.9, "end": 3.4}, {"word": "fast.", "start": 3.4, "end": 4.2}]},
+                            {"start": 4.5, "end": 6.0, "text": "See you next time.", "words": [{"word": "See", "start": 4.5, "end": 4.8}, {"word": "you", "start": 4.8, "end": 5.1}, {"word": "next", "start": 5.1, "end": 5.5}, {"word": "time.", "start": 5.5, "end": 6.0}]},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            units = [
+                SourceUnit(id=1, start=0.0, end=1.5, text="Hello world.", source_id="parakeet:1"),
+                SourceUnit(id=2, start=1.6, end=4.2, text="It is cool, and it works fast.", source_id="parakeet:2"),
+                SourceUnit(id=3, start=4.5, end=6.0, text="See you next time.", source_id="parakeet:3"),
+            ]
+            job_dir = prepare_job_bundle(
+                project_dir=root,
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=True,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                proofread_prompt="Proofread.",
+                proofread_enabled=False,
+                sentence_part_size=2,
+                metadata={"title": "Demo", "url": "", "description": "desc", "tags": []},
+                chapters=[],
+            )
+            task_text = (job_dir / "TASK.md").read_text(encoding="utf-8")
+            self.assertIn("PROOFREAD=0", task_text)
+            self.assertIn("Do NOT blindly re-read or `edit_file` every completed part file", task_text)
+            self.assertIn("unsplit shorthand", task_text)
+
+            (job_dir / "out" / "glossary.md").write_text("# Glossary\n- Demo: 示例\n", encoding="utf-8")
+            (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+            commit = run_commit_review(job_dir)
+            self.assertTrue(commit["ok"])
+            self.assertEqual(len(commit["parts"]), 2)
+
+            # Part 1 uses compact zero-redundancy schema:
+            # - id=1: unsplit shorthand without source_parts/target_parts + display_source
+            # - id=2: split without redundant "zh"
+            (job_dir / "out" / "subtitles_part_001.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {"id": 1, "zh": "你好世界", "display_source": "Hello, world!"},
+                            {
+                                "id": 2,
+                                "source_parts": ["It is cool,", "and it works fast."],
+                                "target_parts": ["这玩意很酷", "而且跑得飞快"],
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+            # Partial batch verify succeeds for part 1 even though part 2 and metadata.json do not exist yet!
+            part1_report = run_verify_bundle(job_dir, parts="1")
+            self.assertTrue(part1_report["ok"], part1_report)
+            self.assertTrue(part1_report["partial"])
+            self.assertEqual(part1_report["parts_checked"], [1])
+            self.assertEqual(part1_report["sentence_count"], 2)
+            self.assertEqual(part1_report["event_count"], 3)
+
+            # Tail context extraction pulls compact entries cleanly for the next batch session
+            tail = extract_part_tail_context(job_dir, "out/subtitles_part_001.json", max_items=2)
+            self.assertEqual(len(tail), 2)
+            self.assertEqual(tail[0]["id"], 1)
+            self.assertEqual(tail[0]["translation"], "你好世界")
+            self.assertEqual(tail[1]["translation"], "这玩意很酷 / 而且跑得飞快")
+
+            # Multi-part target_parts missing source_parts must still fail cleanly
+            (job_dir / "out" / "subtitles_part_002.json").write_text(
+                json.dumps({"items": [{"id": 3, "target_parts": ["下期", "再见"]}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            bad_part2 = run_verify_bundle(job_dir, parts="2")
+            self.assertFalse(bad_part2["ok"])
+            self.assertEqual(bad_part2["errors"][0]["code"], "invalid_split")
+
+            # Single-element target_parts omitting source_parts & zh succeeds + full bundle imports derived whole
+            (job_dir / "out" / "subtitles_part_002.json").write_text(
+                json.dumps({"items": [{"id": 3, "target_parts": ["我们下期再见"]}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (job_dir / "out" / "metadata.json").write_text(
+                json.dumps({"title": "示例", "description": "简介", "tags": [], "chapters": []}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            full_report = run_verify_bundle(job_dir)
+            self.assertTrue(full_report["ok"], full_report)
+            self.assertEqual(full_report["sentence_count"], 3)
+            self.assertEqual(full_report["event_count"], 4)
+
+            ctx = t.TranscriptContext.from_json(str(source_path), source_lang="en", target_lang="zh")
+            imported = import_verified_bundle(
+                job_dir,
+                t.load_transcript(str(source_path)),
+                ctx,
+                {"provider": "antigravity", "model": "gemini-4-carbon-high"},
+            )
+            self.assertEqual(imported.transcript.segments[0].split_events[0].zh, "你好世界")
+            self.assertEqual(imported.transcript.segments[0].split_events[0].display_en, "Hello, world!")
+            self.assertEqual(imported.transcript.segments[1].translation, "这玩意很酷，而且跑得飞快")
+            self.assertEqual(imported.transcript.segments[2].split_events[0].zh, "我们下期再见")
 
 
 if __name__ == "__main__":

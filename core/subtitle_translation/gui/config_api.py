@@ -66,6 +66,7 @@ POSITIVE_INT_KEYS = frozenset({
     "EMBEDDING_CHUNK_CHARS",
     "HARNESS_TIMEOUT",
     "HARNESS_SENTENCE_PART_SIZE",
+    "HARNESS_SESSION_BATCH_PARTS",
     "HARNESS_MAX_CONCURRENCY",
     "YTDLP_CONCURRENT_FRAGMENTS",
 })
@@ -104,6 +105,7 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "EMBEDDING_STORE": ["chroma"],
     "SEMANTIC_BACKEND": ["api", "harness"],
     "HARNESS_PROVIDER": ["antigravity", "codex", "deepseek"],
+    "HARNESS_STAGED_SESSIONS": ["auto", "1", "0"],
     "AGY_EFFORT": ["", "low", "medium", "high", "xhigh"],
     "CODEX_EFFORT": ["", "none", "minimal", "low", "medium", "high", "xhigh"],
     "DSH_EFFORT": ["", "none", "low", "high", "max"],

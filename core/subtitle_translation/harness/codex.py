@@ -568,7 +568,12 @@ class CodexAdapter:
         executable = resolve_codex_executable(config)
         launcher = normalize_cli_command(executable)
 
-        attempt_tag = f"resume_{int(time.time() * 1000)}" if resume_conversation_id else "initial"
+        if resume_conversation_id:
+            attempt_tag = f"resume_{int(time.time() * 1000)}"
+        elif (job_dir / "trace_initial.md").exists():
+            attempt_tag = f"stage_{int(time.time() * 1000)}"
+        else:
+            attempt_tag = "initial"
         stream_path = job_dir / f"codex_stream_{attempt_tag}.jsonl"
         stderr_path = job_dir / f"codex_stderr_{attempt_tag}.log"
         last_msg_path = job_dir / f"codex_last_message_{attempt_tag}.txt"

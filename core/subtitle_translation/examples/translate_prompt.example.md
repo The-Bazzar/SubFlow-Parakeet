@@ -12,7 +12,7 @@ Rules:
 - Do not omit, merge, split, or add content
 - Follow Netflix Timed Text punctuation conventions for ${TARGET_LANG}
 - Do not blindly add sentence-final commas or periods; remove them when the target-language Netflix guide disallows them
-- For Simplified Chinese / zh-Hans / zh-CN: do not use commas or periods; use a single space instead, and keep only necessary question marks, exclamation marks, enumeration commas, colons, quotes, or ellipses
+- For Simplified Chinese / zh-Hans / zh-CN: use Pangu spacing (a single half-width space between Chinese characters and Latin words or digits, e.g. `1986 年`, `Source 2 引擎`), keep quotation marks (`「」`) consistent for quoted passages and direct speech, never leave an English-style comma inside a closing quote (`，」`), and omit trailing commas or periods
 - Avoid overusing em-dashes (`——` / `—`): reserve them for abrupt speech interruptions; render parentheticals, appositives, and explanations with natural spoken rhythm or clause breaks
 - Use the single ellipsis character `…` when an ellipsis is appropriate; do not use three dots `...`
 

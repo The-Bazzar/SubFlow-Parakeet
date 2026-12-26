@@ -139,6 +139,7 @@ def _collect_sandbox_runtime_read_paths(job_dir: Path) -> list[Path]:
     manifest_py: Path | None = None
     manifest_ffmpeg = ""
     manifest_video = ""
+    manifest_source_json = ""
 
     manifest_path = job_dir / "job_manifest.json"
     if manifest_path.is_file():
@@ -149,6 +150,7 @@ def _collect_sandbox_runtime_read_paths(job_dir: Path) -> list[Path]:
                 manifest_py = Path(raw_py)
             manifest_ffmpeg = str(manifest.get("ffmpeg_executable") or "").strip()
             manifest_video = str(manifest.get("video_path") or "").strip()
+            manifest_source_json = str(manifest.get("source_json_path") or "").strip()
         except (OSError, ValueError):
             pass
 
@@ -184,6 +186,11 @@ def _collect_sandbox_runtime_read_paths(job_dir: Path) -> list[Path]:
         vid_path = Path(manifest_video)
         if vid_path.is_file():
             candidates.append(vid_path.resolve())
+
+    if manifest_source_json:
+        src_path = Path(manifest_source_json)
+        if src_path.is_file():
+            candidates.append(src_path.resolve())
 
     # Deduplicate while preserving order and excluding filesystem/profile roots
     home_resolved = Path.home().resolve()
@@ -522,7 +529,12 @@ class AntigravityAdapter:
         settings_path = job_dir / "agy_settings.json"
         atomic_write_json(settings_path, build_session_settings(job_dir))
 
-        attempt_tag = f"resume_{int(time.time() * 1000)}" if resume_conversation_id else "initial"
+        if resume_conversation_id:
+            attempt_tag = f"resume_{int(time.time() * 1000)}"
+        elif (job_dir / "trace_initial.md").exists():
+            attempt_tag = f"stage_{int(time.time() * 1000)}"
+        else:
+            attempt_tag = "initial"
         stream_path = job_dir / f"agy_stream_{attempt_tag}.jsonl"
         stderr_path = job_dir / f"agy_stderr_{attempt_tag}.log"
         internal_log_path = job_dir / f"agy_internal_{attempt_tag}.log"

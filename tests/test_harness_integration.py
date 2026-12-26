@@ -667,6 +667,95 @@ class HarnessIntegrationTests(unittest.TestCase):
             self.assertIn("RESUME", adapter.calls[1][2])
             self.assertEqual(len(outcome.imported.transcript.segments), 2)
 
+    def test_staged_sessions_splits_phase1_and_rolls_fresh_phase2_batches_with_tail_context(self):
+        class _StagedMockAdapter:
+            def __init__(self):
+                self.calls = []
+
+            def preflight(self, config):
+                return HarnessRuntimeInfo(provider="antigravity", executable="agy", version="1.6.4", model="gemini-4-carbon-high")
+
+            def identity(self, config, runtime):
+                return {"backend": "harness", "provider": "antigravity", "model": "gemini-4-carbon-high"}
+
+            def run_job(self, job_dir, prompt, config, *, resume_conversation_id=None, timeout_seconds=1800.0, admission_guard=None):
+                self.calls.append((resume_conversation_id, prompt))
+                idx = len(self.calls)
+                if idx == 1:
+                    # Stage 1: ONLY Phase 1 (glossary + source_review + commit-review)
+                    (job_dir / "out" / "glossary.md").write_text("# Glossary\n- Demo: 示例\n", encoding="utf-8")
+                    (job_dir / "out" / "source_review.json").write_text(json.dumps({"edits": []}), encoding="utf-8")
+                    assert run_commit_review(job_dir)["ok"]
+                    return HarnessRunResult(exit_code=0, conversation_id="conv-stage1")
+                if idx == 2:
+                    # Stage 2 Batch 1: parts 1-2 in compact JSON
+                    (job_dir / "out" / "subtitles_part_001.json").write_text(
+                        json.dumps({"items": [{"id": 1, "zh": "第一句译文"}]}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    (job_dir / "out" / "subtitles_part_002.json").write_text(
+                        json.dumps({"items": [{"id": 2, "zh": "第二句译文"}]}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    return HarnessRunResult(exit_code=0, conversation_id="conv-stage2-b1")
+                # Stage 2 Batch 2 (final): part 3 + metadata
+                (job_dir / "out" / "subtitles_part_003.json").write_text(
+                    json.dumps({"items": [{"id": 3, "zh": "第三句译文"}]}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                return HarnessRunResult(exit_code=0, conversation_id="conv-stage2-b2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "video.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "segments": [
+                            {"start": 0.0, "end": 1.0, "text": "First line.", "words": [{"word": "First", "start": 0.0, "end": 0.5}, {"word": "line.", "start": 0.5, "end": 1.0}]},
+                            {"start": 1.1, "end": 2.0, "text": "Second line.", "words": [{"word": "Second", "start": 1.1, "end": 1.5}, {"word": "line.", "start": 1.5, "end": 2.0}]},
+                            {"start": 2.1, "end": 3.0, "text": "Third line.", "words": [{"word": "Third", "start": 2.1, "end": 2.5}, {"word": "line.", "start": 2.5, "end": 3.0}]},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _StagedMockAdapter()
+            config = ProjectConfig(
+                root,
+                {
+                    "SEMANTIC_BACKEND": "harness",
+                    "HARNESS_PROVIDER": "antigravity",
+                    "HARNESS_SENTENCE_PART_SIZE": "1",
+                    "HARNESS_STAGED_SESSIONS": "1",
+                    "HARNESS_SESSION_BATCH_PARTS": "2",
+                    "PROOFREAD": "0",
+                },
+            )
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                outcome = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                    reuse_verified_bundle=False,
+                )
+
+            # Exactly 3 fresh sessions: Stage 1 + Stage 2 Batch 1 (parts 1-2) + Stage 2 Batch 2 (part 3)
+            self.assertEqual(len(adapter.calls), 3)
+            self.assertIsNone(adapter.calls[0][0])
+            self.assertIsNone(adapter.calls[1][0])
+            self.assertIsNone(adapter.calls[2][0])
+            self.assertIn("ONLY Phase 1", adapter.calls[0][1])
+            self.assertIn("--parts 1-2", adapter.calls[1][1])
+            self.assertIn("第二句译文", adapter.calls[2][1])  # Continuity tail from Part 2 injected into Batch 2!
+            self.assertEqual([s.translation for s in outcome.imported.transcript.segments], ["第一句译文", "第二句译文", "第三句译文"])
+
 
 if __name__ == "__main__":
     unittest.main()

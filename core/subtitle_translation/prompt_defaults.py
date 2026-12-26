@@ -69,7 +69,7 @@ Rules:
 - Judge inter-clause logic before picking connectors/function words, use natural target verbs and concrete imagery, complete dangling elliptical predicates when needed, and avoid overusing em-dashes (`——` / `—`).
 - For titles, catchphrases, or puns, weigh 2–3 constrained candidates before choosing the sharpest one.
 - Keep proper nouns, brand names, and technical terms in original form unless a standard ${TARGET_LANG} translation exists.
-- Follow natural subtitle formatting for ${TARGET_LANG}."""
+- Follow natural subtitle formatting for ${TARGET_LANG} (for Simplified Chinese, apply Pangu spacing between Chinese and Latin/digits, keep quotes consistent for quoted passages/speech, and avoid English-style commas inside closing quotes `，」`)."""
 
 _PROOFREAD_PROMPT_FALLBACK = """Review only the ${TARGET_LANG} subtitle translation against the frozen ${SOURCE_LANG} source.
 Fix clear mistranslations, omissions, unsupported additions and terminology errors.

@@ -2,6 +2,24 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [4.2.2] - 2026-12-26
+
+### Performance
+- **AI Harness 质量优先省流架构（长视频预计降低 55%–70% Token 消耗）**：
+  - **紧凑零冗余输出 JSON 协议**：不拆句的短句支持极简写法 `{"id": N, "zh": "..."}`（自动映射整句原文，无需重复抄写 `source_parts`/`target_parts`）；拆成 2+ 条的长句允许省略重复的整句 `"zh"`（导入时自动拼接），同时完全向后兼容旧版全量格式。
+  - **分阶段清爽会话 + 长片滚批衔接**（`HARNESS_STAGED_SESSIONS=auto` / `HARNESS_SESSION_BATCH_PARTS=5`）：长视频（≥60 句）自动将 Phase 1（联网考据、术语表、源稿纠错与 `commit-review`）与 Phase 2（分卷翻译）拆为独立会话，提交考据后即丢弃冗余原始网页搜索结果；Phase 2 每 5 卷开启一次全新轻上下文会话，并自动附带上一卷末尾 6 句双语译文作为只读衔接上下文，显著削减 `cache_read` 滚雪球并防止超长单会话断流。
+  - **分批门禁验证与 `PROOFREAD` 分级润色**：`verify-bundle` 新增 `--parts` 选项支持批次级即时校验；Phase 2.5 正式遵循 `PROOFREAD` 开关——`PROOFREAD=0` 时首遍默读自查并仅定向修复 `verify-bundle` 报错/告警条目，`PROOFREAD=1` 时开启独立全卷通读润色；多段会话轨迹按 `trace_stage_<ms>.md` 独立留存互不覆盖。
+
+### Added
+- **双语单屏舒适长度约束与本地质检门禁**：
+  - 模板提示词与 Harness 规范明确中英双向单屏长度目标：中文理想 12–20 字（超 22 字有自然停顿即拆条），英文理想 40–70 字符（超 75–80 字符即便中文较短也主动拆条，避免等宽字体或 4:3 画面下英文折行顶到中文）。
+  - `arbiter.py` 将中文单条超长告警 `overlong_target_event` 由 30 字收紧至 **26 字**，并新增英文单条超长告警 `overlong_en_event`（**90 字符**，同时覆盖英译中源轨与中译英译轨）。
+- **简体中文盘古空格与对话引号规范**：
+  - 模板提示词与 Harness 红线统一约定中英/数字之间保留 1 个半角盘古空格、引述原话/古籍统一使用直角引号「」并禁用英式 `，」` 插叙写法；`arbiter.py` 新增 `english_style_quote_comma_in_zh` 质检告警自动拦截句中 `，」`。
+
+### Fixed
+- **Antigravity (`agy`) 沙盒首次调用门禁读取源 JSON 报 `Permission denied`**：在 `antigravity.py` 的会话只读白名单中显式挂载 `job_manifest.json` 指向的 `source_json_path`，消除 `commit-review` / `verify-bundle` 首次执行的权限重试损耗。
+
 ## [4.2.1] - 2026-12-25
 
 ### Performance

@@ -61,7 +61,9 @@ proofread <base>.beautified.json 明确校对已有目标文本，每次重跑�
 | HARNESS_PROVIDER | antigravity | AI Harness 厂商（当前支持 `antigravity`，需已安装并登录 `agy` CLI） |
 | HARNESS_MODEL / HARNESS_EFFORT | 留空 | 传给 Harness 的模型 slug 与推理强度 |
 | HARNESS_TIMEOUT | 1800 | 单视频 Harness 会话总超时秒数 |
-| HARNESS_SENTENCE_PART_SIZE | 40 | 本地冻结待译句段的分片大小 |
+| HARNESS_SENTENCE_PART_SIZE | 40 | 本地冻结待译句段的分片大小（Antigravity 等大上下文引擎可设为 60） |
+| HARNESS_STAGED_SESSIONS | auto | 分阶段清爽会话模式：`auto`（≥60 句自动拆分 Phase 1 考据与 Phase 2 分批翻译会话）/ `1` / `0` |
+| HARNESS_SESSION_BATCH_PARTS | 5 | 分阶段模式下每个全新翻译会话连续处理的分卷数（下一批自动附带上一卷末尾 6 句译文衔接语境） |
 | HARNESS_MAX_CONCURRENCY | 1 | batch 中并发运行 Harness 的上限 |
 | AGY_PATH_WIN / AGY_PATH_LINUX | 留空 | 显式覆盖 `agy` 可执行文件路径 |
 

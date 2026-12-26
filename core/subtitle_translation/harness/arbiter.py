@@ -59,7 +59,9 @@ _CAMEL_LOWER_PREFIX_RE = re.compile(r"^[a-z][A-Z]")
 _WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
 _ZH_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("「", "」"), ("《", "》"), ("（", "）"))
 _ZH_TRAILING_BAD_PUNC_RE = re.compile(r"[。，,]+(?=[」』》）\"'”’\s]*$)")
-_MAX_ZH_EVENT_CHARS = 30
+_ZH_MID_QUOTE_COMMA_RE = re.compile(r"[，,]\s*」(?=\s*\S)")
+_MAX_ZH_EVENT_CHARS = 26
+_MAX_EN_EVENT_CHARS = 90
 _MIN_ZH_EM_DASH_SENTENCES = 10
 _MIN_ZH_EM_DASH_COUNT = 4
 _MAX_ZH_EM_DASH_RATIO = 0.08
@@ -75,6 +77,7 @@ def lint_bundle_deliverables(
     """Return non-blocking display quality warnings on verified subtitle deliverables."""
     warnings: list[dict[str, Any]] = []
     check_en = (source_lang_code or "").strip().lower().startswith("en")
+    check_en_target = (target_lang_code or "").strip().lower().startswith("en")
     check_zh = (target_lang_code or "").strip().lower().startswith("zh")
     total_en_quotes = 0
     zh_sentence_count = 0
@@ -116,6 +119,34 @@ def lint_bundle_deliverables(
                             "code": "mid_sentence_cap_in_display",
                             "sentence_id": sid,
                             "message": f"Sentence #{sid} display English has stray cap after comma (', {match.group(1)}'): {snippet!r}",
+                        }
+                    )
+                    break
+            if "source_parts" in row:
+                for idx, part in enumerate(en_parts):
+                    en_len = len(str(part).strip())
+                    if en_len > _MAX_EN_EVENT_CHARS:
+                        warnings.append(
+                            {
+                                "code": "overlong_en_event",
+                                "sentence_id": sid,
+                                "event_index": idx,
+                                "message": f"Sentence #{sid} part #{idx + 1} English subtitle is long ({en_len} chars > {_MAX_EN_EVENT_CHARS})",
+                            }
+                        )
+                        break
+
+        if check_en_target:
+            target_parts_en = [str(p) for p in (row.get("target_parts") or [])]
+            for idx, part in enumerate(target_parts_en):
+                en_len = len(part.strip())
+                if en_len > _MAX_EN_EVENT_CHARS:
+                    warnings.append(
+                        {
+                            "code": "overlong_en_event",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} English subtitle is long ({en_len} chars > {_MAX_EN_EVENT_CHARS})",
                         }
                     )
                     break
@@ -164,6 +195,17 @@ def lint_bundle_deliverables(
                             "sentence_id": sid,
                             "event_index": idx,
                             "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle ends with trailing period/comma ({stripped_part[-6:]!r})",
+                        }
+                    )
+                    break
+            for idx, part in enumerate(target_parts):
+                if _ZH_MID_QUOTE_COMMA_RE.search(part):
+                    warnings.append(
+                        {
+                            "code": "english_style_quote_comma_in_zh",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle uses English-style comma inside closing quote (，」); omit the comma before 」",
                         }
                     )
                     break
@@ -691,6 +733,118 @@ def _validate_metadata_output(job_dir: Path, manifest: dict[str, Any]) -> tuple[
     }, []
 
 
+_CJK_NO_JOIN_END = frozenset("，。！？；：、…「《（—-")
+_CJK_NO_JOIN_START = frozenset("」》）")
+
+
+def _derive_whole_translation(cleaned_targets: list[str], target_lang_code: str) -> str:
+    """Derive a sentence-level translation from split target_parts when whole text is omitted."""
+    if len(cleaned_targets) == 1:
+        return cleaned_targets[0]
+    code = (target_lang_code or "").strip().lower()
+    if code.startswith(("zh", "ja", "ko")):
+        out = cleaned_targets[0]
+        sep = "、" if code.startswith("ja") else "，"
+        for nxt in cleaned_targets[1:]:
+            if not out or not nxt:
+                out += nxt
+            elif out[-1] in _CJK_NO_JOIN_END or nxt[0] in _CJK_NO_JOIN_START:
+                out += nxt
+            else:
+                out += sep + nxt
+        return out
+    return " ".join(cleaned_targets)
+
+
+def _parse_part_selection(spec: str, total_parts: int) -> set[int]:
+    """Parse 1-based part selectors like '1-5' or '1,2,3' into a validated set of part indices."""
+    raw = (spec or "").strip()
+    if not raw:
+        raise ValueError("parts selector must not be empty")
+    selected: set[int] = set()
+    for token in raw.split(","):
+        piece = token.strip()
+        if not piece:
+            continue
+        if "-" in piece:
+            lo_s, hi_s = piece.split("-", 1)
+            lo = int(lo_s.strip())
+            hi = int(hi_s.strip())
+            if lo <= 0 or hi < lo or hi > total_parts:
+                raise ValueError(f"part range {piece!r} out of bounds (1..{total_parts})")
+            selected.update(range(lo, hi + 1))
+        else:
+            idx = int(piece)
+            if idx <= 0 or idx > total_parts:
+                raise ValueError(f"part index {idx} out of bounds (1..{total_parts})")
+            selected.add(idx)
+    if not selected:
+        raise ValueError("parts selector resolved to empty set")
+    return selected
+
+
+def extract_part_tail_context(
+    job_dir: Path,
+    part_output_rel: str,
+    *,
+    max_items: int = 6,
+) -> list[dict[str, Any]]:
+    """Extract the last few translated sentences from a completed part for cross-session continuity."""
+    if max_items <= 0 or not part_output_rel:
+        return []
+    out_path = job_dir / part_output_rel
+    if not out_path.is_file():
+        return []
+    try:
+        out_data = read_json_object(out_path)
+    except (OSError, ValueError):
+        return []
+    items = out_data.get("items")
+    if not isinstance(items, list) or not items:
+        return []
+
+    # Optionally load matching frozen source texts for side-by-side reference
+    source_by_id: dict[int, str] = {}
+    in_name = Path(part_output_rel).name.replace("subtitles_part_", "sentences_part_")
+    in_path = job_dir / "work" / in_name
+    if in_path.is_file():
+        try:
+            in_data = read_json_object(in_path)
+            for sitem in in_data.get("items") or []:
+                if isinstance(sitem, dict) and isinstance(sitem.get("id"), int):
+                    source_by_id[sitem["id"]] = str(sitem.get("source") or "")
+        except (OSError, ValueError):
+            pass
+
+    tail: list[dict[str, Any]] = []
+    for row in items[-max_items:]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), int):
+            continue
+        sid = row["id"]
+        tp = row.get("target_parts")
+        if isinstance(tp, list) and tp:
+            tr_text = " / ".join(str(p).strip() for p in tp if str(p).strip())
+        else:
+            tr_text = ""
+            for key in ("zh", "translation", "text"):
+                val = row.get(key)
+                if isinstance(val, str) and val.strip():
+                    tr_text = val.strip()
+                    break
+            if not tr_text:
+                for key, val in row.items():
+                    if key not in {"id", "source", "source_parts", "display_source", "display_source_parts"} and isinstance(val, str) and val.strip():
+                        tr_text = val.strip()
+                        break
+        if not tr_text:
+            continue
+        entry: dict[str, Any] = {"id": sid, "translation": tr_text}
+        if sid in source_by_id and source_by_id[sid]:
+            entry["source"] = source_by_id[sid]
+        tail.append(entry)
+    return tail
+
+
 def _validate_part_output(
     job_dir: Path,
     part_info: dict[str, Any],
@@ -741,28 +895,70 @@ def _validate_part_output(
         part_seen.add(sid)
 
         segment = segments_by_id[sid]
-        try:
-            whole = translation_row_text(row, ctx)
-        except ValueError as error:
-            errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
-            continue
-        if _looks_like_placeholder(whole):
-            errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
-            continue
 
         if split_enabled:
-            source_parts = row.get("source_parts")
-            target_parts = row.get("target_parts")
-            if not isinstance(source_parts, list) or not isinstance(target_parts, list) or not source_parts or len(source_parts) != len(target_parts):
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response needs equal nonempty source_parts and target_parts"})
-                continue
-            if any(not isinstance(p, str) or not p.strip() for p in [*source_parts, *target_parts]):
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split parts must be nonempty strings"})
-                continue
-            cleaned_targets = [t._strip_speaker_labels(p) for p in target_parts]
-            if any(not p or _looks_like_placeholder(p) for p in cleaned_targets):
-                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split target parts must be actual nonempty translations"})
-                continue
+            raw_source_parts = row.get("source_parts")
+            raw_target_parts = row.get("target_parts")
+            has_explicit_whole = any(
+                key in row and row[key] is not None
+                for key in (ctx.target_lang_code, "translation")
+            )
+            if raw_target_parts is None and raw_source_parts is None:
+                # Compact unsplit shorthand: {"id": N, "<target_lang>": "..."} -> single cue covering full sentence
+                try:
+                    whole = translation_row_text(row, ctx)
+                except ValueError as error:
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
+                    continue
+                if _looks_like_placeholder(whole):
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
+                    continue
+                cleaned_targets = [t._strip_speaker_labels(whole)]
+                if not cleaned_targets[0] or _looks_like_placeholder(cleaned_targets[0]):
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": "translation must be non-empty"})
+                    continue
+                source_parts = [segment.text]
+            else:
+                if not isinstance(raw_target_parts, list) or not raw_target_parts:
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response needs nonempty target_parts"})
+                    continue
+                if any(not isinstance(p, str) or not p.strip() for p in raw_target_parts):
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split target_parts must be nonempty strings"})
+                    continue
+                cleaned_targets = [t._strip_speaker_labels(p) for p in raw_target_parts]
+                if any(not p for p in cleaned_targets):
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split target parts must be actual nonempty translations"})
+                    continue
+                if any(_looks_like_placeholder(p) for p in cleaned_targets):
+                    errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
+                    continue
+                if raw_source_parts is None:
+                    if len(cleaned_targets) == 1:
+                        source_parts = [segment.text]
+                    else:
+                        errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response with multiple target_parts requires matching source_parts"})
+                        continue
+                else:
+                    if not isinstance(raw_source_parts, list) or len(raw_source_parts) != len(cleaned_targets):
+                        errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split response needs equal nonempty source_parts and target_parts"})
+                        continue
+                    if any(not isinstance(p, str) or not p.strip() for p in raw_source_parts):
+                        errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_split", "message": "split parts must be nonempty strings"})
+                        continue
+                    source_parts = raw_source_parts
+
+                if has_explicit_whole:
+                    try:
+                        whole = translation_row_text(row, ctx)
+                    except ValueError as error:
+                        errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
+                        continue
+                    if _looks_like_placeholder(whole):
+                        errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
+                        continue
+                else:
+                    whole = _derive_whole_translation(cleaned_targets, ctx.target_lang_code)
+
             try:
                 ranges = source_ranges(segment.text, source_parts, ctx.source_lang_code)
             except ValueError as error:
@@ -802,6 +998,19 @@ def _validate_part_output(
                     )
                     continue
                 cleaned_display_parts = [p.strip() for p in raw_disp]
+            elif len(source_parts) == 1 and "display_source" in row and row["display_source"] is not None:
+                raw_disp_src = row["display_source"]
+                if not isinstance(raw_disp_src, str) or not raw_disp_src.strip() or _looks_like_placeholder(raw_disp_src):
+                    errors.append(
+                        {
+                            "id": sid,
+                            "file": part_info["output_file"],
+                            "code": "invalid_display_source",
+                            "message": "display_source must be a non-empty non-placeholder string",
+                        }
+                    )
+                    continue
+                cleaned_display_parts = [raw_disp_src.strip()]
             total_events += len(ranges)
             parsed_entry: dict[str, Any] = {
                 "id": sid,
@@ -813,6 +1022,14 @@ def _validate_part_output(
                 parsed_entry["display_source_parts"] = cleaned_display_parts
             parsed_rows[sid] = parsed_entry
         else:
+            try:
+                whole = translation_row_text(row, ctx)
+            except ValueError as error:
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "invalid_translation", "message": str(error)})
+                continue
+            if _looks_like_placeholder(whole):
+                errors.append({"id": sid, "file": part_info["output_file"], "code": "placeholder_translation", "message": "translation appears to be a placeholder"})
+                continue
             cleaned_display_source = ""
             if "display_source" in row and row["display_source"] is not None:
                 raw_disp_src = row["display_source"]
@@ -939,7 +1156,11 @@ def inspect_partial_bundle(job_dir: Path) -> dict[str, Any]:
     }
 
 
-def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _verify_bundle_detailed(
+    job_dir: Path,
+    *,
+    parts: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     import translate_srt as t
 
     try:
@@ -1013,7 +1234,25 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
     parsed_rows: dict[int, dict[str, Any]] = {}
     total_events = 0
 
-    for part_info in state.get("parts", []):
+    all_parts = state.get("parts", [])
+    selected_indices: set[int] | None = None
+    if parts is not None and str(parts).strip():
+        try:
+            selected_indices = _parse_part_selection(str(parts), len(all_parts))
+        except ValueError as error:
+            return {
+                "ok": False,
+                "stage": "verify-bundle",
+                "error_count": 1,
+                "errors": [{"code": "invalid_parts_selector", "message": str(error)}],
+            }, None
+
+    checked_parts: list[dict[str, Any]] = []
+    for pos, part_info in enumerate(all_parts, start=1):
+        part_num = int(part_info.get("part_index") or pos)
+        if selected_indices is not None and part_num not in selected_indices:
+            continue
+        checked_parts.append(part_info)
         part_rows, part_events, part_errors = _validate_part_output(
             job_dir,
             part_info,
@@ -1026,8 +1265,10 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
         total_events += part_events
         errors.extend(part_errors)
 
-    metadata_obj, meta_errors = _validate_metadata_output(job_dir, manifest)
-    errors.extend(meta_errors)
+    metadata_obj: dict[str, Any] | None = None
+    if selected_indices is None:
+        metadata_obj, meta_errors = _validate_metadata_output(job_dir, manifest)
+        errors.extend(meta_errors)
 
     if errors:
         return {
@@ -1048,8 +1289,11 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
         "stage": "verify-bundle",
         "sentence_count": len(parsed_rows),
         "event_count": total_events,
-        "part_count": len(state.get("parts", [])),
+        "part_count": len(checked_parts),
     }
+    if selected_indices is not None:
+        report["partial"] = True
+        report["parts_checked"] = sorted(selected_indices)
     if quality_warnings:
         report["quality_warnings"] = quality_warnings
 
@@ -1064,9 +1308,9 @@ def _verify_bundle_detailed(job_dir: Path) -> tuple[dict[str, Any], dict[str, An
     )
 
 
-def run_verify_bundle(job_dir: Path) -> dict[str, Any]:
-    """Deterministic Gate 2: validate all subtitle parts and metadata before exit."""
-    report, _ = _verify_bundle_detailed(job_dir)
+def run_verify_bundle(job_dir: Path, *, parts: str | None = None) -> dict[str, Any]:
+    """Deterministic Gate 2: validate all (or selected batch) subtitle parts and metadata before exit."""
+    report, _ = _verify_bundle_detailed(job_dir, parts=parts)
     return report
 
 
@@ -1423,9 +1667,11 @@ def run_inspect_frame(job_dir: Path, *, at: float, crop: str | None = None) -> d
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="subtitle-translation _harness-tool")
     subparsers = parser.add_subparsers(dest="action", required=True)
-    for action in ("commit-review", "verify-bundle"):
-        sub = subparsers.add_parser(action)
-        sub.add_argument("--job-dir", required=True)
+    commit_sub = subparsers.add_parser("commit-review")
+    commit_sub.add_argument("--job-dir", required=True)
+    verify_sub = subparsers.add_parser("verify-bundle")
+    verify_sub.add_argument("--job-dir", required=True)
+    verify_sub.add_argument("--parts", default=None, help="Optional 1-based part selector (e.g. '1-5' or '1,2,3') for batch validation")
     inspect_sub = subparsers.add_parser("inspect-frame")
     inspect_sub.add_argument("--job-dir", required=True)
     inspect_sub.add_argument("--at", type=float, required=True)
@@ -1435,7 +1681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.action == "commit-review":
         result = run_commit_review(job_dir)
     elif args.action == "verify-bundle":
-        result = run_verify_bundle(job_dir)
+        result = run_verify_bundle(job_dir, parts=args.parts)
     else:
         result = run_inspect_frame(job_dir, at=args.at, crop=args.crop)
     print(json.dumps(result, ensure_ascii=False))

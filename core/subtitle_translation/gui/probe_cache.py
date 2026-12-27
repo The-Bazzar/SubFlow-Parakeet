@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .jobs import default_gui_state_dir
+from .job_planner import default_gui_state_dir
 
 logger = logging.getLogger(__name__)
 

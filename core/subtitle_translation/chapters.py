@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .config import ProjectConfig
 from .process import capture_command
-from .stages import _ffprobe_path
+from .stage_common import _ffprobe_path
 
 
 @dataclass(frozen=True)

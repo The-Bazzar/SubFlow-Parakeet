@@ -634,7 +634,7 @@ def reconstruct_progress_from_log(
     """Reconstruct stage progress summary from an existing log file (for historical jobs)."""
     if not log_path.is_file():
         return None
-    from .jobs import parse_log_line
+    from .job_planner import parse_log_line
 
     tracker = StageProgressTracker(command, planned_stages)
     try:

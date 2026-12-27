@@ -19,14 +19,9 @@ from .adapter import HarnessAdapter, HarnessRuntimeInfo
 from .antigravity import AntigravityAdapter
 from .codex import CodexAdapter
 from .deepseek import DeepSeekHarnessAdapter
-from .arbiter import (
-    ImportedHarnessBundle,
-    extract_part_tail_context,
-    import_verified_bundle,
-    inspect_partial_bundle,
-    prepare_skipped_knowledge_sentences,
-    run_verify_bundle,
-)
+from .bundle_import import ImportedHarnessBundle, import_verified_bundle
+from .bundle_verify import extract_part_tail_context, inspect_partial_bundle, run_verify_bundle
+from .review_gate import prepare_skipped_knowledge_sentences
 from .bundle import (
     BUNDLE_SCHEMA,
     DEFAULT_SENTENCE_PART_SIZE,
@@ -775,7 +770,14 @@ def run_harness_semantic_workflow(
     admission_guard: Callable[[], None] | None = None,
 ) -> HarnessWorkflowOutcome:
     """Delegate the remote semantic workflow to the configured AI Harness and verify deliverables."""
-    import translate_srt as t
+    from ..language_utils import render_prompt_template
+    from ..llm_session import _read_text_file, load_prompt
+    from ..project_metadata import read_metadata
+    from ..prompt_defaults import (
+        _GLOSSARY_PROMPT_FALLBACK,
+        _PROOFREAD_PROMPT_FALLBACK,
+        _TRANSLATE_PROMPT_FALLBACK,
+    )
 
     if admission_guard:
         admission_guard()
@@ -791,8 +793,8 @@ def run_harness_semantic_workflow(
     max_inspect_frames = int(raw_quota) if raw_quota.isdigit() else 24
     bound_video = Path(video_path) if video_path else None
 
-    title, webpage_url, tags = t.read_metadata(ctx)
-    desc_text = t._read_text_file(ctx.desc) if os.path.isfile(ctx.desc) else ""
+    title, webpage_url, tags = read_metadata(ctx)
+    desc_text = _read_text_file(ctx.desc) if os.path.isfile(ctx.desc) else ""
     try:
         chapters = read_original_chapters(ctx.dir, ctx.base, ffmpeg_path)
     except (OSError, ValueError) as error:
@@ -812,17 +814,17 @@ def run_harness_semantic_workflow(
     ]
     staged_sessions = _should_use_staged_sessions(config, len(units))
 
-    glossary_prompt = t.render_prompt_template(
-        t.load_prompt("glossary_prompt", t._GLOSSARY_PROMPT_FALLBACK), ctx
+    glossary_prompt = render_prompt_template(
+        load_prompt("glossary_prompt", _GLOSSARY_PROMPT_FALLBACK), ctx
     )
-    translate_prompt = t.render_prompt_template(
-        t.load_prompt("translate_prompt", t._TRANSLATE_PROMPT_FALLBACK), ctx
+    translate_prompt = render_prompt_template(
+        load_prompt("translate_prompt", _TRANSLATE_PROMPT_FALLBACK), ctx
     )
-    split_prompt = t.render_prompt_template(
-        t.load_prompt("split_prompt", SPLIT_PROMPT_FALLBACK), ctx
+    split_prompt = render_prompt_template(
+        load_prompt("split_prompt", SPLIT_PROMPT_FALLBACK), ctx
     )
-    proofread_prompt = t.render_prompt_template(
-        t.load_prompt("proofread_prompt", t._PROOFREAD_PROMPT_FALLBACK), ctx
+    proofread_prompt = render_prompt_template(
+        load_prompt("proofread_prompt", _PROOFREAD_PROMPT_FALLBACK), ctx
     )
 
     metadata_dict = {

@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import __version__
 from ..hardware import detect_hardware_profile, run_doctor
-from .jobs import default_gui_state_dir
+from .job_planner import default_gui_state_dir
 from .settings import (
     DesktopSettings,
     desktop_config_dir,

@@ -25,9 +25,14 @@ from .aligned_transcript import map_display_words, map_expanded_mfa_words, prepa
 from .artifacts import file_sha256, json_sha256, read_json_object, text_sha256
 from .mfa import CORPUS_POLICY, MFA_WSL_HF_PROFILE, align_window_corpus, canonical_audio_duration, validate_alignment
 from .mfa_pipeline import canonical_audio
-from .sentence_segmenter import segment_spoken_sentences
-from .source_review import compose_adopted_text
 from .project_logging import log, logged_stage
+from .review_proofread import source_events_are_valid
+from .scene_detection import detect_project_scenes
+from .sentence_segmenter import segment_spoken_sentences
+from .source_alignment import text_tokens
+from .source_review import compose_adopted_text
+from .subtitle_export import has_subtitle_text, load_transcript
+from .transcript_models import SplitEvent, Transcript, TranscriptSegment, TranscriptWord
 
 
 POLICY = "post-translation-windowed-mfa-v2"
@@ -75,8 +80,6 @@ def _resolve_tight_gap_merge(config: Any) -> float:
 
 
 def text_source(review, source):
-    import translate_srt as t
-
     text = review["text"]
     if (review["language"] != "en" or text_sha256(text) != review["text_sha256"]
             or compose_adopted_text(review["items"], "en") != (text, review["source_map"])):
@@ -99,7 +102,7 @@ def text_source(review, source):
         if (type(begin) not in (int, float) or type(finish) not in (int, float)
                 or not math.isfinite(begin) or not math.isfinite(finish) or not 0 <= begin < finish):
             raise ValueError("invalid source coarse timing")
-        segment = t.TranscriptSegment(len(segments) + 1, begin, finish, text[start:end])
+        segment = TranscriptSegment(len(segments) + 1, begin, finish, text[start:end])
         segment.source_range = (start, end)
         segment.source_refs = list(dict.fromkeys(ref for i in items for ref in i["source_refs"]))
         segment.text_origin = "glossary_corrected" if any(i["decision"] == "edit" for i in items) else "glossary_selected"
@@ -111,12 +114,10 @@ def text_source(review, source):
     raw.pop("word_segments", None)
     raw["_asr"] = {"schema_version": 2, "pipeline": POLICY, "final_text_sha256": review["text_sha256"],
                    "source_review_generation": review.get("generation", "")}
-    return t.Transcript(source.path, "en", segments, raw)
+    return Transcript(source.path, "en", segments, raw)
 
 
 def load_text_checkpoint(source, review, ctx, force=False):
-    import translate_srt as t
-
     identity = json_sha256({"policy": POLICY, "review": review, "source": source.to_json(),
                            "project": ctx.dir, "languages": [ctx.source_lang_code, ctx.target_lang_code]})
     root = Path(ctx.dir) / ".asr_work" / "text_events" / identity
@@ -127,12 +128,12 @@ def load_text_checkpoint(source, review, ctx, force=False):
     fresh.raw = {k: v for k, v in fresh.to_json().items() if k != "segments"}
     if not force:
         try:
-            cached = t.load_transcript(str(path))
+            cached = load_transcript(str(path))
             cached.raw.pop("word_segments", None)
             if (cached.raw == fresh.raw and len(cached.segments) == len(fresh.segments)
                     and all((a.index, a.text, round(a.start, 3), round(a.end, 3), a.source_range, a.source_refs, a.segment_timing)
                             == (b.index, b.text, round(b.start, 3), round(b.end, 3), b.source_range, b.source_refs, b.segment_timing)
-                            and not a.words and (t.source_events_are_valid(a) or not a.split_events)
+                            and not a.words and (source_events_are_valid(a) or not a.split_events)
                             for a, b in zip(cached.segments, fresh.segments))):
                 return cached, path
         except (OSError, ValueError, TypeError, KeyError, SystemExit):
@@ -547,8 +548,6 @@ def align_events(
     *,
     source_transcript=None,
 ):
-    import translate_srt as t
-
     if admission_guard:
         admission_guard()
     result = copy.deepcopy(transcript)
@@ -588,10 +587,10 @@ def align_events(
     work = runtime.work_directory / json_sha256(str(Path(ctx.dir).resolve())) if runtime.work_directory else local / "mfa"
     batch_artifact = transcript.raw.get("_batch_artifact", {})
     entries = _prepare_window_entries(
-        windows, review, audio, audio_hash, batch_artifact, work, deadline, t.text_tokens, admission_guard
+        windows, review, audio, audio_hash, batch_artifact, work, deadline, text_tokens, admission_guard
     )
     remaining = deadline - time.monotonic()
-    results = (align_window_corpus(entries, runtime, work, t.text_tokens, admission_guard=admission_guard, time_budget=remaining)
+    results = (align_window_corpus(entries, runtime, work, text_tokens, admission_guard=admission_guard, time_budget=remaining)
                if entries and remaining > 0 else {})
     asr_words = _collect_asr_words(
         source_transcript if source_transcript is not None else getattr(transcript, "_asr_fallback_source", None)
@@ -605,7 +604,7 @@ def align_events(
     for idx, window in enumerate(windows):
         if admission_guard:
             admission_guard()
-        mapped, failure = _decode_window_alignment(window, results.get(window["id"]), review, runtime, t.text_tokens)
+        mapped, failure = _decode_window_alignment(window, results.get(window["id"]), review, runtime, text_tokens)
         decoded_windows.append((window, mapped, failure))
         if not mapped and merge_tight_gap > 0.0 and len(window["segments"]) > 1:
             retry_window_indices.add(idx)
@@ -623,12 +622,12 @@ def align_events(
             merge_tight_gap_seconds=0.0,
         )
         retry_entries = _prepare_window_entries(
-            retry_plan, review, audio, audio_hash, batch_artifact, work, deadline, t.text_tokens, admission_guard
+            retry_plan, review, audio, audio_hash, batch_artifact, work, deadline, text_tokens, admission_guard
         )
         retry_remaining = deadline - time.monotonic()
         retry_results = (
             align_window_corpus(
-                retry_entries, runtime, work, t.text_tokens, admission_guard=admission_guard, time_budget=retry_remaining
+                retry_entries, runtime, work, text_tokens, admission_guard=admission_guard, time_budget=retry_remaining
             )
             if retry_entries and retry_remaining > 0
             else {}
@@ -636,7 +635,7 @@ def align_events(
         retry_by_seg: dict[int, list[tuple[dict[str, Any], list[dict[str, Any]], str]]] = {}
         for sub_win in retry_plan:
             sub_mapped, sub_failure = _decode_window_alignment(
-                sub_win, retry_results.get(sub_win["id"]), review, runtime, t.text_tokens
+                sub_win, retry_results.get(sub_win["id"]), review, runtime, text_tokens
             )
             key_sid = sub_win["segments"][0]
             retry_by_seg.setdefault(key_sid, []).append((sub_win, sub_mapped, sub_failure))
@@ -662,12 +661,12 @@ def align_events(
                 continue
             sa, sb = segment.source_range
             words = [w for w in mapped if sa <= w["source_range"][0] and w["source_range"][1] <= sb]
-            valid = bool(words) and "".join(t.text_tokens(" ".join(w["word"] for w in words))) == "".join(t.text_tokens(segment.text))
+            valid = bool(words) and "".join(text_tokens(" ".join(w["word"] for w in words))) == "".join(text_tokens(segment.text))
             event_times = []
             for event in segment.split_events:
                 left, right = event.source_range
                 selected = [w for w in words if sa + left <= w["source_range"][0] and w["source_range"][1] <= sa + right]
-                complete = bool(selected) and t.text_tokens(" ".join(w["word"] for w in selected)) == t.text_tokens(event.en)
+                complete = bool(selected) and text_tokens(" ".join(w["word"] for w in selected)) == text_tokens(event.en)
                 valid = valid and complete
                 if selected:
                     event_times.append((selected[0]["start"], selected[-1]["end"]))
@@ -679,14 +678,14 @@ def align_events(
                     event.start, event.end = r_start, r_end
                 segment.start = segment.split_events[0].start
                 segment.end = segment.split_events[-1].end
-                segment.words = [t.TranscriptWord.from_json(w) for w in words]
+                segment.words = [TranscriptWord.from_json(w) for w in words]
                 segment.word_timing = {"status": "available", "aligner": aligner_tag}
                 segment.segment_timing = {"quality": "aligned", "basis": "mfa_words", "text_planned": True,
                                           "input_range": coarse_bounds}
                 continue
 
             # Tier-2 fallback: preserve split_events using ASR (Parakeet) word timestamps
-            asr_projection = _project_segment_from_asr_words(segment, asr_words, t.text_tokens)
+            asr_projection = _project_segment_from_asr_words(segment, asr_words, text_tokens)
             if asr_projection is not None:
                 fb_words, fb_event_times = asr_projection
                 coarse_bounds = [segment.start, segment.end]
@@ -696,7 +695,7 @@ def align_events(
                     event.start, event.end = r_start, r_end
                 segment.start = segment.split_events[0].start
                 segment.end = segment.split_events[-1].end
-                segment.words = [t.TranscriptWord.from_json(w) for w in fb_words]
+                segment.words = [TranscriptWord.from_json(w) for w in fb_words]
                 segment.word_timing = {"status": "available", "aligner": "asr-word-fallback"}
                 segment.segment_timing = {
                     "quality": "asr_fallback",
@@ -718,7 +717,7 @@ def align_events(
                 joined_disp = " ".join(ev.display_source_text() for ev in segment.split_events).strip()
                 if joined_disp and joined_disp != segment.text.strip():
                     coarse_display_en = joined_disp
-            segment.split_events = [t.SplitEvent(segment.start, segment.end, segment.text, segment.translation,
+            segment.split_events = [SplitEvent(segment.start, segment.end, segment.text, segment.translation,
                                    json_sha256([segment.event_plan_key, "coarse-whole"])[:24], (0, len(segment.text)),
                                    coarse_display_en)]
             segment.words = []
@@ -734,8 +733,6 @@ def align_events(
 
 def merge_coarse_overlaps(transcript, review):
     """Project overlapping coarse contexts together, without guessed word times."""
-    import translate_srt as t
-
     grouped = []
     for segment in transcript.segments:
         grouped.append(segment)
@@ -761,7 +758,7 @@ def merge_coarse_overlaps(transcript, review):
             merged.segment_timing = {"quality": "coarse", "basis": "source_input_range", "text_planned": True}
             if right.text_origin == "glossary_corrected":
                 merged.text_origin = right.text_origin
-            merged.split_events = [t.SplitEvent(merged.start, merged.end, merged.text, merged.translation,
+            merged.split_events = [SplitEvent(merged.start, merged.end, merged.text, merged.translation,
                                    merged.event_plan_key[:24], (0, len(merged.text)))]
             grouped[-2:] = [merged]
             log("WARNING", f'Warning: MFA coarse overlap: merged contexts #{left.index}/#{right.index}; preserved complete bilingual text')
@@ -785,8 +782,6 @@ def finish_timing(
     *,
     source_transcript=None,
 ):
-    import translate_srt as t
-
     options = copy.deepcopy(options)
     timed = align_events(
         transcript,
@@ -801,15 +796,15 @@ def finish_timing(
     if not skip:
         if admission_guard:
             admission_guard()
-        t.detect_project_scenes(ctx, video, options, )
+        detect_project_scenes(ctx, video, options)
     key = json_sha256({"policy": POLICY, "postprocess": POSTPROCESS_POLICY, "timed": timed.to_json()})
     marker = Path(ctx.dir) / ".asr_work" / "text_events" / (json_sha256(str(Path(ctx.beautified_json).resolve())) + ".timed.json")
     if not force:
         try:
             manifest = read_json_object(marker)
             if manifest["key"] == key and manifest["sha256"] == file_sha256(ctx.beautified_json):
-                cached = t.load_transcript(ctx.beautified_json)
-                if all(t.source_events_are_valid(s) and t.has_subtitle_text(s.split_events)
+                cached = load_transcript(ctx.beautified_json)
+                if all(source_events_are_valid(s) and has_subtitle_text(s.split_events)
                        for s in cached.segments):
                     return cached, marker, key
         except (OSError, ValueError, TypeError, KeyError, SystemExit):

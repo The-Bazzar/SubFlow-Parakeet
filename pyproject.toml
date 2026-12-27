@@ -8,10 +8,6 @@ dependencies = [
     "loguru>=0.7.3,<1",
     "openai>=1.0.0",
     "langcodes[data]>=3.4.0",
-    "langchain>=0.3.0",
-    "langchain-chroma>=0.2.0",
-    "langchain-openai>=0.2.0",
-    "chromadb>=0.5.0",
     "tavily-python>=0.5.0",
     "pysbd==0.3.4",
 ]
@@ -25,10 +21,12 @@ desktop = [
     "uvicorn[standard]>=0.30",
     "darkdetect>=0.8",
 ]
-desktop-v4 = [
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.30",
-    "darkdetect>=0.8",
+rag = [
+    "langchain-chroma>=0.2.0",
+    "chromadb>=0.5.0",
+]
+dev = [
+    "ruff>=0.8.0",
 ]
 
 [project.scripts]
@@ -65,3 +63,11 @@ subtitle_translation = [
     "examples/*",
     "examples/.env.example",
 ]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 140
+
+[tool.ruff.lint]
+# High-signal correctness & undefined-name gate (syntax, invalid types, undefined names)
+select = ["E9", "F63", "F7", "F82"]

@@ -108,7 +108,7 @@ chmod +x scripts/setup.sh scripts/update.sh
 ```
 
 > [!TIP]
-> 纯 CPU 轻薄本可选 `-Profile lite` / `--profile lite`（约 600 MB，启用 Parakeet ONNX `int8`）；未装 Rust 工具链时可用 `.\scripts\dev_v4.ps1 -Shell electron` 进行前端调试。日常升级执行 [update.bat](update.bat) 或 `./scripts/update.sh`。
+> 纯 CPU 轻薄本可选 `-Profile lite` / `--profile lite`（约 600 MB，启用 Parakeet ONNX `int8`）。日常升级执行 [update.bat](update.bat) 或 `./scripts/update.sh`。
 
 ### 常用 CLI 命令
 
@@ -237,22 +237,8 @@ subtitle-translation setup-mfa
 
 ---
 
-## Star History
-
-<div align="center">
-  <a href="https://star-history.com/#The-Bazzar/SubFlow-Parakeet&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=The-Bazzar/SubFlow-Parakeet&type=Date&theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=The-Bazzar/SubFlow-Parakeet&type=Date" />
-      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=The-Bazzar/SubFlow-Parakeet&type=Date" width="100%" />
-    </picture>
-  </a>
-</div>
-
----
-
 ## 开源协议与致谢
 
 本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 开源，详见 [LICENSE](LICENSE)。
 
-致谢：[Subtitle-translation](LICENSE)、[NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)、[onnx-asr](https://github.com/istupakov/onnx-asr)、[WhisperX](https://github.com/m-bain/whisperX)、[Montreal Forced Aligner](https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner)、[Tauri 2](https://v2.tauri.app/)、[React](https://react.dev/)、[CodeMirror 6](https://codemirror.net/)、[FastAPI](https://fastapi.tiangolo.com/)、[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[FFmpeg](https://ffmpeg.org/)、[mpv](https://mpv.io/)、[uv](https://github.com/astral-sh/uv)。
+致谢：[Subtitle-translation](https://github.com/The-Bazzar/Subtitle-translation)、[NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)、[onnx-asr](https://github.com/istupakov/onnx-asr)、[WhisperX](https://github.com/m-bain/whisperX)、[Montreal Forced Aligner](https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner)、[Tauri 2](https://v2.tauri.app/)、[React](https://react.dev/)、[CodeMirror 6](https://codemirror.net/)、[FastAPI](https://fastapi.tiangolo.com/)、[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[FFmpeg](https://ffmpeg.org/)、[mpv](https://mpv.io/)、[uv](https://github.com/astral-sh/uv)。

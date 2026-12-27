@@ -73,7 +73,7 @@ Always run media commands from the user's chosen **output/workspace directory** 
   ```
 - **Desktop Workbench (v4 Tauri 2)**:
   - Windows prebuilt binary: run `dist/SubFlowParakeet-v4.exe` (or installed shortcut).
-  - Source dev launch: `.\scripts\dev_v4.ps1` (or `.\scripts\dev_v4.ps1 -Shell electron` without Rust).
+  - Source dev launch: `.\scripts\dev_v4.ps1` (Tauri 2 + Vite HMR).
   - Build Windows EXE + NSIS installer: `.\scripts\build_v4_tauri.ps1`.
 
 ## 4. Troubleshooting Checklist

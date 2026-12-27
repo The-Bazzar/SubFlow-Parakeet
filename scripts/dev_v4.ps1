@@ -1,14 +1,10 @@
 <#
 .SYNOPSIS
-    Launch the SubFlow Parakeet v4 Desktop Workbench (Tauri 2 default, optional Electron fallback).
-.PARAMETER Shell
-    Desktop shell to launch: 'tauri' (default, WebView2 ~12 MB native binary) or 'electron'.
+    Launch the SubFlow Parakeet v4 Desktop Workbench (Tauri 2 + Vite HMR).
 .PARAMETER Prod
     Build production bundles and launch without the Vite HMR dev server.
 #>
 param(
-    [ValidateSet("tauri", "electron")]
-    [string]$Shell = "tauri",
     [switch]$Prod
 )
 
@@ -47,81 +43,34 @@ Push-Location $AppDir
 try {
     if (-not (Test-Path (Join-Path $AppDir "node_modules"))) {
         Write-Host ">>> Installing frontend dependencies with pnpm..." -ForegroundColor Cyan
-        pnpm install
+        pnpm install --frozen-lockfile
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    if ($Shell -eq "tauri") {
-        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-            throw "Rust / Cargo not found in PATH. Install Rustup (https://rustup.rs) or run with '-Shell electron'."
-        }
-        $env:SUBFLOW_PROJECT_DIR = $RepoRoot
-
-        if ($Prod) {
-            Write-Host ">>> Building Tauri 2 production bundle..." -ForegroundColor Cyan
-            pnpm run tauri:build
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $exe = Join-Path $AppDir "src-tauri\target\release\subflow-parakeet-desktop.exe"
-            if (-not (Test-Path $exe)) {
-                throw "Built Tauri executable not found at $exe"
-            }
-            Write-Host ">>> Launching SubFlow Parakeet v4 (Tauri 2 Release)..." -ForegroundColor Green
-            & $exe --project-dir $RepoRoot
-            exit $LASTEXITCODE
-        }
-
-        $nodeExe = (Get-Command node -ErrorAction Stop).Source
-        $viteCli = Join-Path $AppDir "node_modules\vite\bin\vite.js"
-        if (-not (Test-Path $viteCli)) {
-            throw "Vite CLI not found at $viteCli. Run 'pnpm install' in apps\desktop-v4 first."
-        }
-
-        Write-Host ">>> Starting Vite HMR server on http://127.0.0.1:5174 ..." -ForegroundColor Cyan
-        $viteProc = Start-Process -FilePath $nodeExe `
-            -ArgumentList @($viteCli, "--host", "127.0.0.1", "--port", "5174", "--strictPort") `
-            -WorkingDirectory $AppDir `
-            -PassThru `
-            -NoNewWindow
-
-        $ready = $false
-        for ($i = 0; $i -lt 40; $i++) {
-            if ($viteProc.HasExited) {
-                throw "Vite dev server exited unexpectedly with code $($viteProc.ExitCode)."
-            }
-            try {
-                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:5174" -TimeoutSec 1 -UseBasicParsing
-                if ($resp.StatusCode -eq 200) { $ready = $true; break }
-            } catch {
-                Start-Sleep -Milliseconds 250
-            }
-        }
-        if (-not $ready) {
-            throw "Vite dev server did not start within 10 seconds."
-        }
-
-        Write-Host ">>> Launching Tauri 2 v4 workbench (WebView2 + Vite HMR)..." -ForegroundColor Green
-        pnpm run tauri:dev
-        exit $LASTEXITCODE
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw "Rust / Cargo not found in PATH. Install Rustup (https://rustup.rs) first."
     }
+    $env:SUBFLOW_PROJECT_DIR = $RepoRoot
 
-    # Optional Electron shell fallback
     if ($Prod) {
-        Write-Host ">>> Building Electron shell + React 19 production bundle..." -ForegroundColor Cyan
-        pnpm run build
+        Write-Host ">>> Building Tauri 2 production bundle..." -ForegroundColor Cyan
+        pnpm run tauri:build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        Write-Host ">>> Launching SubFlow Parakeet v4 (Electron)..." -ForegroundColor Green
-        Remove-Item Env:VITE_DEV_SERVER_URL -ErrorAction SilentlyContinue
-        $env:SUBFLOW_PROJECT_DIR = $RepoRoot
-        pnpm exec electron .
+        $exe = Join-Path $AppDir "src-tauri\target\release\subflow-parakeet-desktop.exe"
+        if (-not (Test-Path $exe)) {
+            throw "Built Tauri executable not found at $exe"
+        }
+        Write-Host ">>> Launching SubFlow Parakeet v4 (Tauri 2 Release)..." -ForegroundColor Green
+        & $exe --project-dir $RepoRoot
         exit $LASTEXITCODE
     }
-
-    Write-Host ">>> Building Electron main & preload bundles..." -ForegroundColor Cyan
-    pnpm run build:electron
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $nodeExe = (Get-Command node -ErrorAction Stop).Source
     $viteCli = Join-Path $AppDir "node_modules\vite\bin\vite.js"
+    if (-not (Test-Path $viteCli)) {
+        throw "Vite CLI not found at $viteCli. Run 'pnpm install' in apps\desktop-v4 first."
+    }
+
     Write-Host ">>> Starting Vite HMR server on http://127.0.0.1:5174 ..." -ForegroundColor Cyan
     $viteProc = Start-Process -FilePath $nodeExe `
         -ArgumentList @($viteCli, "--host", "127.0.0.1", "--port", "5174", "--strictPort") `
@@ -145,10 +94,9 @@ try {
         throw "Vite dev server did not start within 10 seconds."
     }
 
-    Write-Host ">>> Launching Electron v4 window (hot reload enabled)..." -ForegroundColor Green
-    $env:VITE_DEV_SERVER_URL = "http://127.0.0.1:5174"
-    $env:SUBFLOW_PROJECT_DIR = $RepoRoot
-    pnpm exec electron .
+    Write-Host ">>> Launching Tauri 2 v4 workbench (WebView2 + Vite HMR)..." -ForegroundColor Green
+    pnpm run tauri:dev
+    exit $LASTEXITCODE
 } finally {
     if ($viteProc -and -not $viteProc.HasExited) {
         Stop-Process -Id $viteProc.Id -Force -ErrorAction SilentlyContinue

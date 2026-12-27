@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import threading
@@ -25,33 +26,18 @@ from .state import ServerState
 
 logger = logging.getLogger(__name__)
 
-_ALLOWED_ORIGIN_PREFIXES = (
-    "http://127.0.0.1:",
-    "http://localhost:",
-    "http://[::1]:",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "tauri://",
-    "app://",
-    "file://",
+_ALLOWED_ORIGIN_REGEX = (
+    r"^(?:https?://(?:127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(?::\d{1,5})?"
+    r"|tauri://localhost"
+    r"|null)$"
 )
-_ALLOWED_EXACT_ORIGINS = {
-    "null",
-    "http://127.0.0.1",
-    "http://localhost",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "tauri://localhost",
-}
+_ALLOWED_ORIGIN_RE = re.compile(_ALLOWED_ORIGIN_REGEX, re.IGNORECASE)
 
 
 def _is_origin_allowed(origin: str) -> bool:
     if not origin:
         return True
-    cleaned = origin.strip().lower()
-    if cleaned in _ALLOWED_EXACT_ORIGINS:
-        return True
-    return any(cleaned.startswith(prefix) for prefix in _ALLOWED_ORIGIN_PREFIXES)
+    return bool(_ALLOWED_ORIGIN_RE.fullmatch(origin.strip()))
 
 
 def _token_valid(expected: str, supplied: str | None) -> bool:
@@ -83,7 +69,7 @@ def create_app(state: ServerState) -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(:\d+)?|tauri://.*|app://.*|file://.*|null)$",
+        allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

@@ -491,3 +491,88 @@ pub fn launch_tool(
         _ => Err(format!("不支持的外部工具类型: {}", tool)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_file(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!("subflow_ext_tools_{}_{}", std::process::id(), nanos));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join(name);
+        fs::write(&file, b"stub").expect("write stub file");
+        file
+    }
+
+    #[test]
+    fn classify_player_recognizes_known_players_and_fallback() {
+        assert_eq!(classify_player(Path::new("C:\\mpv\\mpv.exe")), (PlayerFlavor::Mpv, "mpv", true));
+        assert_eq!(
+            classify_player(Path::new("/usr/bin/PotPlayerMini64.exe")),
+            (PlayerFlavor::PotPlayer, "PotPlayer", true)
+        );
+        assert_eq!(classify_player(Path::new("vlc.exe")), (PlayerFlavor::Vlc, "VLC", true));
+        assert_eq!(classify_player(Path::new("mpc-hc64.exe")), (PlayerFlavor::Mpc, "MPC", true));
+        assert_eq!(classify_player(Path::new("mpc-be64.exe")), (PlayerFlavor::Mpc, "MPC", true));
+        assert_eq!(
+            classify_player(Path::new("custom_player.exe")),
+            (PlayerFlavor::Generic, "自定义播放器", false)
+        );
+    }
+
+    #[test]
+    fn format_hms_ms_handles_zero_negative_and_hours() {
+        assert_eq!(format_hms_ms(-5.0), "00:00:00.000");
+        assert_eq!(format_hms_ms(0.0), "00:00:00.000");
+        assert_eq!(format_hms_ms(65.432), "00:01:05.432");
+        assert_eq!(format_hms_ms(3723.5), "01:02:03.500");
+    }
+
+    #[test]
+    fn detect_all_honors_configured_paths_and_returns_three_entries() {
+        let fake_aegisub = make_temp_file("aegisub.exe");
+        let fake_player = make_temp_file("mpv.exe");
+
+        let cfg = ExternalToolsConfig {
+            aegisub_path: Some(fake_aegisub.to_string_lossy().to_string()),
+            subtitle_edit_path: None,
+            external_player_path: Some(fake_player.to_string_lossy().to_string()),
+        };
+        let statuses = detect_all(&cfg);
+        assert_eq!(statuses.len(), 3);
+
+        let aeg = statuses.iter().find(|s| s.id == "aegisub").unwrap();
+        assert!(aeg.installed);
+        assert_eq!(aeg.source, "configured");
+        assert_eq!(aeg.executable.as_deref(), Some(fake_aegisub.to_string_lossy().as_ref()));
+
+        let player = statuses.iter().find(|s| s.id == "player").unwrap();
+        assert!(player.installed);
+        assert_eq!(player.source, "configured");
+        assert_eq!(player.detected_label, "mpv");
+        assert!(player.supports_seek);
+
+        let _ = fs::remove_dir_all(fake_aegisub.parent().unwrap());
+        let _ = fs::remove_dir_all(fake_player.parent().unwrap());
+    }
+
+    #[test]
+    fn launch_tool_rejects_missing_file_and_unknown_tool() {
+        let missing = launch_tool("player", "", None, 0.0, None);
+        assert!(missing.is_err());
+
+        let nonexistent = launch_tool("aegisub", "nonexistent_subflow_file_12345.ass", None, 0.0, None);
+        assert!(nonexistent.is_err());
+
+        let dummy = make_temp_file("sample.mp4");
+        let unknown = launch_tool("unknown_editor", &dummy.to_string_lossy(), None, 0.0, None);
+        assert!(unknown.is_err());
+        let _ = fs::remove_dir_all(dummy.parent().unwrap());
+    }
+}

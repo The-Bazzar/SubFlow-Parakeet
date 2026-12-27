@@ -112,7 +112,7 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Frameless Electron titlebar drag helpers */
+/* Frameless desktop titlebar drag helpers */
 .app-drag {
   -webkit-app-region: drag;
 }

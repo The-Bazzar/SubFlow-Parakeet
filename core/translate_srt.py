@@ -26,16 +26,25 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import langcodes
 import language_data  # noqa: F401
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
-from langchain_core.embeddings import Embeddings
 from openai import OpenAI
 from tavily import TavilyClient
+
+try:
+    from langchain_core.documents import Document
+    from langchain_core.embeddings import Embeddings
+except ImportError:
+    @dataclass
+    class Document:  # type: ignore[no-redef]
+        page_content: str
+        metadata: dict = field(default_factory=dict)
+
+    class Embeddings:  # type: ignore[no-redef]
+        """Minimal fallback base class when optional `[rag]` dependencies are not installed."""
 
 from subtitle_translation.chapters import original_chapter_media, read_original_chapters, translated_chapters
 from subtitle_translation.artifacts import atomic_write_json, atomic_write_text, file_sha256, json_sha256, read_json_object
@@ -382,9 +391,17 @@ def embedding_function(config: EmbeddingConfig, env: dict[str, str]) -> SingleIn
     return SingleInputEmbeddings(client, config.model, on_use=record_use)
 
 
-def open_chroma_store(config: EmbeddingConfig, env: dict[str, str]) -> Chroma:
+def open_chroma_store(config: EmbeddingConfig, env: dict[str, str]):
     if config.store != "chroma":
         raise ValueError(f"unsupported EMBEDDING_STORE={config.store}; only chroma is available")
+    try:
+        from langchain_chroma import Chroma
+    except ImportError as exc:
+        raise RuntimeError(
+            "Chroma RAG dependencies are not installed. "
+            "Install optional RAG support (`uv sync --extra desktop --extra rag`) "
+            "or set EMBEDDING_ENABLED=0."
+        ) from exc
     os.makedirs(config.chroma_dir, exist_ok=True)
     return Chroma(
         persist_directory=config.chroma_dir,

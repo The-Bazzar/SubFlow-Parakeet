@@ -1,7 +1,7 @@
 /**
  * Thin desktop OS capability bridge.
- * Auto-selects: Tauri 2 native bridge -> Electron preload bridge -> pure Web fallback.
- * All React UI components call `getPlatform()` so switching shells requires zero UI rewrites.
+ * Auto-selects: Tauri 2 native bridge -> pure Web fallback.
+ * All React UI components call `getPlatform()` so OS interactions stay decoupled from UI components.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -45,7 +45,7 @@ export interface LaunchExternalToolParams {
 }
 
 export interface PlatformBridge {
-  readonly runtime: "electron" | "tauri" | "web";
+  readonly runtime: "tauri" | "web";
   getBackendConfig(): Promise<BackendConfig>;
   pickDirectory(title: string, defaultPath?: string): Promise<string | null>;
   pickFiles(opts?: PickFilesOptions): Promise<string[]>;
@@ -65,7 +65,6 @@ export interface PlatformBridge {
 
 declare global {
   interface Window {
-    subflowNative?: PlatformBridge;
     __TAURI_INTERNALS__?: unknown;
   }
 }
@@ -247,7 +246,7 @@ const webFallbackBridge: PlatformBridge = {
       params.get("token") ||
       (import.meta.env.VITE_API_TOKEN as string | undefined) ||
       "";
-    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.2.0-web" };
+    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.2.2-web" };
   },
   async pickDirectory(): Promise<string | null> {
     return null;
@@ -288,9 +287,6 @@ export function getPlatform(): PlatformBridge {
   if (isTauriRuntime()) {
     if (!cachedTauriBridge) cachedTauriBridge = createTauriBridge();
     return cachedTauriBridge;
-  }
-  if (typeof window !== "undefined" && window.subflowNative) {
-    return window.subflowNative;
   }
   return webFallbackBridge;
 }

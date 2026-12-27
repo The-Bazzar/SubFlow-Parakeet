@@ -131,13 +131,35 @@ class V4ServerTests(unittest.TestCase):
                 client.get("/api/settings", headers={**self.headers, "Origin": "https://evil.example"}).status_code,
                 403,
             )
+            for spoofed in (
+                "http://tauri.localhost.evil.com",
+                "https://tauri.localhost.evil.com",
+                "http://tauri.localhost@evil.com",
+                "http://localhost.evil.com",
+                "http://127.0.0.1.evil.com",
+                "tauri://evil.example",
+            ):
+                self.assertEqual(
+                    client.get("/api/settings", headers={**self.headers, "Origin": spoofed}).status_code,
+                    403,
+                    f"Expected 403 for spoofed origin {spoofed}",
+                )
             ok = client.get("/api/settings", headers={**self.headers, "Origin": "http://127.0.0.1:5173"})
             self.assertEqual(ok.status_code, 200)
             self.assertEqual(Path(ok.json()["workspace_dir"]), self.ws.resolve())
             tauri_win = client.get("/api/settings", headers={**self.headers, "Origin": "http://tauri.localhost"})
             self.assertEqual(tauri_win.status_code, 200)
+            tauri_https = client.get("/api/settings", headers={**self.headers, "Origin": "https://tauri.localhost"})
+            self.assertEqual(tauri_https.status_code, 200)
             tauri_mac = client.get("/api/settings", headers={**self.headers, "Origin": "tauri://localhost"})
             self.assertEqual(tauri_mac.status_code, 200)
+            # WebSocket must also reject spoofed origins
+            with self.assertRaises(Exception):
+                with client.websocket_connect(
+                    f"/ws/events?token={self.token}",
+                    headers={"Origin": "http://tauri.localhost.evil.com"},
+                ):
+                    pass
 
     def test_websocket_auth_and_broadcast(self) -> None:
         with TestClient(self.app) as client:

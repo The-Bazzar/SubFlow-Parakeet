@@ -46,8 +46,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install project dependencies (core + v4 desktop server)
-        run: uv sync --inexact --extra desktop
+      - name: Install project dependencies (core + v4 desktop server + dev lint)
+        run: uv sync --locked --inexact --extra desktop --extra dev
 
       - name: Validate bash wrappers
         if: runner.os != 'Windows'
@@ -69,10 +69,11 @@ jobs:
             }
           }
 
-      - name: Run AST code-health ratchet & doc path lint
+      - name: Run AST code-health ratchet, doc path lint & ruff error gate
         run: |
           uv run python scripts/check_code_health.py
           uv run python scripts/check_agents_md.py
+          uv run ruff check core scripts tests
 
       - name: Run unittest suite
         run: uv run python -m unittest discover -s tests -q
@@ -104,3 +105,32 @@ jobs:
           pnpm run typecheck
           pnpm run test
           pnpm run build:renderer
+
+  rust-tauri:
+    name: Desktop v4 Rust / Tauri Checks
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop-v4/src-tauri -> target"
+
+      - name: Prepare frontend dist placeholder for tauri-build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/desktop-v4/dist | Out-Null
+          Set-Content -Path apps/desktop-v4/dist/index.html -Value "<!doctype html><html><body></body></html>"
+
+      - name: Run Rust unit tests & clippy
+        run: |
+          cargo test --manifest-path apps/desktop-v4/src-tauri/Cargo.toml
+          cargo clippy --manifest-path apps/desktop-v4/src-tauri/Cargo.toml --all-targets -- -D warnings

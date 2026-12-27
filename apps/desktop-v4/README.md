@@ -11,19 +11,19 @@ apps/desktop-v4/
 │   ├── pages/                # Deck, Monitor (Subtitles + Artifact Studio), Modules, Settings
 │   ├── stores/               # Zustand state (useWorkbenchStore, useMonitorStore)
 │   └── lib/
-│       ├── platform.ts       # Single OS capability abstraction (Tauri 2 / Electron / Web)
+│       ├── platform.ts       # Single OS capability abstraction (Tauri 2 / Web)
 │       ├── api.ts            # Typed REST + WebSocket client for loopback FastAPI daemon
 │       ├── subtitleQc.ts     # Pure subtitle QC engine (CPS, duration, overlap, missing target)
 │       └── settingsIndex.ts  # Global cross-section Settings search index
-├── src-tauri/                # Production Tauri 2 Rust native shell (~250 LOC core)
+├── src-tauri/                # Production Tauri 2 Rust native shell
 │   ├── Cargo.toml            # Dependencies & size-optimized release profile
-│   ├── tauri.conf.json       # Window, tray, WebView2 & NSIS installer config
+│   ├── tauri.conf.json       # Window, tray, CSP, WebView2 & NSIS installer config
 │   ├── capabilities/         # Granular Tauri 2 permission declarations
 │   └── src/
 │       ├── backend.rs        # Python FastAPI daemon supervision, handshake & teardown
+│       ├── external_tools.rs # Native discovery & launch for Aegisub / Subtitle Edit / players
 │       ├── lib.rs            # IPC commands, tray, close guard, taskbar progress & zoom
 │       └── main.rs           # Windows subsystem entry point
-└── electron/                 # Optional Electron shell kept for headless CDP regression testing
 ```
 
 ## Development & Packaging
@@ -32,16 +32,13 @@ apps/desktop-v4/
 - **WebView2 Runtime** (pre-installed on Windows 11 / modern Windows 10)
 - **Node.js 20+** and **pnpm**
 - **Rust (`rustup`, `stable-x86_64-pc-windows-msvc`)** + **Visual Studio 2022 C++ Build Tools** (required only for compiling the Rust shell locally; end users running the built `.exe` do not need Rust or MSVC)
-- **Python 3.10–3.13** with `desktop-v4` extras (`uv sync --extra desktop-v4`)
+- **Python 3.10–3.13** with `desktop` extras (`uv sync --extra desktop`)
 
 ### Common Commands
 
 ```powershell
 # Launch Tauri 2 dev workbench with Vite HMR (from repo root)
 .\scripts\dev_v4.ps1
-
-# Launch with optional Electron shell
-.\scripts\dev_v4.ps1 -Shell electron
 
 # Build & package portable EXE + NSIS installer into dist/
 .\scripts\build_v4_tauri.ps1

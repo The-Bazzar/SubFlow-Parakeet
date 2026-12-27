@@ -68,9 +68,8 @@ impl AppState {
     }
 }
 
-fn parse_launch_options() -> LaunchOptions {
+fn parse_launch_options_from(args: &[String]) -> LaunchOptions {
     let mut opts = LaunchOptions::default();
-    let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -94,6 +93,11 @@ fn parse_launch_options() -> LaunchOptions {
         i += 1;
     }
     opts
+}
+
+fn parse_launch_options() -> LaunchOptions {
+    let args: Vec<String> = env::args().skip(1).collect();
+    parse_launch_options_from(&args)
 }
 
 #[tauri::command]
@@ -583,4 +587,48 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_launch_options_parses_flags_and_ignores_unknown() {
+        let args: Vec<String> = [
+            "--project-dir",
+            "/tmp/subflow",
+            "--unknown",
+            "--workspace",
+            "/tmp/videos",
+            "--info",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        let opts = parse_launch_options_from(&args);
+        assert_eq!(opts.project_dir, Some(PathBuf::from("/tmp/subflow")));
+        assert_eq!(opts.workspace_dir, Some(PathBuf::from("/tmp/videos")));
+        assert!(opts.show_info);
+    }
+
+    #[test]
+    fn parse_launch_options_handles_trailing_flag_without_value() {
+        let args = vec!["--project-dir".to_string()];
+        let opts = parse_launch_options_from(&args);
+        assert_eq!(opts.project_dir, None);
+        assert!(!opts.show_info);
+
+        let version_args = vec!["-V".to_string()];
+        assert!(parse_launch_options_from(&version_args).show_info);
+    }
+
+    #[test]
+    fn open_external_rejects_non_http_schemes() {
+        assert!(open_external("file:///etc/passwd".to_string()).is_err());
+        assert!(open_external("javascript:alert(1)".to_string()).is_err());
+        assert!(open_external("cmd.exe /c calc".to_string()).is_err());
+        assert!(open_external("   ".to_string()).is_err());
+    }
 }

@@ -18,14 +18,19 @@
 # 1. AST 代码健康棘轮（禁止新增宽泛 except Exception / 静默 except: pass / 测试私有属性补丁）
 .venv/Scripts/python.exe scripts/check_code_health.py
 
-# 2. 核心文档相对路径巡检
+# 2. 核心文档相对路径巡检 & Ruff 静态错误检查
 .venv/Scripts/python.exe scripts/check_agents_md.py
+.venv/Scripts/python.exe -m ruff check core scripts tests
 
 # 3. 单元测试套件
 .venv/Scripts/python.exe -m unittest discover -s tests
 
 # 4. v4 桌面前端类型检查与单测
 cd apps/desktop-v4 && pnpm run typecheck && pnpm run test
+
+# 5. v4 Tauri Rust 单测与 Clippy 门禁
+cargo test --manifest-path apps/desktop-v4/src-tauri/Cargo.toml
+cargo clippy --manifest-path apps/desktop-v4/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
 Linux / macOS 将 `.venv/Scripts/python.exe` 替换为 `.venv/bin/python` 即可。

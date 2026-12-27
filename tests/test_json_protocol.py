@@ -2,6 +2,7 @@ import copy
 import json
 import io
 import os
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -2329,6 +2330,12 @@ class JsonProtocolTests(unittest.TestCase):
             t.build_embedding_index(transcript, cfg, {}, )
 
         self.assertEqual([ids for _, ids in fake_store.calls], [["transcript:1", "transcript:1-2"], ["transcript:2-3"]])
+
+    def test_open_chroma_store_raises_helpful_error_when_rag_extra_missing(self):
+        cfg = t.EmbeddingConfig(enabled=True, store="chroma", chroma_dir="index")
+        with patch.dict(sys.modules, {"langchain_chroma": None}):
+            with self.assertRaisesRegex(RuntimeError, r"--extra rag"):
+                t.open_chroma_store(cfg, {})
 
     def test_response_keys_match_language_codes_only(self):
         fields = t.LanguageFields.from_ctx(self.ctx)

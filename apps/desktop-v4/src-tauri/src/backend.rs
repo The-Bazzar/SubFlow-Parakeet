@@ -412,3 +412,72 @@ impl Drop for BackendHandle {
         self.stop();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!("{}_{}_{}", prefix, std::process::id(), nanos));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn generate_hex_token_has_expected_length_and_entropy() {
+        let a = generate_hex_token();
+        let b = generate_hex_token();
+        assert_eq!(a.len(), 48);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn has_core_package_and_override_project_dir() {
+        let tmp = make_temp_dir("subflow_backend_proj");
+        assert!(!has_core_package(&tmp));
+        fs::create_dir_all(tmp.join("core").join("subtitle_translation")).unwrap();
+        assert!(has_core_package(&tmp));
+
+        let resolved = resolve_project_dir(Some(&tmp));
+        assert_eq!(resolved, tmp);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_python_executable_prefers_project_venv() {
+        let tmp = make_temp_dir("subflow_backend_venv");
+        #[cfg(windows)]
+        let py_path = tmp.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(not(windows))]
+        let py_path = tmp.join(".venv").join("bin").join("python");
+
+        fs::create_dir_all(py_path.parent().unwrap()).unwrap();
+        fs::write(&py_path, b"").unwrap();
+
+        // Only assert venv resolution when SUBFLOW_PYTHON is not overriding it
+        if env::var_os("SUBFLOW_PYTHON").is_none() {
+            assert_eq!(resolve_python_executable(&tmp), py_path);
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn saved_window_prefs_deserializes_partial_json() {
+        let parsed: SavedWindowPrefs = serde_json::from_str(
+            r#"{"window_width": 1440, "window_maximized": true, "theme": "dark"}"#,
+        )
+        .expect("parse partial prefs");
+        assert_eq!(parsed.window_width, Some(1440));
+        assert_eq!(parsed.window_height, None);
+        assert_eq!(parsed.window_maximized, Some(true));
+        assert_eq!(parsed.theme.as_deref(), Some("dark"));
+    }
+}

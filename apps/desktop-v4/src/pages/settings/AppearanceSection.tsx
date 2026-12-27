@@ -300,12 +300,7 @@ export function AppearanceSection() {
               <div className="text-xs text-ink-muted font-mono">
                 {(() => {
                   const runtime = getPlatform().runtime;
-                  const shellLabel =
-                    runtime === "tauri"
-                      ? "Tauri 2 (WebView2)"
-                      : runtime === "electron"
-                        ? "Electron"
-                        : "Web";
+                  const shellLabel = runtime === "tauri" ? "Tauri 2 (WebView2)" : "Web";
                   const ver = String(appInfo?.version || "4.2.0");
                   const commit =
                     appInfo?.git_commit && appInfo.git_commit !== "unknown"
@@ -321,8 +316,7 @@ export function AppearanceSection() {
               size="xs"
               onClick={async () => {
                 const runtime = getPlatform().runtime;
-                const shellLabel =
-                  runtime === "tauri" ? "Tauri 2 (WebView2)" : runtime === "electron" ? "Electron" : "Web";
+                const shellLabel = runtime === "tauri" ? "Tauri 2 (WebView2)" : "Web";
                 const ver = String(appInfo?.version || "4.2.0");
                 const commit = appInfo?.git_commit && appInfo.git_commit !== "unknown" ? ` (${appInfo.git_commit})` : "";
                 const pyVer = appInfo?.python_version ? ` · Python ${appInfo.python_version}` : "";

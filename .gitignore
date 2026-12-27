@@ -19,7 +19,6 @@ split_prompt.md
 *.chroma/
 *.chroma_db/
 chroma_db/
-uv.lock
 template.ass
 asr_runtime.json
 .asr_runtime.*.candidate.json
@@ -36,6 +35,5 @@ batch-result.log
 web/node_modules/
 apps/desktop-v4/node_modules/
 apps/desktop-v4/dist/
-apps/desktop-v4/dist-electron/
 apps/desktop-v4/src-tauri/target/
 apps/desktop-v4/src-tauri/gen/

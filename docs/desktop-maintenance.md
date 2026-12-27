@@ -23,11 +23,8 @@ dist/SubFlowParakeet-v4.exe（或 NSIS 每用户安装器）
 ### 一键开发调试与打包封装
 
 ```powershell
-# 开发模式（默认 Tauri 2 + Vite HMR 热重载）
+# 开发模式（Tauri 2 + Vite HMR 热重载）
 .\scripts\dev_v4.ps1
-
-# 可选回退 Electron 壳进行调试或 CDP 自动化回归
-.\scripts\dev_v4.ps1 -Shell electron
 
 # 一键运行前端类型检查 + Vitest 单测 + 编译 Tauri 2 便携 EXE 与 NSIS 安装器
 .\scripts\build_v4_tauri.ps1
@@ -35,7 +32,7 @@ dist/SubFlowParakeet-v4.exe（或 NSIS 每用户安装器）
 
 产物输出至 `dist/`（由 `.gitignore` 忽略，不污染 Git 仓）：
 - `dist/SubFlowParakeet-v4.exe`：独立绿色便携版 Tauri 2 原生主程序（约 14 MB，免安装、不写注册表，依赖系统已装 WebView2）
-- `dist/SubFlow-Parakeet-4.0.0-x64-setup.exe`：面向当前用户（免管理员 UAC）的中文/英文 NSIS 安装器（约 12 MB，自动创建桌面/开始菜单快捷方式、注册卸载入口并在缺 WebView2 时自动补装）
+- `dist/SubFlow-Parakeet-<version>-x64-setup.exe`：面向当前用户（免管理员 UAC）的中文/英文 NSIS 安装器（约 12 MB，自动创建桌面/开始菜单快捷方式、注册卸载入口并在缺 WebView2 时自动补装）
 
 > **共同前提**：便携版与安装器打包的均是轻量前端桌面壳，不包含 Python `.venv`、FFmpeg 与语音模型；首次使用需先在项目目录运行一次 `install.bat` 或 `scripts/setup.ps1` 初始化后端环境。
 
@@ -69,7 +66,7 @@ dist/SubFlowParakeet-v4.exe（或 NSIS 每用户安装器）
 ## 3. 应用内维护入口与本地数据路径
 
 - **应用内入口**：`设置 → 外观与字体 → 维护与关于` 卡片提供一键：
-  - **复制版本**：复制当前版本、Git SHA、壳层（Tauri 2 WebView2 / Electron）与 Python 版本串；
+  - **复制版本**：复制当前版本、Git SHA、壳层（Tauri 2 WebView2）与 Python 版本串；
   - **导出脱敏诊断包**：后台生成脱敏 ZIP 并自动在资源管理器中定位；
   - **打开项目配置目录**：直达 `--project-dir` 根目录；
   - **重置外观与缩放**：恢复默认主题、字体与 `100%` 矢量缩放（保留工作区与 `.env`）。

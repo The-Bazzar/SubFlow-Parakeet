@@ -68,6 +68,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### 下载指引 / Quick Download Guide
+
+            - **Windows 首次使用（推荐）**：下载 `SubFlow-Parakeet-*-x64-setup.exe`（每用户安装器，自动创建快捷方式），同时解压 `SubFlow-Parakeet-v*-windows.zip` 后运行一次 `install.bat` 初始化 Python 后端环境。
+            - **Windows 绿色便携版**：直接下载/覆盖单文件 `SubFlowParakeet-v4.exe`（免安装，复用本机已初始化的项目 `.venv`）。
+            - **Linux / macOS**：下载 `SubFlow-Parakeet-v*-source.zip` 或 `git clone` 后运行 `./scripts/setup.sh --profile recommended`。
           files: |
             release-artifacts/*.zip
             release-artifacts/*.exe

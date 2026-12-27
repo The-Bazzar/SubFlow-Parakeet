@@ -1,10 +1,18 @@
 import * as React from "react";
 import {
+  AlertCircle,
+  CheckCircle2,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   FolderOpen,
+  KeyRound,
+  Loader2,
   Mic,
+  PlugZap,
   RefreshCw,
+  Save,
   Sliders,
   Sparkles,
   Wand2,
@@ -16,8 +24,9 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { isPlaceholderSecret } from "@/lib/onboarding";
 import { getPlatform } from "@/lib/platform";
-import type { ModelOption, ToolInfo } from "@/lib/types";
+import type { ModelOption, ProviderTestResponse, ToolInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ExternalToolsCard } from "@/pages/settings/ExternalToolsCard";
 import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
@@ -54,6 +63,11 @@ export function EnvironmentSection() {
   const [defaultModelHint, setDefaultModelHint] = React.useState("");
   const [modelsLoading, setModelsLoading] = React.useState(false);
   const [customModel, setCustomModel] = React.useState("");
+  const [apiKeyInput, setApiKeyInput] = React.useState("");
+  const [showApiKey, setShowApiKey] = React.useState(false);
+  const [savingApiKey, setSavingApiKey] = React.useState(false);
+  const [testingApiKey, setTestingApiKey] = React.useState(false);
+  const [apiTestResult, setApiTestResult] = React.useState<ProviderTestResponse | null>(null);
   const [tools, setTools] = React.useState<ToolInfo[]>([]);
   const [toolsLoaded, setToolsLoaded] = React.useState(false);
   const [checkingTools, setCheckingTools] = React.useState(false);
@@ -70,14 +84,17 @@ export function EnvironmentSection() {
       provRes && Object.keys(provRes.providers || {}).length > 0
         ? provRes.providers
         : provRes?.example || {};
-    const provKey = (vals.TRANSLATE_PROVIDER || "gemini").toLowerCase();
+    const provKey = (vals.TRANSLATE_PROVIDER || "deepseek").toLowerCase();
     const provDefault = String(mergedProviders[provKey]?.default_model || "");
+    const provEnvKey = String(mergedProviders[provKey]?.env_key || "");
+    const rawKey = provEnvKey ? vals[provEnvKey] || "" : "";
     setEnvVals(vals);
     setProviders(mergedProviders);
     setTools(toolRes.tools || []);
     setToolsLoaded(true);
     setDefaultModelHint(provDefault);
     setCustomModel(vals.TRANSLATE_MODEL || provDefault);
+    setApiKeyInput(provKey !== "llama" && isPlaceholderSecret(rawKey) ? "" : rawKey);
   }, [api]);
 
   React.useEffect(() => {
@@ -96,10 +113,18 @@ export function EnvironmentSection() {
       .catch(() => {});
   }, [api, toolsVersionTick]);
 
-  const semanticBackend = (envVals.SEMANTIC_BACKEND || health?.harness?.backend || "harness").toLowerCase();
+  const semanticBackend = (envVals.SEMANTIC_BACKEND || health?.harness?.backend || "api").toLowerCase();
   const harnessProvider = (envVals.HARNESS_PROVIDER || health?.harness?.provider || "antigravity").toLowerCase();
   const engineKey = semanticBackend === "api" ? "api" : `harness:${harnessProvider}`;
-  const activeApiProvider = (envVals.TRANSLATE_PROVIDER || "gemini").toLowerCase();
+  const activeApiProvider = (envVals.TRANSLATE_PROVIDER || "deepseek").toLowerCase();
+  const activeApiEnvKey = String(providers[activeApiProvider]?.env_key || "");
+  const isLocalApiProvider =
+    activeApiProvider === "llama" ||
+    /localhost|127\.0\.0\.1|\[::1\]/i.test(String(providers[activeApiProvider]?.url || ""));
+  const savedApiKeyRaw = activeApiEnvKey ? envVals[activeApiEnvKey] || "" : "";
+  const hasSavedApiKey = isLocalApiProvider
+    ? Boolean(savedApiKeyRaw.trim())
+    : !isPlaceholderSecret(savedApiKeyRaw);
 
   const fetchModels = React.useCallback(
     async (providerName: string, force = false) => {
@@ -146,12 +171,65 @@ export function EnvironmentSection() {
   const handleProviderChange = async (providerName: string) => {
     if (!api) return;
     const defModel = String(providers[providerName]?.default_model || "");
+    const nextEnvKey = String(providers[providerName]?.env_key || "");
+    const rawKey = nextEnvKey ? envVals[nextEnvKey] || "" : "";
     const updates: Record<string, string> = { TRANSLATE_PROVIDER: providerName, TRANSLATE_MODEL: defModel };
     await api.saveEnvConfig({ updates });
     setEnvVals((p) => ({ ...p, ...updates }));
     setCustomModel(defModel);
+    setApiKeyInput(providerName !== "llama" && isPlaceholderSecret(rawKey) ? "" : rawKey);
+    setApiTestResult(null);
     void fetchModels(providerName, false);
     void refreshHealth();
+  };
+
+  const handleSaveApiKey = async () => {
+    if (!api || !activeApiEnvKey) return;
+    const clean = apiKeyInput.trim();
+    if (!isLocalApiProvider && isPlaceholderSecret(clean)) {
+      toast.warning(`请填写有效的 ${activeApiEnvKey}`);
+      return;
+    }
+    setSavingApiKey(true);
+    try {
+      await api.saveEnvConfig({ updates: { [activeApiEnvKey]: clean } });
+      setEnvVals((p) => ({ ...p, [activeApiEnvKey]: clean }));
+      setApiTestResult(null);
+      void refreshHealth();
+      toast.success(`${activeApiEnvKey} 已保存至 .env`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
+  const handleTestApiConnection = async () => {
+    if (!api) return;
+    setTestingApiKey(true);
+    setApiTestResult(null);
+    try {
+      const clean = apiKeyInput.trim();
+      const res = await api.testProviderConnection(activeApiProvider, clean);
+      setApiTestResult(res);
+      if (res.ok) {
+        if (activeApiEnvKey && clean && clean !== savedApiKeyRaw) {
+          await api.saveEnvConfig({ updates: { [activeApiEnvKey]: clean } });
+          setEnvVals((p) => ({ ...p, [activeApiEnvKey]: clean }));
+          void refreshHealth();
+        }
+        toast.success(res.message);
+        void fetchModels(activeApiProvider, true);
+      } else if (res.unsupported_models_endpoint) {
+        toast.info(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTestingApiKey(false);
+    }
   };
 
   const handleModelApply = async (modelId: string) => {
@@ -359,10 +437,10 @@ export function EnvironmentSection() {
               <SelectTrigger className="w-full @[560px]:w-64 shrink-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
+                  <SelectItem value="api">LLM API 直连（新手推荐 · DeepSeek / Gemini / OpenAI）</SelectItem>
                   <SelectItem value="harness:antigravity">AI Harness · Antigravity (agy)</SelectItem>
                   <SelectItem value="harness:codex">AI Harness · OpenAI Codex</SelectItem>
                   <SelectItem value="harness:deepseek">AI Harness · DeepSeek (dsh)</SelectItem>
-                  <SelectItem value="api">LLM API 直连（Gemini / DeepSeek / OpenAI）</SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>
@@ -388,14 +466,14 @@ export function EnvironmentSection() {
                 </div>
 
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-ink-muted">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="min-w-0 truncate text-xs text-ink-muted">
                       当前翻译模型 {modelSource ? `(${modelSource})` : ""}
                     </label>
                     <button
                       type="button"
                       onClick={() => void fetchModels(activeApiProvider, true)}
-                      className="inline-flex items-center gap-1 text-[11px] text-accent-ink hover:underline cursor-pointer"
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-[11px] text-accent-ink hover:underline cursor-pointer"
                     >
                       <RefreshCw className={cn("size-3", modelsLoading ? "animate-spin" : "")} />
                       在线刷新模型
@@ -430,6 +508,89 @@ export function EnvironmentSection() {
                 </div>
               </div>
 
+              {activeApiEnvKey ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-line/80 bg-surface/80 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
+                      <KeyRound className="size-3.5 text-accent" />
+                      <span>API Key</span>
+                      <code className="font-mono text-[11px] text-ink-muted">{activeApiEnvKey}</code>
+                    </label>
+                    <Badge tone={hasSavedApiKey ? "ok" : "warn"} dot>
+                      {hasSavedApiKey ? "已配置" : isLocalApiProvider ? "本机免 Key" : "待填写"}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-1 min-w-[180px] items-center gap-1.5">
+                      <Input
+                        type={showApiKey ? "text" : "password"}
+                        value={apiKeyInput}
+                        onChange={(e) => setApiKeyInput(e.target.value)}
+                        placeholder={
+                          isLocalApiProvider
+                            ? "本机 Ollama 填 ollama 或留空"
+                            : `粘贴你的 ${activeApiEnvKey}`
+                        }
+                        mono
+                        className="flex-1 min-w-0"
+                      />
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        type="button"
+                        title={showApiKey ? "隐藏 API Key" : "显示 API Key"}
+                        onClick={() => setShowApiKey((v) => !v)}
+                      >
+                        {showApiKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={savingApiKey}
+                        onClick={() => void handleSaveApiKey()}
+                      >
+                        <Save className="size-3.5" />
+                        {savingApiKey ? "保存中..." : "保存 Key"}
+                      </Button>
+                      <Button
+                        variant="tonal"
+                        size="sm"
+                        disabled={testingApiKey}
+                        onClick={() => void handleTestApiConnection()}
+                      >
+                        {testingApiKey ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <PlugZap className="size-3.5" />
+                        )}
+                        {testingApiKey ? "测试中..." : "测试连接"}
+                      </Button>
+                    </div>
+                  </div>
+                  {apiTestResult ? (
+                    <div
+                      className={cn(
+                        "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                        apiTestResult.ok
+                          ? "border-ok/35 bg-ok-soft/60 text-ok"
+                          : apiTestResult.unsupported_models_endpoint
+                            ? "border-warn/35 bg-warn-soft/60 text-ink"
+                            : "border-danger/35 bg-danger-soft/60 text-danger"
+                      )}
+                    >
+                      {apiTestResult.ok ? (
+                        <CheckCircle2 className="size-3.5 shrink-0" />
+                      ) : (
+                        <AlertCircle className="size-3.5 shrink-0" />
+                      )}
+                      <span className="break-words">{apiTestResult.message}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={customModel}
@@ -446,14 +607,7 @@ export function EnvironmentSection() {
                   size="sm"
                   onClick={() => openSettingsSection("advanced", { cfgKey: "providers" })}
                 >
-                  编辑 providers.json
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => openSettingsSection("advanced", { envSearch: "API_KEY" })}
-                >
-                  配置 API Key
+                  自定义端点 (providers.json)
                 </Button>
               </div>
             </div>

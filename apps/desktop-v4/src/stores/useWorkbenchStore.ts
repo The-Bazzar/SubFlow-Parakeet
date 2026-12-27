@@ -54,6 +54,7 @@ interface WorkbenchState {
   navExpanded: boolean;
   commandOpen: boolean;
   shortcutsOpen: boolean;
+  onboardingOpen: boolean;
   quitConfirmOpen: boolean;
   unsavedGuard: UnsavedGuardRequest | null;
   settingsDirty: boolean;
@@ -93,6 +94,8 @@ interface WorkbenchState {
   toggleNavExpanded: () => void;
   setCommandOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
+  completeOnboarding: () => Promise<void>;
   setQuitConfirmOpen: (open: boolean) => void;
   openHarnessWizard: (provider?: string) => void;
   closeHarnessWizard: () => void;
@@ -151,6 +154,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   navExpanded: true,
   commandOpen: false,
   shortcutsOpen: false,
+  onboardingOpen: false,
   quitConfirmOpen: false,
   unsavedGuard: null,
   settingsDirty: false,
@@ -514,6 +518,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setShortcutsOpen(open) {
     set({ shortcutsOpen: open });
+  },
+
+  setOnboardingOpen(open) {
+    set({ onboardingOpen: open });
+  },
+
+  async completeOnboarding() {
+    set({ onboardingOpen: false });
+    if (get().settings && !get().settings?.onboarding_completed) {
+      await get().updateSettings({ onboarding_completed: true }, true);
+    }
   },
 
   setQuitConfirmOpen(open) {

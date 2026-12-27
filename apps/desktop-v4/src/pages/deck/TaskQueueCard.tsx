@@ -31,6 +31,7 @@ export function TaskQueueCard() {
   const api = useWorkbenchStore((s) => s.api);
   const jobs = useWorkbenchStore((s) => s.jobs);
   const jobProgress = useWorkbenchStore((s) => s.jobProgress);
+  const logsByJob = useWorkbenchStore((s) => s.logsByJob);
   const selectedJobId = useWorkbenchStore((s) => s.selectedJobId);
   const selectJob = useWorkbenchStore((s) => s.selectJob);
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
@@ -157,7 +158,12 @@ export function TaskQueueCard() {
         </div>
       </div>
 
-      <StageProgressPanel progress={activeProgress} jobStatus={selectedJob?.status} jobError={selectedJob?.error} />
+      <StageProgressPanel
+        progress={activeProgress}
+        jobStatus={selectedJob?.status}
+        jobError={selectedJob?.error}
+        logLines={selectedJob ? logsByJob[selectedJob.id] : undefined}
+      />
 
       <div className="overflow-hidden rounded-xl border border-line bg-canvas/50">
         <div className="grid grid-cols-[92px_98px_112px_1fr_132px] gap-2 border-b border-line bg-subtle/75 px-3 py-2 text-[11.5px] font-semibold text-ink-muted">

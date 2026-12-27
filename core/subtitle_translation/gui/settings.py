@@ -101,6 +101,7 @@ class DesktopSettings:
     aegisub_path: str = ""
     subtitle_edit_path: str = ""
     external_player_path: str = ""
+    onboarding_completed: bool = False
     monitor_splitter: list[int] = field(default_factory=lambda: [275, 920])
     rack_splitter: list[int] = field(default_factory=lambda: [255, 860])
 
@@ -171,6 +172,7 @@ def load_desktop_settings() -> DesktopSettings:
         aegisub_path=str(raw.get("aegisub_path") or "").strip(),
         subtitle_edit_path=str(raw.get("subtitle_edit_path") or "").strip(),
         external_player_path=str(raw.get("external_player_path") or "").strip(),
+        onboarding_completed=bool(raw.get("onboarding_completed", defaults.onboarding_completed)),
         monitor_splitter=_parse_int_pair(raw.get("monitor_splitter"), defaults.monitor_splitter),
         rack_splitter=_parse_int_pair(raw.get("rack_splitter"), defaults.rack_splitter),
     )

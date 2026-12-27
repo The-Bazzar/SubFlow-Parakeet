@@ -411,6 +411,8 @@ class ServerState:
                 self.settings.subtitle_edit_path = str(patch["subtitle_edit_path"] or "").strip()
             if "external_player_path" in patch:
                 self.settings.external_player_path = str(patch["external_player_path"] or "").strip()
+            if "onboarding_completed" in patch:
+                self.settings.onboarding_completed = bool(patch["onboarding_completed"])
             if "window_width" in patch and patch["window_width"]:
                 self.settings.window_width = max(860, int(patch["window_width"]))
             if "window_height" in patch and patch["window_height"]:

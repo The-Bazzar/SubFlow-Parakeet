@@ -75,16 +75,30 @@ The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/
 
 ### Windows Release
 
-Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest):
+Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built desktop installers currently target **Windows**; Linux / macOS can run the CLI natively or launch the desktop workbench from source via `scripts/dev_v4.sh`)*:
 
-1. **Initialize runtime**: Extract `SubFlow-Parakeet-v*-windows.zip` from the latest release and run `install.bat` once to set up the local Python `.venv`, FFmpeg, yt-dlp, and ASR runtime.
+1. **Initialize runtime**: Extract `SubFlow-Parakeet-v*-windows.zip` into a permanent folder (e.g. `D:\Tools\SubFlow-Parakeet` — **do not delete it after installation**, as the desktop app uses its `.venv`), make sure PowerShell 7 is installed (`winget install Microsoft.PowerShell`), and run `install.bat` once.
 2. **Launch desktop workbench (pick one)**:
    - `SubFlow-Parakeet-*-x64-setup.exe` (~12 MB): standard per-user Windows installer with Desktop/Start Menu shortcuts, uninstall entry, and automatic WebView2 bootstrapper.
    - `SubFlowParakeet-v4.exe` (~14 MB): single-file portable executable.
 
-On first launch, open **Settings -> Environment & Updates** to configure your LLM API key (`providers.json`) or switch to **AI Harness**.
+On first launch, a **3-step onboarding wizard** guides you to choose a workspace directory, enter an LLM API key with one-click connectivity testing (or switch to **AI Harness**), and verify ASR readiness.
 
-### From Source (Windows / Linux / macOS)
+### Minimal `.env` Quick Start (3–5 Keys)
+
+The full authoritative template lives at [core/subtitle_translation/examples/.env.example](core/subtitle_translation/examples/.env.example) (with essential keys grouped at the top). A minimal working `.env` only needs:
+
+```dotenv
+SEMANTIC_BACKEND=api
+TRANSLATE_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-your-key
+PIPELINE_SKIP_BURN=1
+# Optional proxy for YouTube / HuggingFace downloads:
+# YTDLP_PROXY_ENABLED=1
+# YTDLP_PROXY=http://127.0.0.1:7890
+```
+
+### From Source (Cross-Platform CLI / Desktop Dev)
 
 ```powershell
 # Windows (PowerShell 7)
@@ -100,11 +114,14 @@ cd SubFlow-Parakeet
 ```
 
 ```bash
-# Linux / macOS (auto-adapts to brew / apt / dnf / pacman and CUDA / MPS / CPU)
+# Linux / macOS (full CLI & backend support; auto-adapts to brew / apt / dnf / pacman and CUDA / MPS / CPU)
 git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
 cd SubFlow-Parakeet
-chmod +x scripts/setup.sh scripts/update.sh
+chmod +x scripts/setup.sh scripts/update.sh scripts/dev_v4.sh
 ./scripts/setup.sh --profile recommended
+
+# Optional: launch Tauri 2 desktop workbench in dev mode on Linux / macOS (requires Node.js 20+, pnpm, Rust)
+./scripts/dev_v4.sh
 ```
 
 > [!TIP]
@@ -226,6 +243,7 @@ subtitle-translation setup-mfa
 
 | Document | Description |
 | --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer codebase map, end-to-end data flow, naming legend, and protocol notes |
 | [llms.txt](llms.txt) | Machine-readable project index and setup tree for LLMs & AI agents |
 | [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) | Agent Skill guide for setup, configuration, pipeline runs, and debugging |
 | [apps/desktop-v4/README.md](apps/desktop-v4/README.md) | v4 desktop architecture, Tauri 2 packaging, and IPC extension guide |

@@ -64,14 +64,18 @@ export function TelemetryBar() {
       label: pkProbing ? "ASR 探测中" : pkOk ? "Parakeet 就绪" : "ASR 未就绪",
       ok: pkOk,
       warn: !pkOk,
-      title: "点击查看语音识别环境",
+      title: pkOk
+        ? "本地语音识别（ASR）已就绪：负责将视频人声转为带时间轴的逐词文本，点击查看详情"
+        : "语音识别（ASR）未就绪：点击前往「设置 → 环境与更新」一键安装 Parakeet",
     },
     {
       key: "mfa",
       label: mfaProbing ? "MFA 探测中" : mfaOk ? `MFA ${health?.mfa?.version || "就绪"}` : "MFA 未就绪",
       ok: mfaOk,
       warn: !mfaOk && Boolean(health?.mfa?.enabled),
-      title: "点击查看 MFA 声学对轴状态",
+      title: mfaOk
+        ? "MFA 英文声学对轴已就绪：让英文字幕起止时间更贴合口型与音节，点击查看详情"
+        : "MFA 声学对轴（可选）：用于英文逐词精准卡轴，点击查看状态或安装",
     },
     {
       key: "harness",
@@ -95,7 +99,11 @@ export function TelemetryBar() {
       label: health?.gpu?.hevc_nvenc ? "NVENC" : gpuOk ? "GPU 就绪" : "CPU 模式",
       ok: gpuOk,
       warn: false,
-      title: "点击查看 GPU 与硬件编码状态",
+      title: health?.gpu?.hevc_nvenc
+        ? "NVIDIA 显卡硬件加速（NVENC）已就绪：语音识别与字幕压制均支持 GPU 加速"
+        : gpuOk
+          ? "GPU 加速已就绪，点击查看硬件状态"
+          : "当前为 CPU 模式（纯 CPU 也可流畅使用 Parakeet 轻量模式），点击查看硬件状态",
     },
   ];
 

@@ -242,7 +242,6 @@ export function CodeMirrorEditor({
       view.destroy();
       viewRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // External value sync (e.g. switching config files or reloading)

@@ -61,6 +61,7 @@ WINDOWS_USER_ZIP_EXCLUDED_EXACT = frozenset({
     "SECURITY.md",
     "scripts/export_oss_release.py",
     "scripts/export_oss_release.ps1",
+    "scripts/check_all.py",
     "scripts/check_code_health.py",
     "scripts/code-health-baseline.json",
     "scripts/check_agents_md.py",

@@ -7,9 +7,11 @@ import {
   Search,
   Sliders,
   SlidersHorizontal,
+  Sparkles,
   Subtitles,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { invokeSettingsSaver } from "@/lib/settingsSaveBus";
 import { SETTINGS_SEARCH_INDEX } from "@/lib/settingsIndex";
@@ -79,6 +81,7 @@ export function SettingsPage() {
   const settingsDirty = useWorkbenchStore((s) => s.settingsDirty);
   const setSettingsDirty = useWorkbenchStore((s) => s.setSettingsDirty);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const setOnboardingOpen = useWorkbenchStore((s) => s.setOnboardingOpen);
   const requestUnsavedGuard = useWorkbenchStore((s) => s.requestUnsavedGuard);
 
   const [globalQuery, setGlobalQuery] = React.useState("");
@@ -319,6 +322,16 @@ export function SettingsPage() {
             </div>
             <p className="mt-0.5 truncate text-xs text-ink-muted">{activeMeta.subtitle}</p>
           </div>
+          <Button
+            variant="outline"
+            size="xs"
+            className="shrink-0"
+            onClick={() => setOnboardingOpen(true)}
+            title="重新打开首次 3 步快速上手向导"
+          >
+            <Sparkles className="size-3.5 text-accent" />
+            新手向导
+          </Button>
         </div>
 
         <div

@@ -36,6 +36,10 @@ class SaveProvidersPayload(BaseModel):
     providers: dict[str, Any]
 
 
+class TestProviderPayload(BaseModel):
+    api_key: str = ""
+
+
 class SaveConfigFilePayload(BaseModel):
     content: str
 
@@ -220,6 +224,20 @@ def discover_provider_models(
         st.project_dir,
         provider_name,
         force_refresh=refresh,
+    )
+
+
+@router.post("/api/config/providers/{provider_name}/test")
+def test_provider_connection(
+    provider_name: str,
+    payload: TestProviderPayload,
+    request: Request,
+) -> dict[str, Any]:
+    st = _state(request)
+    return model_discovery.test_provider_connection(
+        st.project_dir,
+        provider_name,
+        api_key_override=payload.api_key,
     )
 
 

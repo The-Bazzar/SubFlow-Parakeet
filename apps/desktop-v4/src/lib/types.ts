@@ -22,6 +22,7 @@ export interface DesktopSettings {
   aegisub_path?: string;
   subtitle_edit_path?: string;
   external_player_path?: string;
+  onboarding_completed?: boolean;
   window_width: number;
   window_height: number;
   window_x: number | null;
@@ -298,6 +299,17 @@ export interface ProviderModelsResponse {
   models: ModelOption[];
   current_model?: string;
   default_model?: string;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  provider: string;
+  status: number;
+  error_code: string;
+  latency_ms: number;
+  model_count: number;
+  unsupported_models_endpoint: boolean;
+  message: string;
 }
 
 export interface HarnessUsageBucket {

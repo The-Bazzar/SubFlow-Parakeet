@@ -25,6 +25,7 @@ export function CommandPalette() {
   const setTab = useWorkbenchStore((s) => s.setTab);
   const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
   const openHarnessWizard = useWorkbenchStore((s) => s.openHarnessWizard);
+  const setOnboardingOpen = useWorkbenchStore((s) => s.setOnboardingOpen);
   const cycleTheme = useWorkbenchStore((s) => s.cycleTheme);
   const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
   const pickWorkspaceDir = useWorkbenchStore((s) => s.pickWorkspaceDir);
@@ -95,6 +96,13 @@ export function CommandPalette() {
             </Command.Group>
 
             <Command.Group heading="常用快捷操作" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-ink-subtle">
+              <Command.Item
+                onSelect={() => run(() => setOnboardingOpen(true))}
+                className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"
+              >
+                <Sparkles className="size-4 text-accent" />
+                <span>打开新手 3 步快速上手向导</span>
+              </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openSettingsSection("env"))}
                 className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] cursor-pointer data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-ink"

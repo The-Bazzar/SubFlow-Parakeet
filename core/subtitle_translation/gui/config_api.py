@@ -186,9 +186,35 @@ CONFIG_FILES: dict[str, dict[str, Any]] = {
 }
 
 
+_PLACEHOLDER_SECRET_EXACT = frozenset({
+    "xxx",
+    "sk-xxx",
+    "sk-or-v1-xxx",
+    "tvly-xxx",
+    "your-api-key",
+    "your_api_key",
+    "changeme",
+    "replace-me",
+    "replace_me",
+    "<api_key>",
+    "<api-key>",
+})
+
+
 def is_secret_key(key: str) -> bool:
     upper = key.upper()
     return any(marker in upper for marker in SECRET_MARKERS)
+
+
+def is_placeholder_secret(value: str) -> bool:
+    """Return True when a secret value is empty or an unmodified template placeholder."""
+    clean = (value or "").strip()
+    if not clean:
+        return True
+    lower = clean.lower()
+    if lower in _PLACEHOLDER_SECRET_EXACT:
+        return True
+    return lower.endswith(("-xxx", "_xxx"))
 
 
 def _read_example_text(filename: str) -> str:
@@ -859,12 +885,28 @@ def inspect_environment(
         if not isinstance(pcfg, dict):
             continue
         env_key = str(pcfg.get("env_key") or "").strip()
-        has_key = bool(env_key and config.get(env_key, "").strip()) or bool(str(pcfg.get("api_key") or "").strip())
+        raw_url = str(pcfg.get("url") or "").strip().lower()
+        is_local_provider = any(h in raw_url for h in ("localhost", "127.0.0.1", "[::1]", ".local"))
+        raw_key = str(pcfg.get("api_key") or "").strip() or (config.get(env_key, "").strip() if env_key else "")
+        has_key = bool(raw_key) if is_local_provider else (bool(raw_key) and not is_placeholder_secret(raw_key))
         api_providers.append({
             "provider": str(pname),
+            "env_key": env_key,
             "default_model": str(pcfg.get("default_model") or "").strip(),
             "configured": has_key,
+            "is_local": is_local_provider,
         })
+
+    translate_provider = (config.get("TRANSLATE_PROVIDER", "deepseek") or "deepseek").strip().lower()
+    active_provider_entry = next(
+        (item for item in api_providers if item["provider"].lower() == translate_provider),
+        None,
+    )
+    active_api_env_key = str(active_provider_entry["env_key"]) if active_provider_entry else ""
+    api_key_configured = bool(active_provider_entry and active_provider_entry["configured"])
+    any_cloud_api_key_configured = any(
+        bool(item["configured"]) and not bool(item["is_local"]) for item in api_providers
+    )
 
     mfa_manifest_path = project_root / "asr_runtime.json"
 
@@ -927,6 +969,10 @@ def inspect_environment(
             "parakeet_model": config.get("PARAKEET_MODEL", "auto").strip() or "auto",
             "mfa_backend": mfa_backend,
             "semantic_backend": semantic_backend,
+            "translate_provider": translate_provider,
+            "active_api_env_key": active_api_env_key,
+            "api_key_configured": api_key_configured,
+            "any_cloud_api_key_configured": any_cloud_api_key_configured,
             "mfa_enabled": mfa_enabled,
             "proofread": config.flag("PROOFREAD"),
             "split_enabled": config.flag("SPLIT_ENABLED", True),

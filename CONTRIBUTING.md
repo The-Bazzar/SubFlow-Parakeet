@@ -1,18 +1,34 @@
 # Contributing to SubFlow Parakeet
 
-感谢关注 **SubFlow Parakeet（烤肉工作台）**！提交 Pull Request 或 Issue 前，请花 1 分钟浏览以下开发约定。
+感谢关注 **SubFlow Parakeet（烤肉工作台）**！提交 Pull Request 或 Issue 前，建议先浏览 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 了解模块地图与数据流，并花 1 分钟查看以下开发约定。
 
 ## 开发环境初始化
 
 ```powershell
-# Windows
+# Windows (PowerShell 7)
 .\scripts\setup.ps1 -Profile full -NonInteractive
+.\scripts\dev_v4.ps1        # 启动桌面端 v4 开发模式
+```
 
+```bash
 # Linux / macOS
 ./scripts/setup.sh --profile full --non-interactive
+./scripts/dev_v4.sh         # 启动桌面端 v4 开发模式
 ```
 
 ## 本地验证门禁（提交 PR 前必跑）
+
+推荐使用跨平台统一门禁脚本一键跑齐全部 6 项检查（Python / 前端 / Rust）：
+
+```powershell
+# Windows
+.\.venv\Scripts\python.exe scripts\check_all.py
+
+# Linux / macOS
+./.venv/bin/python scripts/check_all.py
+```
+
+如需单独执行其中某一项，可拆分运行：
 
 ```powershell
 # 1. AST 代码健康棘轮（禁止新增宽泛 except Exception / 静默 except: pass / 测试私有属性补丁）

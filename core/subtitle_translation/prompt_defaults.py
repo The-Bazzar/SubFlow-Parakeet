@@ -44,6 +44,13 @@ _BUILTIN_PROVIDERS = {
         "auth_header": "Bearer {api_key}",
         "extra_headers": {},
         "request_kwargs": {
+            # Intentional double-nested extra_body:
+            # 1) Outer "extra_body" is a keyword argument consumed by the OpenAI Python SDK
+            #    and merged into the top-level HTTP JSON body.
+            # 2) Inner "extra_body" is required in the JSON body by Gemini's /v1beta/openai
+            #    compatibility endpoint to pass Google-native extensions (e.g. google_search).
+            # Keep in sync with core/subtitle_translation/examples/providers.example.json
+            # and tests/test_json_protocol.py::test_provider_example_uses_request_kwargs_for_sdk_options.
             "extra_body": {
                 "extra_body": {
                     "google": {

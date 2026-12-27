@@ -281,6 +281,13 @@ export function DeckPage() {
           ) : null}
 
           {stageError ? <Badge tone="danger">{stageError}</Badge> : null}
+
+          {health?.flags?.skip_burn !== false && overrides.skipBurn !== "0" ? (
+            <div className="text-[11.5px] text-ink-muted">
+              当前默认<strong className="font-medium text-ink">仅生成双语字幕文件</strong>
+              ，不会耗时压制视频；可在「字幕审校」检查译文与样式满意后再一键硬压。
+            </div>
+          ) : null}
         </Card>
 
         <DeckOverridesCard

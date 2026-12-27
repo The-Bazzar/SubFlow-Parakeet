@@ -160,6 +160,36 @@ Write-Host "==========================================================" -Foregro
 Write-Host " SubFlow Parakeet (烤肉工作台) — 全设备自适应安装向导" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
+# Warn if unpacked in a transient location (Desktop / Downloads / Temp) since the desktop app depends on this .venv
+$NormalizedProjectRoot = $ProjectRoot.ToLowerInvariant()
+$RiskyRoots = @(
+    [Environment]::GetFolderPath("Desktop"),
+    (Join-Path $env:USERPROFILE "Downloads"),
+    $env:TEMP
+) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
+
+$IsRiskyLocation = $false
+foreach ($RiskRoot in $RiskyRoots) {
+    if ($NormalizedProjectRoot -eq $RiskRoot -or $NormalizedProjectRoot.StartsWith("$RiskRoot\")) {
+        $IsRiskyLocation = $true
+        break
+    }
+}
+if ($IsRiskyLocation) {
+    Write-Host ""
+    Write-Host "[重要提醒] 检测到当前目录位于桌面 / 下载 / 临时文件夹：" -ForegroundColor Yellow
+    Write-Host "  $ProjectRoot" -ForegroundColor Yellow
+    Write-Host "  桌面端运行时会持续依赖此目录下的 .venv 与配置文件，安装完成后请【切勿删除】此文件夹！" -ForegroundColor Yellow
+    Write-Host "  强烈建议先将本目录移动到固定位置（例如 D:\Tools\SubFlow-Parakeet），再运行 install.bat。" -ForegroundColor Yellow
+    if ((-not $NonInteractive) -and [Environment]::UserInteractive) {
+        $ContinueRisky = (Read-Host "仍要在当前目录继续安装吗？输入 y 继续，直接回车退出以先移动目录 [N]").Trim().ToLowerInvariant()
+        if ($ContinueRisky -ne "y" -and $ContinueRisky -ne "yes") {
+            Write-Host "已取消安装，请移动目录后重新双击 install.bat。" -ForegroundColor Cyan
+            exit 0
+        }
+    }
+}
+
 # Interactive profile & mirror selection when run directly (Enter = recommended + default)
 $CanPrompt = (-not $NonInteractive) -and [Environment]::UserInteractive
 if ([string]::IsNullOrWhiteSpace($Profile)) {

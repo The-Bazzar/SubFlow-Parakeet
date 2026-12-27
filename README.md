@@ -75,16 +75,30 @@
 
 ### Windows 发行版
 
-前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载：
+前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（桌面安装包当前首发 **Windows**，Linux / macOS 见下方源码安装与 `scripts/dev_v4.sh`）：
 
-1. **初始化运行环境**：下载解压最新发行版中的 Windows 源码包 `SubFlow-Parakeet-v*-windows.zip`，双击运行一次 `install.bat` 完成 Python `.venv`、FFmpeg、yt-dlp 与语音识别运行时配置。
+1. **初始化运行环境**：将 `SubFlow-Parakeet-v*-windows.zip` 解压至固定目录（例如 `D:\Tools\SubFlow-Parakeet`，**请勿解压在桌面后顺手删除**，桌面端运行依赖该 `.venv`），确保已安装 PowerShell 7（`winget install Microsoft.PowerShell`），双击运行一次 `install.bat`。
 2. **启动桌面工作台（二选一）**：
    - `SubFlow-Parakeet-*-x64-setup.exe`（约 12 MB）：标准 Windows 安装向导（当前用户安装，含桌面/开始菜单快捷方式、系统卸载入口及 WebView2 自动补装）。
    - `SubFlowParakeet-v4.exe`（约 14 MB）：绿色单文件便携版，解压即用。
 
-首次进入工作台后，在 **「设置 → 环境与更新」** 中填入 LLM API Key（`providers.json`）或将翻译方式切至 **AI Harness**。
+首次进入工作台会自动弹出 **「3 步新手向导」**，可直接选择输出目录、填入 API Key 并一键测试连通性（或切换至高阶 **AI Harness** 模式）。
 
-### 从源码安装（Windows / Linux / macOS）
+### 最小 `.env` 快速配置（仅需 3–5 项）
+
+完整模板位于 [core/subtitle_translation/examples/.env.example](core/subtitle_translation/examples/.env.example)（顶部第 1 节已归类核心必填项），手动调试最小配置只需：
+
+```dotenv
+SEMANTIC_BACKEND=api
+TRANSLATE_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-你的密钥
+PIPELINE_SKIP_BURN=1
+# 国内下载 YouTube 如需代理可启用以下两行：
+# YTDLP_PROXY_ENABLED=1
+# YTDLP_PROXY=http://127.0.0.1:7890
+```
+
+### 从源码安装（CLI 全平台 / 桌面端源码启动）
 
 ```powershell
 # Windows (PowerShell 7)
@@ -100,11 +114,14 @@ cd SubFlow-Parakeet
 ```
 
 ```bash
-# Linux / macOS（自动适配 brew / apt / dnf / pacman 与 CUDA / MPS / CPU）
+# Linux / macOS（CLI 与后端全支持，自动适配 brew / apt / dnf / pacman 与 CUDA / MPS / CPU）
 git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
 cd SubFlow-Parakeet
-chmod +x scripts/setup.sh scripts/update.sh
+chmod +x scripts/setup.sh scripts/update.sh scripts/dev_v4.sh
 ./scripts/setup.sh --profile recommended --mirror cn
+
+# 可选：在 Linux / macOS 下以源码方式启动 Tauri 2 桌面端开发模式（需 Node.js 20+、pnpm、Rust）
+./scripts/dev_v4.sh
 ```
 
 > [!TIP]
@@ -226,6 +243,7 @@ subtitle-translation setup-mfa
 
 | 文档 | 说明 |
 | --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 外部开发者代码地图、端到端数据流、命名对照与协议约定 |
 | [llms.txt](llms.txt) | 面向 LLM 与 AI 编程助手的项目索引与安装决策树 |
 | [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) | AI Agent 标准技能手册（安装、配置、运行与排障） |
 | [apps/desktop-v4/README.md](apps/desktop-v4/README.md) | v4 桌面端架构边界、Tauri 2 构建封装与 IPC 扩展指南 |

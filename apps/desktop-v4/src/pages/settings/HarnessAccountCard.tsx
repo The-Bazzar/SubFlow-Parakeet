@@ -90,7 +90,6 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
   React.useEffect(() => {
     const needModels = !account || (account.models?.length ?? 0) === 0 || !account.effort_options?.length;
     if (needModels) void loadAccount(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canonical]);
 
   const runAuthAction = async (action: "login" | "logout" | "switch", noBrowser = false) => {

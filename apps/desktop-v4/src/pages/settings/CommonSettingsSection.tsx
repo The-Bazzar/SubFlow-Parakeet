@@ -158,12 +158,12 @@ export function CommonSettingsSection() {
         <Card className="divide-y divide-line">
           <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">语义翻译模式</span>
-            <Select value={vals.SEMANTIC_BACKEND || "harness"} onValueChange={(v) => setKey("SEMANTIC_BACKEND", v)}>
+            <Select value={vals.SEMANTIC_BACKEND || "api"} onValueChange={(v) => setKey("SEMANTIC_BACKEND", v)}>
               <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="harness">AI Harness 代理（推荐）</SelectItem>
-                  <SelectItem value="api">LLM API 直连</SelectItem>
+                  <SelectItem value="api">LLM API 直连（新手推荐）</SelectItem>
+                  <SelectItem value="harness">AI Harness 代理（高阶考据）</SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>

@@ -461,3 +461,174 @@ def fetch_provider_models(
                 {**result, "models": base_models},
             )
     return result
+
+
+def test_provider_connection(
+    project_dir: Path,
+    provider_name: str,
+    *,
+    api_key_override: str = "",
+    timeout: float = 10.0,
+    fetcher: Callable[[str, dict[str, str], float, str], Any] | None = None,
+) -> dict[str, Any]:
+    """Verify API provider auth & reachability via /models (or /api/tags for Ollama) with zero token spend."""
+    from .config_api import is_placeholder_secret, load_providers
+
+    project_root = Path(project_dir).resolve()
+    config = ProjectConfig.load(project_root, project_root)
+    prov_bundle = load_providers(project_root)
+    user_providers = prov_bundle.get("providers") if isinstance(prov_bundle.get("providers"), dict) else {}
+    example_providers = prov_bundle.get("example") if isinstance(prov_bundle.get("example"), dict) else {}
+    pname = (provider_name or config.get("TRANSLATE_PROVIDER", "") or "").strip()
+
+    pcfg: dict[str, Any] = {}
+    if pname and isinstance(user_providers.get(pname), dict):
+        pcfg = dict(user_providers[pname])
+    elif pname and isinstance(example_providers.get(pname), dict):
+        pcfg = dict(example_providers[pname])
+
+    base_url = str(pcfg.get("url") or "").strip()
+    env_key = str(pcfg.get("env_key") or "").strip()
+    is_local = bool(base_url and _is_local_url(base_url))
+    is_openrouter = pname.lower() == "openrouter" or "openrouter.ai" in base_url.lower()
+
+    if not base_url:
+        return {
+            "ok": False,
+            "provider": pname,
+            "status": 0,
+            "error_code": "missing_url",
+            "latency_ms": 0,
+            "model_count": 0,
+            "unsupported_models_endpoint": False,
+            "message": f"未在 providers.json 中找到 {pname or '当前提供商'} 的接口地址。",
+        }
+
+    saved_key = str(pcfg.get("api_key") or "").strip() or (config.get(env_key, "").strip() if env_key else "")
+    api_key = api_key_override.strip() or saved_key
+
+    if not is_local and is_placeholder_secret(api_key):
+        return {
+            "ok": False,
+            "provider": pname,
+            "status": 0,
+            "error_code": "missing_key",
+            "latency_ms": 0,
+            "model_count": 0,
+            "unsupported_models_endpoint": False,
+            "message": f"尚未填写有效的 {env_key or 'API Key'}（请替换示例占位符后重试）。",
+        }
+
+    proxy_url = (
+        config.get("HTTPS_PROXY", "").strip()
+        or config.get("HTTP_PROXY", "").strip()
+        or os.environ.get("HTTPS_PROXY", "").strip()
+        or os.environ.get("HTTP_PROXY", "").strip()
+    )
+    if not proxy_url and config.flag("YTDLP_PROXY_ENABLED", False):
+        proxy_url = config.get("YTDLP_PROXY", "").strip()
+
+    headers: dict[str, str] = {"Accept": "application/json", "User-Agent": "SubFlow-Parakeet/4"}
+    extra_headers = pcfg.get("extra_headers")
+    if isinstance(extra_headers, dict):
+        for hk, hv in extra_headers.items():
+            if isinstance(hk, str) and isinstance(hv, str) and hk.strip():
+                headers[hk.strip()] = hv
+    if api_key:
+        auth_tpl = str(pcfg.get("auth_header") or "Bearer {api_key}").strip()
+        headers["Authorization"] = (
+            auth_tpl.replace("{api_key}", api_key) if "{api_key}" in auth_tpl else f"Bearer {api_key}"
+        )
+
+    get_json = fetcher or _http_get_json
+    endpoints = _candidate_model_endpoints(pname, base_url)
+    unsupported_status = 0
+    last_status = 0
+    last_error = ""
+    last_error_code = "network_error"
+    last_latency_ms = 0
+
+    for endpoint in endpoints:
+        started = time.monotonic()
+        try:
+            payload = get_json(endpoint, headers, timeout, proxy_url)
+            latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
+            parsed = _parse_provider_models_payload(payload, is_openrouter=is_openrouter)
+            raw_count = len(parsed)
+            if raw_count == 0 and isinstance(payload, dict):
+                rows = payload.get("data") or payload.get("models")
+                if isinstance(rows, list):
+                    raw_count = len(rows)
+            elif raw_count == 0 and isinstance(payload, list):
+                raw_count = len(payload)
+            msg = (
+                f"连接成功（{latency_ms} ms，发现 {raw_count} 个可用模型）"
+                if raw_count > 0
+                else f"连接成功（{latency_ms} ms，接口认证通过）"
+            )
+            return {
+                "ok": True,
+                "provider": pname,
+                "status": 200,
+                "error_code": "",
+                "latency_ms": latency_ms,
+                "model_count": raw_count,
+                "unsupported_models_endpoint": False,
+                "message": msg,
+            }
+        except urllib.error.HTTPError as err:
+            last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
+            code = int(err.code)
+            if code in {401, 403}:
+                return {
+                    "ok": False,
+                    "provider": pname,
+                    "status": code,
+                    "error_code": "auth_failed",
+                    "latency_ms": last_latency_ms,
+                    "model_count": 0,
+                    "unsupported_models_endpoint": False,
+                    "message": f"认证失败（HTTP {code}），请核对 {env_key or 'API Key'} 是否正确、有效或未过期。",
+                }
+            if code in {404, 405, 501}:
+                unsupported_status = code
+                continue
+            last_status = code
+            last_error_code = "http_error"
+            last_error = f"接口返回 HTTP {code}"
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
+            last_error_code = "network_error"
+            reason = getattr(err, "reason", None)
+            detail = str(reason or err).strip() or type(err).__name__
+            if is_local:
+                last_error = f"无法连接本地服务（{base_url}）：{detail}"
+            else:
+                last_error = f"网络或代理不可达（{detail}），请检查网络或代理设置。"
+        except ValueError:
+            last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
+            last_error_code = "invalid_response"
+            last_error = "接口返回了非 JSON 响应，请检查 providers.json 中的 url 配置。"
+
+    if unsupported_status:
+        return {
+            "ok": False,
+            "provider": pname,
+            "status": unsupported_status,
+            "error_code": "unsupported_endpoint",
+            "latency_ms": last_latency_ms,
+            "model_count": 0,
+            "unsupported_models_endpoint": True,
+            "message": f"该端点不支持 /models 列表探测（HTTP {unsupported_status}），但 Key 仍可保存使用。",
+        }
+
+    return {
+        "ok": False,
+        "provider": pname,
+        "status": last_status,
+        "error_code": last_error_code,
+        "latency_ms": last_latency_ms,
+        "model_count": 0,
+        "unsupported_models_endpoint": False,
+        "message": last_error or "连接测试失败，请稍后重试。",
+    }

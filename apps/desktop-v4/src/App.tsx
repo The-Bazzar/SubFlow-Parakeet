@@ -10,6 +10,7 @@ import { Titlebar } from "@/components/shell/Titlebar";
 import { UnsavedConfirmDialog } from "@/components/shell/UnsavedConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { evaluateOnboardingTrigger } from "@/lib/onboarding";
 import { getPlatform } from "@/lib/platform";
 import { invokeSettingsSaver } from "@/lib/settingsSaveBus";
 import type { NavTab } from "@/lib/types";
@@ -24,12 +25,15 @@ const loadCommandPalette = () =>
   import("@/components/shell/CommandPalette").then((m) => ({ default: m.CommandPalette }));
 const loadShortcutsDialog = () =>
   import("@/components/shell/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog }));
+const loadOnboardingWizard = () =>
+  import("@/components/shell/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard }));
 
 const MonitorPage = React.lazy(loadMonitorPage);
 const ModulesPage = React.lazy(loadModulesPage);
 const SettingsPage = React.lazy(loadSettingsPage);
 const CommandPalette = React.lazy(loadCommandPalette);
 const ShortcutsDialog = React.lazy(loadShortcutsDialog);
+const OnboardingWizard = React.lazy(loadOnboardingWizard);
 
 function TabFallback() {
   return (
@@ -84,8 +88,17 @@ export function App() {
   const setTab = useWorkbenchStore((s) => s.setTab);
   const setCommandOpen = useWorkbenchStore((s) => s.setCommandOpen);
   const setShortcutsOpen = useWorkbenchStore((s) => s.setShortcutsOpen);
+  const setOnboardingOpen = useWorkbenchStore((s) => s.setOnboardingOpen);
+  const completeOnboarding = useWorkbenchStore((s) => s.completeOnboarding);
   const commandOpen = useWorkbenchStore((s) => s.commandOpen);
   const shortcutsOpen = useWorkbenchStore((s) => s.shortcutsOpen);
+  const onboardingOpen = useWorkbenchStore((s) => s.onboardingOpen);
+  const settings = useWorkbenchStore((s) => s.settings);
+  const health = useWorkbenchStore((s) => s.health);
+  const healthLoading = useWorkbenchStore((s) => s.healthLoading);
+  const harnessAccounts = useWorkbenchStore((s) => s.harnessAccounts);
+  const projectsLoading = useWorkbenchStore((s) => s.projectsLoading);
+  const projectsCount = useWorkbenchStore((s) => s.projects.length);
   const zoomIn = useWorkbenchStore((s) => s.zoomIn);
   const zoomOut = useWorkbenchStore((s) => s.zoomOut);
   const resetZoom = useWorkbenchStore((s) => s.resetZoom);
@@ -94,6 +107,8 @@ export function App() {
   const [visitedTabs, setVisitedTabs] = React.useState<Set<NavTab>>(() => new Set(["deck"]));
   const [mountedCommand, setMountedCommand] = React.useState(false);
   const [mountedShortcuts, setMountedShortcuts] = React.useState(false);
+  const [mountedOnboarding, setMountedOnboarding] = React.useState(false);
+  const onboardingEvaluatedRef = React.useRef(false);
 
   React.useEffect(() => {
     if (commandOpen) setMountedCommand(true);
@@ -101,6 +116,39 @@ export function App() {
   React.useEffect(() => {
     if (shortcutsOpen) setMountedShortcuts(true);
   }, [shortcutsOpen]);
+  React.useEffect(() => {
+    if (onboardingOpen) setMountedOnboarding(true);
+  }, [onboardingOpen]);
+
+  // Smart non-intrusive first-run onboarding check: silently skip for returning configured users
+  React.useEffect(() => {
+    if (!ready || onboardingEvaluatedRef.current) return;
+    const decision = evaluateOnboardingTrigger({
+      settings,
+      health,
+      healthLoading,
+      harnessAccounts,
+      projectsLoading,
+      projectsCount,
+    });
+    if (decision === "wait") return;
+    onboardingEvaluatedRef.current = true;
+    if (decision === "auto_complete") {
+      void completeOnboarding();
+    } else if (decision === "show") {
+      setOnboardingOpen(true);
+    }
+  }, [
+    ready,
+    settings,
+    health,
+    healthLoading,
+    harnessAccounts,
+    projectsLoading,
+    projectsCount,
+    completeOnboarding,
+    setOnboardingOpen,
+  ]);
 
   // Idle-prefetch primary secondary views shortly after first paint so tab switching feels instant
   React.useEffect(() => {
@@ -305,6 +353,11 @@ export function App() {
           {mountedShortcuts ? (
             <React.Suspense fallback={null}>
               <ShortcutsDialog />
+            </React.Suspense>
+          ) : null}
+          {mountedOnboarding ? (
+            <React.Suspense fallback={null}>
+              <OnboardingWizard />
             </React.Suspense>
           ) : null}
           <QuitConfirmDialog />

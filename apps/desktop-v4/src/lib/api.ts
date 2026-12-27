@@ -14,6 +14,7 @@ import type {
   LogLine,
   ProjectSummary,
   ProviderModelsResponse,
+  ProviderTestResponse,
   SubtitleDocument,
   SystemFontsResponse,
   ToolInfo,
@@ -212,6 +213,12 @@ export class SubFlowApiClient {
     return this.req(
       `/api/config/providers/${encodeURIComponent(providerName)}/models?refresh=${refresh ? "true" : "false"}`
     );
+  }
+  testProviderConnection(providerName: string, apiKey = ""): Promise<ProviderTestResponse> {
+    return this.req(`/api/config/providers/${encodeURIComponent(providerName)}/test`, {
+      method: "POST",
+      body: JSON.stringify({ api_key: apiKey }),
+    });
   }
   listConfigFiles(): Promise<{ files: ConfigFileEntry[] }> {
     return this.req("/api/config/files");

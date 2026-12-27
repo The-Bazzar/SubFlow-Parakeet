@@ -9,7 +9,15 @@ import re
 import sys
 from pathlib import Path, PurePosixPath
 
-DEFAULT_DOCS: tuple[str, ...] = ("README.md", "CONTRIBUTING.md", "AGENTS.md", "PARAKEET-README.md", "DISCIPLINE.md")
+DEFAULT_DOCS: tuple[str, ...] = (
+    "README.md",
+    "README_EN.md",
+    "CONTRIBUTING.md",
+    "docs/ARCHITECTURE.md",
+    "AGENTS.md",
+    "PARAKEET-README.md",
+    "DISCIPLINE.md",
+)
 
 # Match explicit slash-separated repo paths (e.g. docs/v2.1-architecture.md, scripts/setup.ps1)
 _PATH_REF_RE = re.compile(

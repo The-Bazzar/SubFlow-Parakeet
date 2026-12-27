@@ -91,7 +91,6 @@ export function LiveLogDrawer({ expanded, onToggle }: { expanded: boolean; onTog
     if (expanded && selectedJobId && rawLines.length === 0) {
       void selectJob(selectedJobId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, selectedJobId]);
 
   const issueCount = React.useMemo(

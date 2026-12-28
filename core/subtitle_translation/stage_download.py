@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from .config import ProjectConfig
+from .events import emit_event
 from .facade_compat import resolve_module_compat
 from .process import capture_command, run_command
 from .project_logging import log
@@ -340,7 +341,12 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
     failed = _run_failed(cache_result, "yt-dlp cache cleanup")
     if failed:
         return failed
-    title_result = capture_fn([ytdlp, *net_args, *cookie_args, "--get-title", url], cwd=config.output_dir)
+    log("INFO", "Resolving video title via yt-dlp...", stage="download")
+    emit_event("stage_progress", stage="download", percent=2, detail="解析视频标题…")
+    title_result = capture_fn(
+        [ytdlp, "--no-playlist", *net_args, *cookie_args, "--get-title", url],
+        cwd=config.output_dir,
+    )
     if title_result.returncode != 0:
         err_lines = [
             line.strip()
@@ -354,10 +360,11 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
     if not title_lines:
         return StageResult.fail(1, "yt-dlp returned an empty video title", title_result.args)
     folder_name = _safe_folder_name(title_lines[-1])
+    log("INFO", f"Resolved video title: {folder_name}", stage="download")
     folder = config.output_dir / folder_name
     folder.mkdir(parents=True, exist_ok=True)
     existing = _find_existing_original_video(folder, folder_name)
-    common = ["-o", str(folder / f"{folder_name}.%(ext)s"), *net_args, *cookie_args]
+    common = ["--no-playlist", "-o", str(folder / f"{folder_name}.%(ext)s"), *net_args, *cookie_args]
     if existing is not None:
         ytdlp_args = common + [
             "--skip-download",

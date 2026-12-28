@@ -410,6 +410,8 @@ class StageProgressTracker:
                 stage_changed = self._activate_stage("download", "准备下载…") or stage_changed
             if "yt-dlp cache cleanup" in low:
                 prog_changed = self._set_progress("download", 1, "清理 yt-dlp 缓存…") or prog_changed
+            elif "resolving video title" in low:
+                prog_changed = self._set_progress("download", 2, "解析视频标题…") or prog_changed
             elif "downloading webpage" in low or "[jsc:" in low or "extracting url" in low:
                 prog_changed = self._set_progress("download", 3, "解析视频信息与格式…") or prog_changed
             elif (sb_m := _SPONSORBLOCK_FOUND_RE.search(msg)):

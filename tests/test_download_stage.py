@@ -210,6 +210,37 @@ class DownloadStageTests(unittest.TestCase):
             self.assertTrue(res.success, res.diagnostics)
             self.assertEqual(Path(res.outputs["render_video"]), orig.resolve())
             self.assertIn("--skip-download", seen_cmds[-1])
+            self.assertIn("--no-playlist", seen_cmds[1])
+            self.assertIn("--no-playlist", seen_cmds[-1])
+
+    def test_download_passes_no_playlist_for_youtube_playlist_watch_urls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = ProjectConfig(root, {}, root)
+            seen_cmds: list[list[str]] = []
+
+            def fake_cmd(args, **kwargs):
+                seen_cmds.append(list(args))
+                if "--get-title" in args:
+                    return CommandResult(tuple(args), 0, "Single Liked Video\n")
+                if "-o" in args:
+                    folder = root / "Single Liked Video"
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "Single Liked Video.mkv").write_bytes(b"video")
+                return CommandResult(tuple(args), 0)
+
+            url = "https://www.youtube.com/watch?v=fvevn6BjkBE&list=LL&index=11&t=4s"
+            with (
+                mock.patch.object(ProjectConfig, "resolve_tool", return_value="yt-dlp"),
+                mock.patch.object(stages, "capture_command", side_effect=fake_cmd),
+                mock.patch.object(stages, "run_command", side_effect=fake_cmd),
+            ):
+                res = stages.download_video(url, config)
+
+            self.assertTrue(res.success, res.diagnostics)
+            self.assertIn("--no-playlist", seen_cmds[1])
+            self.assertIn("--get-title", seen_cmds[1])
+            self.assertIn("--no-playlist", seen_cmds[2])
 
     def test_prepare_video_reuses_valid_existing_edit_video_and_reencodes_when_corrupt(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from .maintenance import build_desktop_arg_parser as build_parser
 from .maintenance import run_desktop_cli

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from ..theme import read_windows_system_accent
+from . import schemas
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -163,7 +164,7 @@ def enumerate_local_fonts(*, force_refresh: bool = False) -> list[dict[str, Any]
     return list(entries)
 
 
-@router.get("/fonts")
+@router.get("/fonts", response_model=schemas.SystemFontsResponseModel)
 def get_system_fonts(refresh: bool = Query(default=False)) -> dict[str, Any]:
     """Enumerate installed OS fonts alongside Windows accent metadata."""
     fonts = enumerate_local_fonts(force_refresh=refresh)

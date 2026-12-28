@@ -181,7 +181,8 @@ class ServerState:
             if not isinstance(raw, dict) or raw.get("type") == "_stop":
                 break
             ev_type = str(raw.get("type") or raw.get("event") or "job_event")
-            inner = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+            raw_inner = raw.get("data")
+            inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else raw
 
             refresh_env_after = False
             if ev_type in {"log", "job_log"}:
@@ -209,6 +210,13 @@ class ServerState:
                         and str(job_dict.get("command") or "") in {"setup-asr", "setup-mfa", "init"}
                     ):
                         refresh_env_after = True
+            elif ev_type == "job_event":
+                job_id = str(inner.get("job_id") or raw.get("job_id") or "")
+                payload = {
+                    "type": "job_event",
+                    "job_id": job_id,
+                    "event": inner.get("event"),
+                }
             elif ev_type == "queue_updated":
                 payload = {
                     "type": "queue_updated",

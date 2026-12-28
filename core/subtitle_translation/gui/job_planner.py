@@ -7,14 +7,15 @@ import json
 import os
 import re
 import sys
+from collections import deque
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from ..config import ProjectConfig, resolve_harness_provider, resolve_mfa_enabled, resolve_semantic_backend
+from ..events import parse_event_line
 from .env_schema import is_secret_key, validate_env_updates
-
 
 ALLOWED_COMMANDS = frozenset({
     "pipeline",
@@ -398,8 +399,8 @@ def preview_stage_plan(
         if ns.skip_translate and not str(p.get("existing_ass") or "").strip():
             warnings.append("已配置跳过翻译（PIPELINE_SKIP_TRANSLATE=1），运行前需要提供 --existing-ass 路径")
     elif command == "batch":
-        import batch_runtime
-        from batch_scheduler import ResourceLimits
+        from ..batch import runtime as batch_runtime
+        from ..batch.scheduler import ResourceLimits
 
         try:
             batch_runtime.validate_batch_stage_environment(merged)
@@ -482,3 +483,108 @@ def _iter_stream_lines(pipe) -> Any:
             yield raw_bytes.decode("utf-8", errors="replace")
     if buf:
         yield bytes(buf).decode("utf-8", errors="replace")
+
+
+_OUTPUT_DIR_KEYS = frozenset({
+    "OUTPUT_ASS",
+    "OUTPUT_JSON",
+    "OUTPUT_VIDEO",
+    "OUTPUT_BURNED",
+    "OUTPUT_GLOSSARY",
+    "OUTPUT_SUBTITLE",
+})
+
+
+def apply_job_output(job: dict[str, Any], out_key: str, out_val: str) -> bool:
+    """Record an output artifact on ``job`` and derive ``output_dir`` when applicable."""
+    key = out_key.strip()
+    val = out_val.strip()
+    if not key or not val:
+        return False
+    job["outputs"][key] = val
+    if key in _OUTPUT_DIR_KEYS:
+        try:
+            out_path = Path(val)
+            derived = str(out_path if out_path.is_dir() else out_path.parent)
+            if derived and job.get("output_dir") != derived:
+                job["output_dir"] = derived
+        except OSError:
+            return True
+    return True
+
+
+def drain_event_file(event_file: Path, offset_box: list[int]) -> list[dict[str, Any]]:
+    """Read complete newly-appended JSONL events from ``event_file`` advancing ``offset_box``."""
+    if not event_file.is_file():
+        return []
+    try:
+        with event_file.open("rb") as handle:
+            handle.seek(offset_box[0])
+            chunk = handle.read()
+    except OSError:
+        return []
+    if not chunk:
+        return []
+    last_nl = chunk.rfind(b"\n")
+    if last_nl < 0:
+        return []
+    complete = chunk[: last_nl + 1]
+    offset_box[0] += len(complete)
+    parsed: list[dict[str, Any]] = []
+    for raw_line in complete.decode("utf-8", errors="replace").splitlines():
+        ev = parse_event_line(raw_line)
+        if ev is not None:
+            parsed.append(ev)
+    return parsed
+
+
+def build_worker_popen_kwargs(workspace_dir: str, env: dict[str, str]) -> dict[str, Any]:
+    import subprocess
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": workspace_dir,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "bufsize": 0,
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        if os.environ.get("SUBTITLE_GUI_DESKTOP") == "1" or Path(sys.executable).name.lower() == "pythonw.exe":
+            flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            env["SUBTITLE_GUI_DESKTOP"] = "1"
+        popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
+    return popen_kwargs
+
+
+def read_log_file_entries(
+    job_id: str,
+    log_file: Path,
+    *,
+    offset: int,
+    limit: int,
+    tail: bool,
+) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    total = 0
+    if log_file.is_file():
+        if tail:
+            ring: deque[tuple[int, str]] = deque(maxlen=limit)
+            with log_file.open("r", encoding="utf-8", errors="replace") as handle:
+                for idx, raw_line in enumerate(handle):
+                    total = idx + 1
+                    ring.append((idx, raw_line.rstrip("\r\n")))
+            entries = [parse_log_line(raw, idx) for idx, raw in ring]
+            start_offset = entries[0]["index"] if entries else 0
+            return {"job_id": job_id, "total": total, "offset": start_offset, "entries": entries}
+
+        with log_file.open("r", encoding="utf-8", errors="replace") as handle:
+            for idx, raw_line in enumerate(handle):
+                total = idx + 1
+                if idx < offset:
+                    continue
+                if len(entries) < limit:
+                    entries.append(parse_log_line(raw_line.rstrip("\r\n"), idx))
+    return {"job_id": job_id, "total": total, "offset": offset, "entries": entries}

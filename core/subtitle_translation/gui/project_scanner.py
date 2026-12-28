@@ -10,7 +10,6 @@ from typing import Any
 
 from ..artifacts import read_json_object
 
-
 VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".m4v"})
 MEDIA_EXTS = VIDEO_EXTS | frozenset({".wav", ".mp3", ".m4a", ".png", ".jpg", ".jpeg", ".webp"})
 SKIP_SCAN_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".asr_work", "chroma_db"})

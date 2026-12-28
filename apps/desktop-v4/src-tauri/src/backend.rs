@@ -70,8 +70,46 @@ pub fn read_saved_desktop_settings_file() -> Option<SavedWindowPrefs> {
     None
 }
 
-fn has_core_package(dir: &Path) -> bool {
+pub fn has_core_package(dir: &Path) -> bool {
     dir.join("core").join("subtitle_translation").is_dir()
+}
+
+pub fn has_local_python(dir: &Path) -> bool {
+    let candidates = [
+        dir.join(".venv").join("Scripts").join("python.exe"),
+        dir.join(".venv").join("bin").join("python"),
+        dir.join("venv").join("Scripts").join("python.exe"),
+        dir.join("venv").join("bin").join("python"),
+        dir.join("python").join("python.exe"),
+        dir.join("python").join("bin").join("python3"),
+    ];
+    candidates.iter().any(|p| p.is_file())
+}
+
+/// Candidate directories for a bundled self-contained runtime packaged alongside the Tauri binary.
+pub fn bundled_runtime_candidates(exe_path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(exe_dir) = exe_path.parent() {
+        out.push(exe_dir.join("runtime"));
+        out.push(exe_dir.join("resources").join("runtime"));
+        if let Some(parent) = exe_dir.parent() {
+            // macOS .app/Contents/MacOS/exe -> .app/Contents/Resources/runtime
+            out.push(parent.join("Resources").join("runtime"));
+            // Linux /usr/bin/exe -> /usr/lib/subflow-parakeet/runtime
+            out.push(parent.join("lib").join("subflow-parakeet").join("runtime"));
+        }
+    }
+    out
+}
+
+pub fn user_managed_runtime_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    #[cfg(not(windows))]
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))?;
+    Some(base.join("subtitle-translation-parakeet").join("runtime"))
 }
 
 /// Resolve the project directory containing `core/subtitle_translation` and `.venv`.
@@ -94,8 +132,14 @@ pub fn resolve_project_dir(override_dir: Option<&Path>) -> PathBuf {
         }
     }
 
-    // Walk upwards from current executable (works for both target/release/ and installed binaries)
+    // 1. Check self-contained portable bundled runtime that already includes a local Python
     if let Ok(exe) = env::current_exe() {
+        for cand in bundled_runtime_candidates(&exe) {
+            if has_core_package(&cand) && has_local_python(&cand) {
+                return cand;
+            }
+        }
+        // 2. Walk upwards from current executable (works for target/release/ in dev checkouts)
         let mut cur = exe.parent();
         for _ in 0..7 {
             if let Some(dir) = cur {
@@ -109,7 +153,7 @@ pub fn resolve_project_dir(override_dir: Option<&Path>) -> PathBuf {
         }
     }
 
-    // Walk upwards from current working directory
+    // 3. Walk upwards from current working directory
     if let Ok(cwd) = env::current_dir() {
         let mut cur: Option<&Path> = Some(cwd.as_path());
         for _ in 0..6 {
@@ -124,7 +168,24 @@ pub fn resolve_project_dir(override_dir: Option<&Path>) -> PathBuf {
         }
     }
 
-    // Fallback to persisted desktop settings.json (supports standalone installed exe anywhere)
+    // 4. Prefer writable user-managed runtime under AppData / XDG data dir when initialized
+    if let Some(managed) = user_managed_runtime_dir() {
+        if has_core_package(&managed) {
+            return managed;
+        }
+    }
+
+    // 5. Fallback to read-only bundled runtime packaged alongside the installed binary
+    //    (triggers first-run graphical bootstrap into user_managed_runtime_dir)
+    if let Ok(exe) = env::current_exe() {
+        for cand in bundled_runtime_candidates(&exe) {
+            if has_core_package(&cand) {
+                return cand;
+            }
+        }
+    }
+
+    // 6. Fallback to persisted desktop settings.json (supports standalone installed exe anywhere)
     if let Some(saved) = read_saved_desktop_settings_file() {
         if let Some(dir_str) = saved.project_dir {
             let p = PathBuf::from(dir_str.trim());
@@ -144,10 +205,26 @@ pub fn resolve_python_executable(project_dir: &Path) -> PathBuf {
             return p;
         }
     }
-    let candidates = [
+    let mut candidates = vec![
         project_dir.join(".venv").join("Scripts").join("python.exe"),
         project_dir.join(".venv").join("bin").join("python"),
+        project_dir.join("venv").join("Scripts").join("python.exe"),
+        project_dir.join("venv").join("bin").join("python"),
+        project_dir.join("python").join("python.exe"),
+        project_dir.join("python").join("bin").join("python3"),
     ];
+    if let Ok(exe) = env::current_exe() {
+        for rt in bundled_runtime_candidates(&exe) {
+            candidates.push(rt.join(".venv").join("Scripts").join("python.exe"));
+            candidates.push(rt.join(".venv").join("bin").join("python"));
+            candidates.push(rt.join("python").join("python.exe"));
+            candidates.push(rt.join("python").join("bin").join("python3"));
+        }
+    }
+    if let Some(managed) = user_managed_runtime_dir() {
+        candidates.push(managed.join(".venv").join("Scripts").join("python.exe"));
+        candidates.push(managed.join(".venv").join("bin").join("python"));
+    }
     for c in candidates {
         if c.is_file() {
             return c;
@@ -479,5 +556,31 @@ mod tests {
         assert_eq!(parsed.window_height, None);
         assert_eq!(parsed.window_maximized, Some(true));
         assert_eq!(parsed.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn bundled_runtime_candidates_cover_windows_macos_and_linux_layouts() {
+        let exe = PathBuf::from("/opt/subflow/bin/subflow-parakeet");
+        let cands = bundled_runtime_candidates(&exe);
+        assert!(cands.iter().any(|p| p.ends_with("bin/runtime") || p.ends_with("bin\\runtime")));
+        assert!(cands.iter().any(|p| p.ends_with("Resources/runtime") || p.ends_with("Resources\\runtime")));
+        assert!(cands.iter().any(|p| p.ends_with("subflow-parakeet/runtime") || p.ends_with("subflow-parakeet\\runtime")));
+    }
+
+    #[test]
+    fn resolve_python_executable_supports_bundled_embedded_python_dir() {
+        let tmp = make_temp_dir("subflow_bundled_py");
+        #[cfg(windows)]
+        let embedded = tmp.join("python").join("python.exe");
+        #[cfg(not(windows))]
+        let embedded = tmp.join("python").join("bin").join("python3");
+
+        fs::create_dir_all(embedded.parent().unwrap()).unwrap();
+        fs::write(&embedded, b"").unwrap();
+
+        if env::var_os("SUBFLOW_PYTHON").is_none() {
+            assert_eq!(resolve_python_executable(&tmp), embedded);
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

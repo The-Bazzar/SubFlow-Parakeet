@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
+import contextlib
 import os
 import queue
 import signal
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -16,7 +15,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ..artifacts import atomic_write_json, read_json_object
+from ..artifacts import read_json_object
+from ..events import EVENT_LOG_ENV_VAR
 from ..process import terminate_process_tree
 from .env_schema import is_secret_key
 from .job_planner import (
@@ -35,16 +35,25 @@ from .job_planner import (
     _iter_stream_lines,
     _job_summary,
     _str_param,
+    apply_job_output,
     build_command_argv,
+    build_worker_popen_kwargs,
     default_gui_state_dir,
+    drain_event_file,
     parse_log_line,
     preview_stage_plan,
+    read_log_file_entries,
     resolve_worker_python_executable,
     sanitize_env_overrides,
     strip_ansi,
     utc_now_iso,
 )
-from .progress_tracker import StageProgressTracker, reconstruct_progress_from_log
+from .job_store import JobStore
+from .progress_tracker import (
+    StageProgressTracker,
+    reconstruct_progress_from_events,
+    reconstruct_progress_from_log,
+)
 
 
 class JobManager:
@@ -60,8 +69,10 @@ class JobManager:
         self.state_dir = Path(state_dir or default_gui_state_dir()).resolve()
         self.logs_dir = self.state_dir / "logs"
         self.state_file = self.state_dir / "jobs.json"
+        self.db_file = self.state_dir / "jobs.sqlite3"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.store = JobStore(self.db_file)
 
         self.python_executable = resolve_worker_python_executable(python_executable)
         self.runner_module = runner_module
@@ -72,6 +83,7 @@ class JobManager:
         self._queue: list[str] = []
         self._secret_envs: dict[str, dict[str, str]] = {}
         self._log_buffers: dict[str, deque[dict[str, Any]]] = {}
+        self._event_counts: dict[str, int] = {}
         self._trackers: dict[str, StageProgressTracker] = {}
         self._last_progress_emit: dict[str, float] = {}
         self._active_job_id: str | None = None
@@ -86,20 +98,12 @@ class JobManager:
         self._worker.start()
 
     def _load_history(self) -> None:
-        if not self.state_file.is_file():
-            return
-        try:
-            payload = read_json_object(self.state_file)
-        except (OSError, ValueError):
-            return
-        rows = payload.get("jobs")
-        if not isinstance(rows, list):
-            return
-        changed = False
-        for row in rows[:MAX_HISTORY]:
-            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-                continue
+        if self.state_file.is_file() and self.store.job_count() == 0:
+            self.store.migrate_from_legacy_json(self.state_file)
+        rows = self.store.load_jobs(limit=MAX_HISTORY)
+        for row in rows:
             item = dict(row)
+            changed = False
             if item.get("status") in {"queued", "running", "stopping"}:
                 item["status"] = "interrupted"
                 item["finished_at"] = item.get("finished_at") or utc_now_iso()
@@ -107,16 +111,22 @@ class JobManager:
                 changed = True
             self._jobs[item["id"]] = item
             self._order.append(item["id"])
-        if changed:
-            self._persist_history()
+            if changed:
+                self.store.upsert_job(item)
+
+    def _persist_job(self, job_id: str, *, seq: int | None = None) -> None:
+        with self._lock:
+            if job_id not in self._jobs:
+                return
+            snap = self._public_job_unlocked(job_id)
+        with contextlib.suppress(OSError):
+            self.store.upsert_job(snap, seq=seq)
 
     def _persist_history(self) -> None:
         with self._lock:
             rows = [self._public_job_unlocked(job_id) for job_id in self._order[:MAX_HISTORY] if job_id in self._jobs]
-        try:
-            atomic_write_json(self.state_file, {"schema_version": 1, "jobs": rows})
-        except OSError:
-            pass
+        for row in rows:
+            self.store.upsert_job(row)
 
     def _public_job_unlocked(self, job_id: str) -> dict[str, Any]:
         job = dict(self._jobs[job_id])
@@ -139,14 +149,10 @@ class JobManager:
             try:
                 sub.put_nowait(message)
             except queue.Full:
-                try:
+                with contextlib.suppress(queue.Empty):
                     sub.get_nowait()
-                except queue.Empty:
-                    pass
-                try:
+                with contextlib.suppress(queue.Full):
                     sub.put_nowait(message)
-                except queue.Full:
-                    pass
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
         sub: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1000)
@@ -202,13 +208,33 @@ class JobManager:
             command = str(job.get("command") or "pipeline")
             status = str(job.get("status") or "succeeded")
 
-        reconstructed = reconstruct_progress_from_log(log_file, command, status)
+        stored_events = self.store.list_events(job_id, offset=0, limit=2000).get("events") or []
+        reconstructed = (
+            reconstruct_progress_from_events(stored_events, command, status)
+            if stored_events
+            else None
+        ) or reconstruct_progress_from_log(log_file, command, status)
         if reconstructed is not None:
             with self._lock:
                 if job_id in self._jobs and not self._jobs[job_id].get("progress"):
                     self._jobs[job_id]["progress"] = reconstructed
             return reconstructed
         return None
+
+    def get_job_events(self, job_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
+        with self._lock:
+            if job_id not in self._jobs:
+                raise KeyError(job_id)
+        return self.store.list_events(job_id, offset=offset, limit=limit)
+
+    def get_job_metrics(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            if job_id not in self._jobs:
+                raise KeyError(job_id)
+        return self.store.get_job_metrics(job_id)
+
+    def get_telemetry_summary(self, *, limit_jobs: int = 100) -> dict[str, Any]:
+        return self.store.get_telemetry_summary(limit_jobs=limit_jobs)
 
     def get_logs(self, job_id: str, *, offset: int = 0, limit: int = 500, tail: bool = False) -> dict[str, Any]:
         offset = max(0, int(offset))
@@ -228,30 +254,8 @@ class JobManager:
                 start_offset = int(sliced[0]["index"]) if sliced else max(0, total - len(sliced))
                 return {"job_id": job_id, "total": total, "offset": start_offset, "entries": sliced}
             if offset == 0 and len(mem_list) < MAX_IN_MEMORY_LOGS:
-                total = len(mem_list)
-                return {"job_id": job_id, "total": total, "offset": offset, "entries": mem_list[offset : offset + limit]}
-
-        entries: list[dict[str, Any]] = []
-        total = 0
-        if log_file.is_file():
-            if tail:
-                ring: deque[tuple[int, str]] = deque(maxlen=limit)
-                with log_file.open("r", encoding="utf-8", errors="replace") as handle:
-                    for idx, raw_line in enumerate(handle):
-                        total = idx + 1
-                        ring.append((idx, raw_line.rstrip("\r\n")))
-                entries = [parse_log_line(raw, idx) for idx, raw in ring]
-                start_offset = entries[0]["index"] if entries else 0
-                return {"job_id": job_id, "total": total, "offset": start_offset, "entries": entries}
-
-            with log_file.open("r", encoding="utf-8", errors="replace") as handle:
-                for idx, raw_line in enumerate(handle):
-                    total = idx + 1
-                    if idx < offset:
-                        continue
-                    if len(entries) < limit:
-                        entries.append(parse_log_line(raw_line.rstrip("\r\n"), idx))
-        return {"job_id": job_id, "total": total, "offset": offset, "entries": entries}
+                return {"job_id": job_id, "total": len(mem_list), "offset": offset, "entries": mem_list[offset : offset + limit]}
+        return read_log_file_entries(job_id, log_file, offset=offset, limit=limit, tail=tail)
 
     def submit(
         self,
@@ -273,6 +277,7 @@ class JobManager:
 
         job_id = uuid.uuid4().hex[:12]
         log_file = self.logs_dir / f"{job_id}.log"
+        event_file = self.logs_dir / f"{job_id}.events.jsonl"
         cli_preview = ["subtitle-translation", "--project-dir", str(proj_root), *argv]
         planned_stages: list[str] | None = None
         try:
@@ -302,26 +307,33 @@ class JobManager:
             "outputs": {},
             "output_dir": None,
             "log_file": str(log_file),
+            "event_file": str(event_file),
             "log_count": 0,
             "stop_requests": 0,
             "batch_report_path": str(_expected_batch_report_path(params, work_root)) if command == "batch" else None,
         }
 
+        pruned_ids: list[str] = []
         with self._lock:
             self._jobs[job_id] = job
             self._order.insert(0, job_id)
             self._queue.append(job_id)
             self._secret_envs[job_id] = raw_env
             self._log_buffers[job_id] = deque(maxlen=MAX_IN_MEMORY_LOGS)
+            self._event_counts[job_id] = 0
             self._trackers[job_id] = tracker
             while len(self._order) > MAX_HISTORY:
                 removed = self._order.pop()
                 if removed != self._active_job_id and removed not in self._queue:
                     self._jobs.pop(removed, None)
                     self._log_buffers.pop(removed, None)
+                    self._event_counts.pop(removed, None)
+                    pruned_ids.append(removed)
             public_job = self._public_job_unlocked(job_id)
             queued_ids = list(self._queue)
-        self._persist_history()
+        self.store.upsert_job(public_job, seq=self.store.next_seq())
+        for removed in pruned_ids:
+            self.store.delete_job(removed)
         self._broadcast("job_updated", public_job)
         self._broadcast("queue_updated", {"active_job_id": self._active_job_id, "queued_ids": queued_ids})
         self._wake.set()
@@ -370,16 +382,18 @@ class JobManager:
             self._jobs.pop(job_id, None)
             self._secret_envs.pop(job_id, None)
             self._log_buffers.pop(job_id, None)
+            self._event_counts.pop(job_id, None)
             self._trackers.pop(job_id, None)
             self._last_progress_emit.pop(job_id, None)
             log_path = Path(job["log_file"])
+            event_path = Path(job.get("event_file") or (self.logs_dir / f"{job_id}.events.jsonl"))
             queued_ids = list(self._queue)
             active = self._active_job_id
-        try:
+        with contextlib.suppress(OSError):
             log_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        self._persist_history()
+        with contextlib.suppress(OSError):
+            event_path.unlink(missing_ok=True)
+        self.store.delete_job(job_id)
         self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": queued_ids})
         return True
 
@@ -409,7 +423,7 @@ class JobManager:
                 public_job = self._public_job_unlocked(job_id)
                 queued_ids = list(self._queue)
                 active = self._active_job_id
-                self._persist_history()
+                self._persist_job(job_id)
                 self._broadcast("job_updated", public_job)
                 self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": queued_ids})
                 return public_job
@@ -493,11 +507,12 @@ class JobManager:
             project_dir = job["project_dir"]
             workspace_dir = job["workspace_dir"]
             log_file = Path(job["log_file"])
+            event_file = Path(job.get("event_file") or (self.logs_dir / f"{job_id}.events.jsonl"))
             raw_overrides = dict(self._secret_envs.get(job_id) or {})
             public_job = self._public_job_unlocked(job_id)
             queued_ids = list(self._queue)
 
-        self._persist_history()
+        self._persist_job(job_id)
         self._broadcast("job_updated", public_job)
         self._broadcast("queue_updated", {"active_job_id": job_id, "queued_ids": queued_ids})
 
@@ -505,6 +520,7 @@ class JobManager:
         env["SUBTITLE_TRANSLATION_PROJECT_DIR"] = project_dir
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        env[EVENT_LOG_ENV_VAR] = str(event_file)
         env.update(raw_overrides)
 
         cmd = [
@@ -515,23 +531,10 @@ class JobManager:
             project_dir,
             *argv,
         ]
-        popen_kwargs: dict[str, Any] = {
-            "cwd": workspace_dir,
-            "env": env,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "bufsize": 0,
-        }
-        if os.name == "nt":
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            if os.environ.get("SUBTITLE_GUI_DESKTOP") == "1" or Path(sys.executable).name.lower() == "pythonw.exe":
-                flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                env["SUBTITLE_GUI_DESKTOP"] = "1"
-            popen_kwargs["creationflags"] = flags
-        else:
-            popen_kwargs["start_new_session"] = True
+        popen_kwargs = build_worker_popen_kwargs(workspace_dir, env)
 
         error_text: str | None = None
+        event_offset = [0]
         try:
             process = subprocess.Popen(cmd, **popen_kwargs)
             with self._lock:
@@ -542,6 +545,7 @@ class JobManager:
                     for line in _iter_stream_lines(process.stdout):
                         log_handle.write(line + "\n")
                         log_handle.flush()
+                        self._drain_event_file(job_id, event_file, event_offset)
                         self._record_log_line(job_id, line)
                 finally:
                     process.stdout.close()
@@ -554,6 +558,7 @@ class JobManager:
             error_text = f"任务执行异常: {type(error).__name__}: {error}"
             self._record_log_line(job_id, error_text)
             returncode = 1
+        self._drain_event_file(job_id, event_file, event_offset)
 
         with self._lock:
             job = self._jobs.get(job_id)
@@ -578,13 +583,63 @@ class JobManager:
                 job["progress"] = tracker.snapshot(job_status=job["status"])
             public_job = self._public_job_unlocked(job_id)
 
-        self._persist_history()
+        self._persist_job(job_id)
         self._broadcast("job_updated", public_job)
 
+    def _drain_event_file(self, job_id: str, event_file: Path, offset_box: list[int]) -> None:
+        for event in drain_event_file(event_file, offset_box):
+            self._record_structured_event(job_id, event)
+
+    def _update_tracker_unlocked(
+        self,
+        job_id: str,
+        job: dict[str, Any],
+        tr_stage_chg: bool,
+        tr_prog_chg: bool,
+        throttle_sec: float,
+    ) -> tuple[bool, bool]:
+        if not (tr_stage_chg or tr_prog_chg):
+            return False, False
+        tracker = self._trackers.get(job_id)
+        if tracker is None:
+            return False, False
+        snap = tracker.snapshot(job_status=job["status"])
+        job["progress"] = snap
+        cur_st = str(snap.get("current_stage") or "")
+        stage_changed = bool(cur_st and job.get("stage") != cur_st)
+        if stage_changed:
+            job["stage"] = cur_st
+        now = time.monotonic()
+        progress_emit = tr_stage_chg or (now - self._last_progress_emit.get(job_id, 0.0)) >= throttle_sec
+        if progress_emit:
+            self._last_progress_emit[job_id] = now
+        return stage_changed, progress_emit
+
+    def _record_structured_event(self, job_id: str, event: Mapping[str, Any]) -> None:
+        stage_changed = output_changed = progress_emit = False
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            seq = int(self._event_counts.get(job_id, 0))
+            self._event_counts[job_id] = seq + 1
+            tracker = self._trackers.get(job_id)
+            if tracker is not None and job["status"] == "running":
+                tr_st, tr_pr = tracker.feed_event(event)
+                stage_changed, progress_emit = self._update_tracker_unlocked(job_id, job, tr_st, tr_pr, 0.25)
+            if str(event.get("kind") or "") == "artifact":
+                data = event.get("data")
+                if isinstance(data, Mapping):
+                    output_changed = apply_job_output(job, str(data.get("key") or ""), str(data.get("path") or ""))
+            public_job = self._public_job_unlocked(job_id) if (stage_changed or output_changed or progress_emit) else None
+
+        self.store.append_event(job_id, seq, event)
+        self._broadcast("job_event", {"job_id": job_id, "event": {"seq": seq, **dict(event)}})
+        if public_job is not None:
+            self._broadcast("job_updated", public_job)
+
     def _record_log_line(self, job_id: str, raw_line: str) -> None:
-        stage_changed = False
-        output_changed = False
-        progress_emit = False
+        stage_changed = output_changed = progress_emit = False
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
@@ -592,61 +647,27 @@ class JobManager:
             idx = int(job.get("log_count", 0))
             entry = parse_log_line(raw_line, idx)
             job["log_count"] = idx + 1
-            buf = self._log_buffers.setdefault(job_id, deque(maxlen=MAX_IN_MEMORY_LOGS))
-            buf.append(entry)
-
+            self._log_buffers.setdefault(job_id, deque(maxlen=MAX_IN_MEMORY_LOGS)).append(entry)
             stage = entry.get("stage") or ""
             if stage and stage not in {"run"} and job["status"] == "running" and job.get("stage") != stage:
                 job["stage"] = stage
                 stage_changed = True
-
             tracker = self._trackers.get(job_id)
             if tracker is not None and job["status"] == "running":
-                tr_stage_chg, tr_prog_chg = tracker.feed_entry(entry)
-                if tr_stage_chg or tr_prog_chg:
-                    snap = tracker.snapshot(job_status=job["status"])
-                    job["progress"] = snap
-                    cur_st = str(snap.get("current_stage") or "")
-                    if cur_st and job.get("stage") != cur_st:
-                        job["stage"] = cur_st
-                        stage_changed = True
-                    now = time.monotonic()
-                    last_emit = self._last_progress_emit.get(job_id, 0.0)
-                    if tr_stage_chg or (now - last_emit) >= 0.35:
-                        self._last_progress_emit[job_id] = now
-                        progress_emit = True
-
+                tr_st, tr_pr = tracker.feed_entry(entry)
+                st_chg, progress_emit = self._update_tracker_unlocked(job_id, job, tr_st, tr_pr, 0.35)
+                stage_changed = stage_changed or st_chg
             marker = OUTPUT_MARKER_RE.match(entry["text"].strip())
             if marker:
-                out_key = marker.group(1)
-                out_val = marker.group(2).strip()
-                job["outputs"][out_key] = out_val
-                if out_val and out_key in {
-                    "OUTPUT_ASS",
-                    "OUTPUT_JSON",
-                    "OUTPUT_VIDEO",
-                    "OUTPUT_BURNED",
-                    "OUTPUT_GLOSSARY",
-                    "OUTPUT_SUBTITLE",
-                }:
-                    try:
-                        out_path = Path(out_val)
-                        derived_dir = str(out_path if out_path.is_dir() else out_path.parent)
-                        if derived_dir and job.get("output_dir") != derived_dir:
-                            job["output_dir"] = derived_dir
-                    except OSError:
-                        pass
-                output_changed = True
+                output_changed = apply_job_output(job, marker.group(1), marker.group(2))
             elif not job.get("output_dir"):
                 run_log_match = RUN_LOG_PATH_RE.search(entry.get("message") or "")
                 if run_log_match:
-                    try:
+                    with contextlib.suppress(OSError):
                         log_target = Path(run_log_match.group(1).strip())
                         if log_target.name == "subtitle-translation.log":
                             job["output_dir"] = str(log_target.parent)
                             output_changed = True
-                    except OSError:
-                        pass
             public_job = self._public_job_unlocked(job_id) if (stage_changed or output_changed or progress_emit) else None
 
         self._broadcast("job_log", {"job_id": job_id, "entry": entry})
@@ -661,3 +682,32 @@ class JobManager:
         if proc is not None and proc.poll() is None:
             terminate_process_tree(proc)
         self._worker.join(timeout=3.0)
+        self.store.close()
+
+
+__all__ = [
+    "ALLOWED_COMMANDS",
+    "ANSI_ESCAPE_RE",
+    "CONTROL_CHAR_RE",
+    "GRACEFUL_STOP_ESCALATION_SECONDS",
+    "LOGURU_LINE_RE",
+    "MAX_HISTORY",
+    "MAX_IN_MEMORY_LOGS",
+    "OUTPUT_MARKER_RE",
+    "RUN_LOG_PATH_RE",
+    "JobManager",
+    "_bool_param",
+    "_check_allowed_keys",
+    "_expected_batch_report_path",
+    "_iter_stream_lines",
+    "_job_summary",
+    "_str_param",
+    "build_command_argv",
+    "default_gui_state_dir",
+    "parse_log_line",
+    "preview_stage_plan",
+    "resolve_worker_python_executable",
+    "sanitize_env_overrides",
+    "strip_ansi",
+    "utc_now_iso",
+]

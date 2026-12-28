@@ -9,8 +9,9 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import (
     ALL_KNOWN_HARNESS_EFFORTS,
@@ -35,7 +36,6 @@ from .adapter import (
 )
 from .bundle import atomic_write_text
 from .display import HarnessStreamDisplay
-
 
 VALID_DSH_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 VALID_DSH_PERMISSION_MODES = frozenset({"workspace-write", "danger-full-access"})
@@ -441,7 +441,8 @@ class DeepSeekStreamConsumer:
             return
 
         etype = str(event.get("type") or event.get("event") or "").lower()
-        payload = event.get("data") if isinstance(event.get("data"), dict) else event
+        raw_data = event.get("data")
+        payload: dict[str, Any] = raw_data if isinstance(raw_data, dict) else event
 
         sid = payload.get("sessionId") or payload.get("session_id") or event.get("sessionId") or event.get("session_id")
         if isinstance(sid, str) and sid:
@@ -569,10 +570,7 @@ class DeepSeekStreamConsumer:
             output_val = payload.get("output") if payload.get("output") is not None else payload.get("result")
             if output_val is None:
                 output_val = payload.get("stdout") or ""
-            if isinstance(output_val, (dict, list)):
-                output_str = json.dumps(output_val, ensure_ascii=False)
-            else:
-                output_str = str(output_val)
+            output_str = json.dumps(output_val, ensure_ascii=False) if isinstance(output_val, (dict, list)) else str(output_val)
             status_lower = str(payload.get("status") or "").lower()
             err_msg = _format_error_field(payload.get("error"))
             is_error = bool(payload.get("isError") or err_msg) or status_lower in {
@@ -589,10 +587,7 @@ class DeepSeekStreamConsumer:
             self.tool_calls.append({"name": norm_name, "state": state, "duration_seconds": dur})
             if state == "ERROR":
                 clean_out = output_str.strip()
-                if err_msg and clean_out and clean_out not in err_msg:
-                    display_err = f"{err_msg}: {clean_out}"
-                else:
-                    display_err = err_msg or clean_out
+                display_err = f"{err_msg}: {clean_out}" if err_msg and clean_out and clean_out not in err_msg else err_msg or clean_out
             else:
                 display_err = err_msg
             if self.display is not None and norm_name != "update_steps":

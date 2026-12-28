@@ -18,7 +18,6 @@ from subtitle_translation import audio_select, hdr_ass, stages
 from subtitle_translation.config import ProjectConfig
 from subtitle_translation.process import CommandResult
 
-
 SAMPLE_WHITE_ASS = """[Script Info]
 Title: Demo
 ScriptType: v4.00+

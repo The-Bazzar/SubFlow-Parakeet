@@ -18,9 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "core"))
 
 from subtitle_translation.gui import settings as desktop_settings
-from subtitle_translation.gui.server import ServerState, create_app
-from subtitle_translation.gui.server import routes_media
-
+from subtitle_translation.gui.server import ServerState, create_app, routes_media
 
 SAMPLE_TEMPLATE_ASS = """[Script Info]
 ScriptType: v4.00+
@@ -154,26 +152,28 @@ class V4ServerTests(unittest.TestCase):
             tauri_mac = client.get("/api/settings", headers={**self.headers, "Origin": "tauri://localhost"})
             self.assertEqual(tauri_mac.status_code, 200)
             # WebSocket must also reject spoofed origins
-            with self.assertRaises(Exception):
-                with client.websocket_connect(
-                    f"/ws/events?token={self.token}",
-                    headers={"Origin": "http://tauri.localhost.evil.com"},
-                ):
-                    pass
+            from starlette.websockets import WebSocketDisconnect
+
+            with self.assertRaises((WebSocketDisconnect, RuntimeError)), client.websocket_connect(
+                f"/ws/events?token={self.token}",
+                headers={"Origin": "http://tauri.localhost.evil.com"},
+            ):
+                pass
 
     def test_websocket_auth_and_broadcast(self) -> None:
-        with TestClient(self.app) as client:
-            with client.websocket_connect(f"/ws/events?token={self.token}") as ws:
-                hello = ws.receive_json()
-                self.assertEqual(hello["type"], "connected")
-                self.state.broadcast({"type": "custom_ping", "value": 42})
-                msg = ws.receive_json()
-                self.assertEqual(msg["type"], "custom_ping")
-                self.assertEqual(msg["value"], 42)
-                # Server exit must wake and close open WebSocket promptly (preventing shutdown hang)
-                self.state.request_server_exit()
-                with self.assertRaises(Exception):
-                    ws.receive_json()
+        with TestClient(self.app) as client, client.websocket_connect(f"/ws/events?token={self.token}") as ws:
+            hello = ws.receive_json()
+            self.assertEqual(hello["type"], "connected")
+            self.state.broadcast({"type": "custom_ping", "value": 42})
+            msg = ws.receive_json()
+            self.assertEqual(msg["type"], "custom_ping")
+            self.assertEqual(msg["value"], 42)
+            # Server exit must wake and close open WebSocket promptly (preventing shutdown hang)
+            from starlette.websockets import WebSocketDisconnect
+
+            self.state.request_server_exit()
+            with self.assertRaises((WebSocketDisconnect, RuntimeError)):
+                ws.receive_json()
 
     def test_workspace_projects_subtitles_and_artifacts(self) -> None:
         with TestClient(self.app) as client:

@@ -8,8 +8,8 @@ compounds) so MFA aligns spoken pronunciation without altering display text.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
-
+from collections.abc import Callable
+from typing import Any
 
 _ONES = (
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",

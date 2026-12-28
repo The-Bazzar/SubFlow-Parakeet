@@ -11,8 +11,9 @@ import re
 import shutil
 import subprocess
 import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 from ...config import ProjectConfig
 from .. import workspace_api
 from ..settings import desktop_config_dir
+from . import schemas
 from .path_guard import resolve_scoped_existing_path
 from .state import ServerState
 
@@ -159,7 +161,7 @@ def _extract_waveform_peaks(
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_tag = "auto" if buckets <= 0 else str(max(64, buckets))
     digest = hashlib.sha256(
-        f"v2|{media_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{cache_tag}".encode("utf-8")
+        f"v2|{media_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{cache_tag}".encode()
     ).hexdigest()[:24]
     cache_file = cache_dir / f"{digest}.json"
     if cache_file.is_file():
@@ -385,7 +387,7 @@ def stream_media(
     )
 
 
-@router.get("/peaks")
+@router.get("/peaks", response_model=schemas.MediaPeaksResponse)
 def get_media_peaks(
     request: Request,
     path: str = Query(...),
@@ -415,7 +417,7 @@ def get_media_peaks(
     return _extract_waveform_peaks(ffmpeg_exe, ffprobe_exe, resolved, buckets)
 
 
-@router.post("/open-mpv")
+@router.post("/open-mpv", response_model=schemas.OkResponse)
 def open_in_mpv(payload: OpenMpvPayload, request: Request) -> dict[str, Any]:
     """Launch local mpv player at the given timestamp with optional ASS subtitle."""
     st = _state(request)

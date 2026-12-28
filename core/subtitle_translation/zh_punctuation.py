@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from ipaddress import IPv6Address
-from typing import Mapping
 
 _CJK_RANGE = r"\u3400-\u4dbf\u4e00-\u9fff"
 _HAS_CJK_RE = re.compile(rf"[{_CJK_RANGE}]")

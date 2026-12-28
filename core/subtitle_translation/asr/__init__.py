@@ -15,12 +15,12 @@ from .runtime import (
 )
 from .schema import (
     ASR_PROVIDERS,
-    AsrCapabilities,
-    AsrSettings,
-    AudioWindow,
     DEFAULT_PARAKEET_MODEL,
     DEFAULT_QWEN_ASR_MODEL,
     DEFAULT_WHISPER_MODEL,
+    AsrCapabilities,
+    AsrSettings,
+    AudioWindow,
     SegmentTiming,
     SourceResult,
     WordTiming,

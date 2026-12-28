@@ -286,8 +286,10 @@ def fetch_provider_models(
     project_root = Path(project_dir).resolve()
     config = ProjectConfig.load(project_root, project_root)
     prov_bundle = load_providers(project_root)
-    user_providers = prov_bundle.get("providers") if isinstance(prov_bundle.get("providers"), dict) else {}
-    example_providers = prov_bundle.get("example") if isinstance(prov_bundle.get("example"), dict) else {}
+    raw_user = prov_bundle.get("providers")
+    user_providers: dict[str, Any] = raw_user if isinstance(raw_user, dict) else {}
+    raw_example = prov_bundle.get("example")
+    example_providers: dict[str, Any] = raw_example if isinstance(raw_example, dict) else {}
     pname = (provider_name or config.get("TRANSLATE_PROVIDER", "") or "").strip()
 
     pcfg: dict[str, Any] = {}
@@ -477,8 +479,10 @@ def test_provider_connection(
     project_root = Path(project_dir).resolve()
     config = ProjectConfig.load(project_root, project_root)
     prov_bundle = load_providers(project_root)
-    user_providers = prov_bundle.get("providers") if isinstance(prov_bundle.get("providers"), dict) else {}
-    example_providers = prov_bundle.get("example") if isinstance(prov_bundle.get("example"), dict) else {}
+    raw_user = prov_bundle.get("providers")
+    user_providers: dict[str, Any] = raw_user if isinstance(raw_user, dict) else {}
+    raw_example = prov_bundle.get("example")
+    example_providers: dict[str, Any] = raw_example if isinstance(raw_example, dict) else {}
     pname = (provider_name or config.get("TRANSLATE_PROVIDER", "") or "").strip()
 
     pcfg: dict[str, Any] = {}

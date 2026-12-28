@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 MAX_REPORTED_ERRORS = 30
 _COMMON_NON_PROPER_CAPS = frozenset(
     {

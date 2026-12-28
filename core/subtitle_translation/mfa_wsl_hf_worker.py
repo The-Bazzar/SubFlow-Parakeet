@@ -18,8 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
-
+from typing import Any, cast
 
 DEFAULT_HF_MODEL = "MontrealCorpusTools/english_mfa"
 DEFAULT_DIALECT = "english_us_mfa"
@@ -52,7 +51,7 @@ def _hf_model_cache_info(model_id: str) -> dict[str, Any]:
 
 def _environment_fingerprint() -> str:
     distributions = sorted(
-        (item.metadata.get("Name", ""), item.version)
+        (cast(Any, item.metadata).get("Name", ""), item.version)
         for item in importlib.metadata.distributions()
     )
     payload = {"python": list(sys.version_info[:3]), "distributions": distributions}

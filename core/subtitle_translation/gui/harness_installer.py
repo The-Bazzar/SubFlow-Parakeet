@@ -15,11 +15,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import ProjectConfig
 from ..harness.adapter import is_placeholder_api_key, normalize_cli_command, sanitized_subprocess_env
@@ -125,7 +126,7 @@ def _resolve_npm_executable() -> str | None:
         found = shutil.which("npm.cmd") or shutil.which("npm")
         if found:
             return found
-        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        program_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
         fallback = Path(program_files) / "nodejs" / "npm.cmd"
         if fallback.is_file():
             return str(fallback)
@@ -138,7 +139,7 @@ def _resolve_node_executable() -> str | None:
     if found:
         return found
     if os.name == "nt":
-        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        program_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
         fallback = Path(program_files) / "nodejs" / "node.exe"
         if fallback.is_file():
             return str(fallback)
@@ -408,7 +409,7 @@ class HarnessInstallManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sessions: dict[str, HarnessInstallSession] = {}
-        self._processes: dict[str, subprocess.Popen[bytes]] = {}
+        self._processes: dict[str, subprocess.Popen[Any]] = {}
         self._cancelled_ids: set[str] = set()
 
     def get_session(self, provider: str) -> dict[str, Any] | None:
@@ -528,30 +529,37 @@ class HarnessInstallManager:
 
                 _notify()
 
-                popen_kwargs: dict[str, Any] = {
-                    "stdin": subprocess.DEVNULL,
-                    "stdout": subprocess.PIPE,
-                    "stderr": subprocess.STDOUT,
-                    "env": env,
-                }
                 if os.name == "nt":
-                    popen_kwargs["creationflags"] = _windows_creationflags(
-                        new_process_group=True,
-                        force_no_window=True,
+                    launched = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                        creationflags=_windows_creationflags(
+                            new_process_group=True,
+                            force_no_window=True,
+                        ),
                     )
                 else:
-                    popen_kwargs["start_new_session"] = True
-
-                proc = subprocess.Popen(cmd, **popen_kwargs)
+                    launched = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                        start_new_session=True,
+                    )
+                proc = launched
                 with self._lock:
                     if session.id in self._cancelled_ids:
-                        terminate_process_tree(proc)
+                        terminate_process_tree(launched)
                         return
-                    self._processes[canonical] = proc
+                    self._processes[canonical] = launched
 
-                if proc.stdout is not None:
+                if launched.stdout is not None:
                     last_push = time.monotonic()
-                    for raw_line in iter(proc.stdout.readline, b""):
+                    for raw_line in iter(launched.stdout.readline, b""):
                         text_line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                         _append_log(text_line)
                         now = time.monotonic()
@@ -559,14 +567,14 @@ class HarnessInstallManager:
                             last_push = now
                             _notify()
                     with contextlib.suppress(OSError):
-                        proc.stdout.close()
+                        launched.stdout.close()
 
                 try:
-                    rc = int(proc.wait(timeout=_INSTALL_TIMEOUT_SEC))
+                    rc = int(launched.wait(timeout=_INSTALL_TIMEOUT_SEC))
                 except subprocess.TimeoutExpired:
-                    terminate_process_tree(proc)
+                    terminate_process_tree(launched)
                     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                        proc.wait(timeout=3)
+                        launched.wait(timeout=3)
                     rc = 124
 
                 with self._lock:

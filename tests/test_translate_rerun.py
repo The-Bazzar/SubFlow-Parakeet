@@ -9,8 +9,8 @@ from unittest.mock import patch
 import translate_srt as t
 from fakes import FakeLLM
 from subtitle_translation import cli, windowed_mfa
-from subtitle_translation.source_review import compose_adopted_text
 from subtitle_translation.artifacts import text_sha256
+from subtitle_translation.source_review import compose_adopted_text
 
 
 class TranslateRerunTests(unittest.TestCase):

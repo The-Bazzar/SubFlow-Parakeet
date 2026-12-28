@@ -155,7 +155,8 @@ def install_crash_guard(*, show_dialog: bool = True) -> Path:
                 prev_thread_hook(args)
             return
         tname = args.thread.name if args.thread is not None else "WorkerThread"
-        record_crash(args.exc_type, args.exc_value, args.exc_traceback, thread_name=tname, show_dialog=False)
+        if args.exc_value is not None:
+            record_crash(args.exc_type, args.exc_value, args.exc_traceback, thread_name=tname, show_dialog=False)
         if callable(prev_thread_hook):
             prev_thread_hook(args)
 

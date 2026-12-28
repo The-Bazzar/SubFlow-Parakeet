@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import translate_srt as t
-from subtitle_translation import bilingual_translation as bt
 from fakes import FakeLLM
+from subtitle_translation import bilingual_translation as bt
 
 
 class BilingualTranslationTests(unittest.TestCase):
@@ -501,7 +501,7 @@ class BilingualTranslationTests(unittest.TestCase):
         with patch.object(t.ChatSession, "_create_once", autospec=True, side_effect=create), patch("sys.stderr", io.StringIO()):
             self.run_translation()
         translation_sessions = [session for session in sessions if "TRANSLATE COMPLETE SENTENCES" in session.system_prompt]
-        translation_requests = [request for request, session in zip(requests, sessions)
+        translation_requests = [request for request, session in zip(requests, sessions, strict=False)
                                 if "TRANSLATE COMPLETE SENTENCES" in session.system_prompt]
         self.assertIs(translation_sessions[0], translation_sessions[1])
         self.assertEqual(translation_sessions[0].temperature, .3)
@@ -538,7 +538,7 @@ class BilingualTranslationTests(unittest.TestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
         with patch.object(t.ChatSession, "_create_once", autospec=True, side_effect=create), patch("sys.stderr", io.StringIO()):
             self.run_translation()
-        translation = [(request, session) for request, session in zip(requests, sessions)
+        translation = [(request, session) for request, session in zip(requests, sessions, strict=False)
                        if "TRANSLATE COMPLETE SENTENCES" in session.system_prompt]
         self.assertEqual(len(translation), 3)
         self.assertTrue(all(session is translation[0][1] for _, session in translation))
@@ -591,7 +591,7 @@ class BilingualTranslationTests(unittest.TestCase):
              patch.object(self.llm, "cfg", return_value={"model_info": [
                  {"id": self.llm.model_name(), "context_length": 10000}]}):
             self.run_translation(retriever=retriever)
-        translation_requests = [request for request, session in zip(requests, sessions)
+        translation_requests = [request for request, session in zip(requests, sessions, strict=False)
                                 if "TRANSLATE COMPLETE SENTENCES" in session.system_prompt]
         self.assertEqual(len(translation_requests), 2)
         self.assertEqual(translation_requests[0][0], translation_requests[1][0])
@@ -616,7 +616,7 @@ class BilingualTranslationTests(unittest.TestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(self.good(payload))))])
         with patch.object(t.ChatSession, "_create_once", autospec=True, side_effect=create):
             self.run_translation()
-        translation_requests = [request for request, session in zip(requests, sessions)
+        translation_requests = [request for request, session in zip(requests, sessions, strict=False)
                                 if "TRANSLATE COMPLETE SENTENCES" in session.system_prompt]
         self.assertEqual([len(r) for r in translation_requests], [2, 4, 2])
         self.assertEqual(translation_requests[2], [translation_requests[1][0], translation_requests[1][-1]])

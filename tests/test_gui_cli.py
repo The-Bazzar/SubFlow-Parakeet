@@ -1,13 +1,12 @@
 import io
 import pathlib
 import signal
-import tomllib
 import unittest
 from unittest import mock
 
+import tomllib
 from subtitle_translation import cli, gui
 from subtitle_translation.gui import _runner, maintenance
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -58,9 +57,8 @@ class GuiCliTests(unittest.TestCase):
             _runner._forward_break_to_sigint(0, None)
         self.assertEqual(received, [signal.SIGINT])
 
-        with mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL):
-            with self.assertRaises(KeyboardInterrupt):
-                _runner._forward_break_to_sigint(0, None)
+        with mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL), self.assertRaises(KeyboardInterrupt):
+            _runner._forward_break_to_sigint(0, None)
 
     def test_pyproject_declares_pure_v4_desktop_extra_without_qt_or_core_bloat(self):
         data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))

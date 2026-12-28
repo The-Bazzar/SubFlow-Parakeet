@@ -81,7 +81,7 @@ class ProofreadCommandTests(unittest.TestCase):
         normalized = copy.deepcopy(after)
         for field in ("translation", "proofread_key"):
             normalized["segments"][0][field] = self.payload["segments"][0][field]
-        for original, event in zip(self.payload["segments"][0]["split_events"], normalized["segments"][0]["split_events"]):
+        for original, event in zip(self.payload["segments"][0]["split_events"], normalized["segments"][0]["split_events"], strict=False):
             event["zh"] = original["zh"]
         self.assertEqual(normalized, self.payload)
         self.assertEqual(self.asr.read_bytes(), asr)
@@ -142,14 +142,22 @@ class ProofreadCommandTests(unittest.TestCase):
         for kind in ("raw", "pending", "nan", "missing_target", "numeric_target", "bad_source", "duplicate_id", "bad_pipeline"):
             payload = copy.deepcopy(self.payload)
             row = payload["segments"][0]
-            if kind == "raw": payload.pop("pipeline")
-            elif kind == "pending": row["split_events"][0]["timing_status"] = "pending"
-            elif kind == "nan": row["start"] = float("nan")
-            elif kind == "missing_target": row.pop("translation")
-            elif kind == "numeric_target": row["split_events"][0]["zh"] = 10
-            elif kind == "bad_source": row["split_events"][0]["en"] = "Changed"
-            elif kind == "duplicate_id": payload["segments"].append(copy.deepcopy(row))
-            else: payload["pipeline"] = []
+            if kind == "raw":
+                payload.pop("pipeline")
+            elif kind == "pending":
+                row["split_events"][0]["timing_status"] = "pending"
+            elif kind == "nan":
+                row["start"] = float("nan")
+            elif kind == "missing_target":
+                row.pop("translation")
+            elif kind == "numeric_target":
+                row["split_events"][0]["zh"] = 10
+            elif kind == "bad_source":
+                row["split_events"][0]["en"] = "Changed"
+            elif kind == "duplicate_id":
+                payload["segments"].append(copy.deepcopy(row))
+            else:
+                payload["pipeline"] = []
             cases.append((kind, payload))
         for kind, payload in cases:
             with self.subTest(kind=kind):

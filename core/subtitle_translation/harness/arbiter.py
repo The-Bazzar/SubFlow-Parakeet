@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from ..process import capture_command
 from .bundle_import import ImportedHarnessBundle, import_verified_bundle, write_translated_metadata

@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import translate_srt as t
-from subtitle_translation import bilingual_translation as bt
 from fakes import FakeLLM
+from subtitle_translation import bilingual_translation as bt
 
 
 class TranscriptPipelineTests(unittest.TestCase):
@@ -70,9 +70,8 @@ class TranscriptPipelineTests(unittest.TestCase):
             segment = t.TranscriptSegment(1, 0.0, 1.0, "Hello", translation="Target",
                                           split_events=[t.SplitEvent(0.0, 1.0, "Hello", "Target")])
             transcript = t.Transcript(str(Path(directory) / "video.json"), "en", [segment])
-            with patch.object(t, "load_template", side_effect=ValueError("bad template")):
-                with self.assertRaises(ValueError):
-                    t.export_subtitles(transcript, ctx, str(Path(directory) / "template.ass"))
+            with patch.object(t, "load_template", side_effect=ValueError("bad template")), self.assertRaises(ValueError):
+                t.export_subtitles(transcript, ctx, str(Path(directory) / "template.ass"))
             self.assertFalse(Path(ctx.split_source_srt).exists())
             self.assertFalse(Path(ctx.split_target_srt).exists())
 
@@ -137,9 +136,8 @@ class TranscriptPipelineTests(unittest.TestCase):
             with open(destination, encoding="utf-8") as file:
                 before = file.read()
             self.segment.translation = "new translation"
-            with patch.object(t.os, "replace", side_effect=PermissionError("locked")):
-                with self.assertRaises(PermissionError):
-                    t.save_transcript(self.transcript, destination)
+            with patch.object(t.os, "replace", side_effect=PermissionError("locked")), self.assertRaises(PermissionError):
+                t.save_transcript(self.transcript, destination)
             with open(destination, encoding="utf-8") as file:
                 self.assertEqual(file.read(), before)
             self.assertEqual(os.listdir(directory), ["video.json"])

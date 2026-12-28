@@ -874,11 +874,13 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertEqual(part1_report["sentence_count"], 2)
             self.assertEqual(part1_report["event_count"], 3)
 
-            # Tail context extraction pulls compact entries cleanly for the next batch session
+            # Tail context extraction pulls compact entries AND source text cleanly for the next batch session
             tail = extract_part_tail_context(job_dir, "out/subtitles_part_001.json", max_items=2)
             self.assertEqual(len(tail), 2)
             self.assertEqual(tail[0]["id"], 1)
+            self.assertEqual(tail[0]["source"], "Hello world.")
             self.assertEqual(tail[0]["translation"], "你好世界")
+            self.assertEqual(tail[1]["source"], "It is cool, and it works fast.")
             self.assertEqual(tail[1]["translation"], "这玩意很酷 / 而且跑得飞快")
 
             # Multi-part target_parts missing source_parts must still fail cleanly
@@ -915,6 +917,95 @@ class HarnessArbiterTests(unittest.TestCase):
             self.assertEqual(imported.transcript.segments[0].split_events[0].display_en, "Hello, world!")
             self.assertEqual(imported.transcript.segments[1].translation, "这玩意很酷，而且跑得飞快")
             self.assertEqual(imported.transcript.segments[2].split_events[0].zh, "我们下期再见")
+
+    def test_compact_input_json_proofread_omission_and_frame_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path = root / "sample.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "segments": [
+                            {"start": 12.8, "end": 15.0, "text": "First line.", "words": []},
+                            {"start": 45.2, "end": 48.0, "text": "Second line.", "words": []},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            video_path = root / "sample.mkv"
+            video_path.write_bytes(b"fake-video")
+            units = [
+                SourceUnit(id=1, start=12.8, end=15.0, text="First line.", source_id="parakeet:1"),
+                SourceUnit(id=2, start=45.2, end=48.0, text="Second line.", source_id="parakeet:2"),
+            ]
+
+            # PROOFREAD=0 with bound video -> omits proofread_prompt.md, compact 1-line JSON, adds read-only "t" on sentences_part
+            job_with_vid = prepare_job_bundle(
+                project_dir=root / "with_vid",
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=False,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                proofread_prompt="Proofread.",
+                proofread_enabled=False,
+                video_path=video_path,
+                max_inspect_frames=12,
+                metadata={"title": "Demo", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            raw_asr_text = (job_with_vid / "input" / "raw_asr.json").read_text(encoding="utf-8")
+            self.assertEqual(len(raw_asr_text.splitlines()), 4)  # header + 2 unit lines + closer
+            raw_asr = json.loads(raw_asr_text)
+            self.assertEqual(set(raw_asr["units"][0]), {"id", "text"})
+            self.assertFalse((job_with_vid / "input" / "prompts" / "proofread_prompt.md").exists())
+            self.assertNotIn("proofread_prompt.md", (job_with_vid / "TASK.md").read_text(encoding="utf-8"))
+
+            (job_with_vid / "out" / "glossary.md").write_text("# Glossary\n- Demo: 示例\n", encoding="utf-8")
+            (job_with_vid / "out" / "source_review.json").write_text('{"edits":[]}', encoding="utf-8")
+            self.assertTrue(run_commit_review(job_with_vid)["ok"])
+            part_text = (job_with_vid / "work" / "sentences_part_001.json").read_text(encoding="utf-8")
+            self.assertEqual(len(part_text.splitlines()), 4)
+            part_data = json.loads(part_text)
+            self.assertEqual(part_data["sentences"][0], {"id": 1, "t": 12, "source": "First line."})
+            self.assertEqual(part_data["sentences"][1], {"id": 2, "t": 45, "source": "Second line."})
+
+            # Without video (or quota=0) -> no "t" field on sentences_part; PROOFREAD=1 includes proofread_prompt.md
+            job_no_vid = prepare_job_bundle(
+                project_dir=root / "no_vid",
+                source_json_path=source_path,
+                source_units=units,
+                source_lang_code="en",
+                target_lang_code="zh",
+                source_lang_name="English",
+                target_lang_name="Chinese",
+                mfa_enabled=False,
+                split_enabled=True,
+                skip_knowledge=False,
+                glossary_prompt="Glossary.",
+                translate_prompt="Translate.",
+                split_prompt="Split.",
+                proofread_prompt="Proofread.",
+                proofread_enabled=True,
+                video_path=None,
+                metadata={"title": "Demo", "url": "", "description": "", "tags": []},
+                chapters=[],
+            )
+            self.assertTrue((job_no_vid / "input" / "prompts" / "proofread_prompt.md").is_file())
+            (job_no_vid / "out" / "glossary.md").write_text("# Glossary\n- Demo: 示例\n", encoding="utf-8")
+            (job_no_vid / "out" / "source_review.json").write_text('{"edits":[]}', encoding="utf-8")
+            self.assertTrue(run_commit_review(job_no_vid)["ok"])
+            no_vid_part = json.loads((job_no_vid / "work" / "sentences_part_001.json").read_text(encoding="utf-8"))
+            self.assertEqual(no_vid_part["sentences"][0], {"id": 1, "source": "First line."})
 
 
 if __name__ == "__main__":

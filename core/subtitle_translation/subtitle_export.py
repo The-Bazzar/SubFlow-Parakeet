@@ -7,19 +7,20 @@ import math
 import os
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from subtitle_translation.artifacts import atomic_write_json, atomic_write_text
 from subtitle_translation.chapters import read_original_chapters, translated_chapters
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.language_utils import render_prompt_template
 from subtitle_translation.llm_session import (
-    LLMConfig,
-    LLMObjectRequest,
     _ORIG_LLM_JSON_ONCE,
     _ORIG_LOG,
+    LLMConfig,
+    LLMObjectRequest,
     _read_text_file,
     llm_json_once,
 )
@@ -30,10 +31,10 @@ from subtitle_translation.project_metadata import (
     read_metadata_header,
 )
 from subtitle_translation.prompt_defaults import (
-    DESCRIPTION_TRANSLATE_PROMPT,
     _JSON_FORMAT,
     _JSON_OBJECT_FORMAT,
     _RETRIEVED_CONTEXT_RULES,
+    DESCRIPTION_TRANSLATE_PROMPT,
 )
 from subtitle_translation.rag_store import EmbeddingRetriever
 from subtitle_translation.scene_detection import detect_project_scenes
@@ -51,7 +52,7 @@ _ORIG_READ_ORIGINAL_CHAPTERS = read_original_chapters
 
 def load_transcript(json_path: str) -> Transcript:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
-    with open(json_path, "r", encoding="utf-8") as f:
+    with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     segments = [
         TranscriptSegment.from_json(i + 1, seg)
@@ -135,13 +136,11 @@ def has_subtitle_text(events: list[SplitEvent]) -> bool:
 
 
 def _validate_events(events: list[SplitEvent]) -> None:
-    if any(event.start is None or event.end is None for event in events):
-        raise ValueError("cannot export text events before timing is complete")
-    if any(
-        not math.isfinite(event.start) or not math.isfinite(event.end) or event.end <= event.start
-        for event in events
-    ):
-        raise ValueError("cannot export invalid subtitle timing")
+    for event in events:
+        if event.start is None or event.end is None:
+            raise ValueError("cannot export text events before timing is complete")
+        if not math.isfinite(event.start) or not math.isfinite(event.end) or event.end <= event.start:
+            raise ValueError("cannot export invalid subtitle timing")
     if not has_subtitle_text(events):
         raise ValueError("cannot export empty subtitle text")
 
@@ -152,6 +151,7 @@ def write_srt_events(output_path: str, events: list[SplitEvent], field_name: str
         _validate_events(events)
     lines = []
     for i, event in enumerate(events, 1):
+        assert event.start is not None and event.end is not None
         text = event.display_source_text() if field_name == "en" else getattr(event, field_name)
         lines.append(f"{i}\n")
         lines.append(f"{srt_time(event.start)} --> {srt_time(event.end)}\n")
@@ -169,7 +169,7 @@ def ass_time(seconds: float) -> str:
 
 def load_template(template_path: str) -> tuple[str, str]:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
-    with open(template_path, "r", encoding="utf-8") as f:
+    with open(template_path, encoding="utf-8") as f:
         content = f.read()
     events_pos = content.find("\n[Events]\n")
     if events_pos == -1:
@@ -284,6 +284,7 @@ def write_ass(
     lines = [header, events_header]
     if output_mode == AssOutputMode.BILINGUAL:
         for event in events:
+            assert event.start is not None and event.end is not None
             lines.append(
                 f"Dialogue: 0,{ass_time(event.start)},{ass_time(event.end)},"
                 f"{ASS_BILINGUAL_STYLE},,0,0,0,,{bilingual_ass_text(event.display_source_text(), event.zh)}\n"
@@ -291,6 +292,7 @@ def write_ass(
     else:
         for track in ASS_OUTPUT_TRACKS[output_mode]:
             for event in events:
+                assert event.start is not None and event.end is not None
                 raw_text = event.display_source_text() if track.field_name == "en" else getattr(event, track.field_name)
                 text = ass_escape(str(raw_text))
                 lines.append(

@@ -56,7 +56,7 @@
   - 虚拟化双语字幕表支持同时审校并编辑 **中文译文** 与 **清洁展示英文（`display_en`）**，提供实时质检（时长、CPS 读速、轴重叠、空译文、英文已清洗筛选）与全局查找替换（`Ctrl+H` + 整批撤销）；
   - 导出 `.ass` 自动写入 `[Aegisub Project Garbage]` 关联项目视频与音轨，一键在 **Aegisub / Subtitle Edit / 外部播放器（mpv / PotPlayer / VLC / 系统默认）** 中打开并支持点击时间码起播；
   - 自动检测外部 Aegisub 精修更新，保存重导前弹出覆盖保护确认，并支持直接硬压外部精修后的 `.ass`。
-- **轻量 Tauri 2 桌面壳与现代工作流**：12–14 MB 原生 WebView2 封装，内置双源字体系统（OFL 预设 + 本机字体）、命令面板（`Ctrl+K`）、两栏设置与 `Ctrl+F` 全量 `.env` 检索、CodeMirror 6 词表/配置双栏编辑及成片 ASS 样式工坊。
+- **开箱即用零 Python 安装与 Tauri 2 桌面壳**：Windows 安装程序内置核心代码与 `uv.exe`，首次启动图形化自动配置隔离 Python 3.13 运行环境（零黑框、支持代理内联重试）；内置原生系统密钥库、Rust 高速项目扫描、桌面通知、版本更新检查、多格式字幕引导导出（VTT/SRT/TXT/Markdown）、命令面板（`Ctrl+K`）与实时 ASS 样式工坊。
 - **硬件自适应与批量调度**：自动探测 CUDA 12.1–12.8 / Apple MPS / CPU / NVENC；`batch` 模式按 CPU 核数动态并发，支持断点续跑与进程树清理。
 
 ---
@@ -73,16 +73,12 @@
 
 仓库内置标准化的 [llms.txt](llms.txt) 与 [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md)，供任意 AI Agent 直接读取安装决策树、CLI 契约与排障流程。
 
-### Windows 发行版
+### Windows 发行版（推荐：开箱即用零 Python 安装）
 
-前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（桌面安装包当前首发 **Windows**，Linux / macOS 见下方源码安装与 `scripts/dev_v4.sh`）：
+前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（桌面安装包支持 **Windows**，macOS / Linux 亦提供 CI 构建产物与 `scripts/build_v4_tauri.sh` / `scripts/dev_v4.sh`）：
 
-1. **初始化运行环境**：将 `SubFlow-Parakeet-v*-windows.zip` 解压至固定目录（例如 `D:\Tools\SubFlow-Parakeet`，**请勿解压在桌面后顺手删除**，桌面端运行依赖该 `.venv`），确保已安装 PowerShell 7（`winget install Microsoft.PowerShell`），双击运行一次 `install.bat`。
-2. **启动桌面工作台（二选一）**：
-   - `SubFlow-Parakeet-*-x64-setup.exe`（约 12 MB）：标准 Windows 安装向导（当前用户安装，含桌面/开始菜单快捷方式、系统卸载入口及 WebView2 自动补装）。
-   - `SubFlowParakeet-v4.exe`（约 14 MB）：绿色单文件便携版，解压即用。
-
-首次进入工作台会自动弹出 **「3 步新手向导」**，可直接选择输出目录、填入 API Key 并一键测试连通性（或切换至高阶 **AI Harness** 模式）。
+- **方式 A（推荐，纯新手零配置）**：下载运行 `SubFlow-Parakeet-5.0.0-x64-setup.exe`（约 28 MB，当前用户安装无需管理员权限，内嵌 `uv.exe` 与核心代码）。安装后直接打开，首次启动会自动以图形化界面配置隔离的 Python 3.13 运行环境（国内网络支持在界面内直接填本地代理重试，全程无需打开终端或运行 `install.bat`），完成后自动弹出 **「3 步新手向导」**。
+- **方式 B（便携版 / 已有源码 `.venv`）**：下载 `SubFlow-Parakeet-v*-windows.zip` 解压后运行一次 `install.bat`，再启动 `SubFlowParakeet-v4.exe`。
 
 ### 最小 `.env` 快速配置（仅需 3–5 项）
 
@@ -175,7 +171,7 @@ subtitle-translation proofread "video.beautified.json"                # 独立�
   </picture>
 </p>
 
-| 维度 | 传统 SRT 脚本拼接 | SubFlow Parakeet v4 |
+| 维度 | 传统 SRT 脚本拼接 | SubFlow Parakeet v5 |
 | --- | --- | --- |
 | **字幕主源** | 纯文本 SRT 反复覆盖，丢失词轴与校对记录 | 结构化 `.json` 唯一主源，原始听录只读 |
 | **语音识别** | 长音频整段直推，易出现幻觉或切断单词 | Parakeet ONNX + VAD/RMS 谷底切窗，无独显自动 `int8` |

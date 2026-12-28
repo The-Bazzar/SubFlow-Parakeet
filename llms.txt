@@ -1,6 +1,6 @@
 # SubFlow Parakeet
 
-> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v4 Tauri 2 + React 19 + FastAPI). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, bilingual text QC with Aegisub handoff, and HDR-safe hardsub burning.
+> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v5 Tauri 2 + React 19 + FastAPI + SQLite). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, bilingual text QC with Aegisub handoff, multi-format export, and HDR-safe hardsub burning.
 
 ## For AI Agents
 
@@ -51,12 +51,13 @@ subtitle-translation setup-asr parakeet --device auto                 # Install/
 subtitle-translation setup-mfa                                        # Install managed MFA runtime
 ```
 
-## Desktop Workbench (v4 Tauri 2)
+## Desktop Workbench (v5 Tauri 2)
 
-- Windows releases publish three assets: `SubFlow-Parakeet-v*-windows.zip` (run `install.bat` once to initialize `.venv`), `SubFlow-Parakeet-*-x64-setup.exe` (NSIS per-user installer), and `SubFlowParakeet-v4.exe` (single-file portable binary).
-- Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Tauri 2 + Vite HMR).
-- Build release binaries: `.\scripts\build_v4_tauri.ps1` (outputs `dist/SubFlowParakeet-v4.exe` and `dist/SubFlow-Parakeet-<version>-x64-setup.exe`).
-- Maintenance CLI flags on `SubFlowParakeet-v4.exe`: `--info`, `--project-dir <DIR>`, `--workspace <DIR>`.
+- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet-v4.exe` for existing `.venv` users.
+- Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
+- Build self-contained release binaries: `.\scripts\build_v4_tauri.ps1 -BundleRuntime` (Windows) or `./scripts/build_v4_tauri.sh --bundle-runtime` (macOS/Linux).
+- Unified 11-gate local verification: `python scripts/check_all.py`.
+- Maintenance CLI flags on desktop executable: `--info`, `--project-dir <DIR>`, `--workspace <DIR>`.
 
 ## Configuration Templates
 

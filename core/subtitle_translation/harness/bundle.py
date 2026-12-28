@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import uuid
@@ -13,10 +14,48 @@ from ..artifacts import atomic_write_json, atomic_write_text, file_sha256, json_
 from ..chapters import Chapter
 from ..source_review import SourceUnit, validate_units
 
-
 BUNDLE_SCHEMA = 1
 JOB_MANIFEST_NAME = "job_manifest.json"
 DEFAULT_SENTENCE_PART_SIZE = 40
+
+
+def format_compact_list_json(
+    header: dict[str, Any],
+    list_key: str,
+    items: list[dict[str, Any]],
+) -> str:
+    """Serialize a JSON object with a primary list as valid compact 1-item-per-line JSON."""
+    prefix_parts = [
+        f"{json.dumps(k, ensure_ascii=False)}:{json.dumps(v, ensure_ascii=False, separators=(',', ':'))}"
+        for k, v in header.items()
+    ]
+    prefix_parts.append(f"{json.dumps(list_key, ensure_ascii=False)}:[")
+    head = "{" + ",".join(prefix_parts)
+    if not items:
+        return head + "]}\n"
+    rows = [json.dumps(item, ensure_ascii=False, separators=(",", ":")) for item in items]
+    return head + "\n" + ",\n".join(rows) + "\n]}\n"
+
+
+def format_harness_tool_cmd(python_executable: str, subcommand: str, job_dir: Path) -> str:
+    """Format the platform-appropriate local `_harness-tool` CLI invocation."""
+    py_call = f'& "{python_executable}"' if sys.platform.startswith("win") else f'"{python_executable}"'
+    return f'{py_call} -m subtitle_translation _harness-tool {subcommand} --job-dir "{job_dir}"'
+
+
+def build_source_review_note(source_lang_code: str) -> str:
+    """Return the shared ASR source-review policy note used in TASK.md and Stage 1 prompts."""
+    if source_lang_code == "en":
+        return (
+            "For English source text, restore the speaker's actual spoken words accurately (fix ASR errors, NOT speaker personality): "
+            "`readability` allows at most 2 word-level edits, `context` allows at most 4 word-level edits, moving existing words is forbidden, "
+            "and **punctuation/capitalization edits cost 0 word-change budget**. Actively check **sentence continuity across adjacent units** to fix "
+            "missing periods/question marks, false ASR window-cut periods that leave the next unit starting lowercase, stray mid-sentence capitals "
+            "after commas (e.g. `, Most people` -> `, most people`), accidental ASR duplicate words (`of of`), ASR grammar slips (`there account` -> "
+            "`their account`, `pinned down` -> `pin down`), and proper nouns/terms unified globally. NEVER rewrite colloquial speech into formal prose "
+            "(keep `gonna`, `don't`, natural fillers like `well`/`you know`/`like`, dialect, deliberate repetition, and the speaker's own factual claims)."
+        )
+    return "Make only minimal, high-confidence ASR corrections (punctuation, capitalization, misheard terms) while preserving speaker voice and clause order."
 
 
 def _normalized_relpath(root: Path, path: Path) -> str:
@@ -64,10 +103,9 @@ def render_task_markdown(
     has_video: bool = False,
     max_inspect_frames: int = 24,
 ) -> str:
-    py_call = f'& "{python_executable}"' if sys.platform.startswith("win") else f'"{python_executable}"'
-    commit_cmd = f'{py_call} -m subtitle_translation _harness-tool commit-review --job-dir "{job_dir}"'
-    verify_cmd = f'{py_call} -m subtitle_translation _harness-tool verify-bundle --job-dir "{job_dir}"'
-    inspect_cmd = f'{py_call} -m subtitle_translation _harness-tool inspect-frame --job-dir "{job_dir}"'
+    commit_cmd = format_harness_tool_cmd(python_executable, "commit-review", job_dir)
+    verify_cmd = format_harness_tool_cmd(python_executable, "verify-bundle", job_dir)
+    inspect_cmd = format_harness_tool_cmd(python_executable, "inspect-frame", job_dir)
     if skip_knowledge:
         phase_one = (
             "## Phase 1: Frozen Sentences Already Prepared\n"
@@ -75,33 +113,16 @@ def render_task_markdown(
             "- Proceed directly to Phase 2.\n"
         )
     else:
-        review_note = (
-            "For English source text, restore the speaker's actual spoken words accurately (fix ASR errors, NOT speaker personality): "
-            "`readability` allows at most 2 word-level edits, `context` allows at most 4 word-level edits, moving existing words is forbidden, "
-            "and **punctuation/capitalization edits cost 0 word-change budget**. Actively check **sentence continuity across adjacent units** to fix "
-            "missing periods/question marks, false ASR window-cut periods that leave the next unit starting lowercase, stray mid-sentence capitals "
-            "after commas (e.g. `, Most people` -> `, most people`), accidental ASR duplicate words (`of of`), ASR grammar slips (`there account` -> "
-            "`their account`, `pinned down` -> `pin down`), and proper nouns/terms unified globally. NEVER rewrite colloquial speech into formal prose "
-            "(keep `gonna`, `don't`, natural fillers like `well`/`you know`/`like`, dialect, deliberate repetition, and the speaker's own factual claims)."
-            if source_lang_code == "en"
-            else "Make only minimal, high-confidence ASR corrections (punctuation, capitalization, misheard terms) while preserving speaker voice and clause order."
-        )
+        review_note = build_source_review_note(source_lang_code)
         phase_one = f"""## Phase 1: Research, Glossary, and Source Review
 1. Read `input/raw_asr.json` ({unit_count} ASR units), `input/metadata.json`, and `input/prompts/glossary_prompt.md`.
 2. Use your web search tools as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors. Combine related terms into concise batched queries (typically 4–10 targeted searches; avoid repetitive micro-searches once key names/terms are verified).
-3. Write `out/glossary.md` in {target_lang_name} following `input/prompts/glossary_prompt.md`.
-4. Write `out/source_review.json` using the sparse edit format (any unit ID omitted is kept verbatim as `keep`/`candidate`):
+3. Write a concise, high-signal `out/glossary.md` in {target_lang_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays).
+4. Write `out/source_review.json` in compact 1-line-per-edit JSON using the sparse edit format (any unit ID omitted is kept verbatim as `keep`/`candidate`):
    ```json
-   {{
-     "edits": [
-       {{
-         "id": 12,
-         "{source_lang_code}": "corrected full text of unit 12",
-         "basis": "context",
-         "reason": "short concrete rationale"
-       }}
-     ]
-   }}
+   {{"edits":[
+     {{"id":12,"{source_lang_code}":"corrected full text of unit 12","basis":"context","reason":"short rationale"}}
+   ]}}
    ```
    - `basis` must be `"context"` or `"readability"`.
    - {review_note}
@@ -136,14 +157,14 @@ def render_task_markdown(
 ```"""
 
     metadata_section = (
-        f"""4. Translate `input/metadata.json` into `out/metadata.json` using the same glossary and tone:
+        """4. Translate `input/metadata.json` into `out/metadata.json` using the same glossary and tone:
    ```json
-   {{
+   {
      "title": "translated title",
      "description": "translated description preserving URLs, handles, and paragraph structure",
      "tags": ["translated tag 1"],
-     "chapters": [{{"id": 1, "title": "translated chapter title"}}]
-   }}
+     "chapters": [{"id": 1, "title": "translated chapter title"}]
+   }
    ```
    - Preserve every chapter `id` from `input/metadata.json` exactly once; never invent or alter timestamps.
    - If `input/metadata.json` has no chapters, set `"chapters": []`."""
@@ -195,11 +216,12 @@ Before running `verify-bundle`, read every `out/subtitles_part_*.json` aloud in 
     visual_section = (
         f"""
 ## Optional Visual Frame Inspection (On-Demand Only)
-- If a line has genuine visual ambiguity (on-screen text, slides/UI, visual gag, or unclear referent), you may inspect a video frame at its timestamp:
+- If a line has genuine visual ambiguity (on-screen text, slides/UI, visual gag, or unclear referent), inspect its video frame using the read-only `"t"` (seconds) field on the sentence item in `work/sentences_part_*.json` (never copy `"t"` into output JSON, and never scan `raw_asr.json` to guess timestamps):
   ```
   {inspect_cmd} --at <seconds> [--crop left,top,right,bottom]
   ```
-- Returns JSON `{{"ok": true, "path": "out/_frames/<hash>.jpg", "timestamp": ...}}`; open that JPG to verify, and use normalized `--crop` coordinates (`0 <= left < right <= 1`, `0 <= top < bottom <= 1`) only to zoom small text.
+- If you need multiple frames, batch those `inspect-frame` calls in parallel in a single turn, then open the returned `out/_frames/<hash>.jpg` files in parallel in the next turn.
+- Returns JSON `{{"ok": true, "path": "out/_frames/<hash>.jpg", "timestamp": ...}}`; use normalized `--crop` coordinates (`0 <= left < right <= 1`, `0 <= top < bottom <= 1`) only to zoom small text.
 - Hard quota: at most {max_inspect_frames} extracted frames per job. Never extract frames routinely for ordinary dialogue.
 """
         if has_video and max_inspect_frames > 0
@@ -214,6 +236,7 @@ You are responsible for the complete semantic translation workflow inside this i
 ## Workspace Rules (Strictly Enforced)
 - `input/` is read-only. Never modify anything in `input/` or `work/`.
 - Write your deliverables ONLY inside `out/`.
+- **Headless Efficiency Rule**: This is an automated headless run — skip planning-checklist tools (`update_steps`) and shell directory-listing commands (`ls`/`Get-ChildItem`/`dir`). Keep internal reasoning focused on genuinely tricky lines (puns, idioms, complex clause reordering, ambiguity, callbacks) and write straightforward short dialogue directly without rehearsing every routine sentence twice in reasoning.
 - **Context Discipline Rule**: Stay strictly inside this job workspace — NEVER inspect repository source code outside this job directory, and NEVER read `job_manifest.json` (it is an internal integrity file for local gate scripts). Keeping your context focused on the prompt rules, glossary, and current chunk directly preserves translation quality.
 - Perform natural language translation and subtitle splitting semantically yourself (you may organize work across files or subagents as you see fit, but NEVER write mechanical regex/script translators or naive comma-splitting scripts to substitute for semantic translation/splitting).
 - **Subagent Prompt Forwarding Rule**: If you delegate any `work/sentences_part_*.json` to subagents, EVERY subagent MUST read `input/prompts/translate_prompt.md`, `input/prompts/split_prompt.md`,{(' `input/prompts/proofread_prompt.md`,' if has_proofread_prompt else '')} and `out/glossary.md` before writing a single line — never let a subagent translate without the full prompt rules.
@@ -325,6 +348,7 @@ def prepare_job_bundle(
     if has_metadata is None:
         has_metadata = bool(str(metadata.get("description", "")).strip() or chapters)
 
+    effective_proofread_prompt = proofread_prompt if proofread_enabled else ""
     identity = compute_job_identity(
         source_json_sha256=source_sha256,
         source_lang_code=source_lang_code,
@@ -335,7 +359,7 @@ def prepare_job_bundle(
         glossary_prompt=glossary_prompt,
         translate_prompt=translate_prompt,
         split_prompt=split_prompt,
-        proofread_prompt=proofread_prompt,
+        proofread_prompt=effective_proofread_prompt,
     )
     job_dir = (project_dir / ".asr_work" / "harness_jobs" / identity / uuid.uuid4().hex).resolve()
     input_dir = job_dir / "input"
@@ -346,19 +370,20 @@ def prepare_job_bundle(
     work_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    atomic_write_json(
+    atomic_write_text(
         input_dir / "raw_asr.json",
-        {
-            "language": source_lang_code,
-            "units": [{"id": unit.id, "text": unit.text} for unit in source_units],
-        },
+        format_compact_list_json(
+            {"language": source_lang_code},
+            "units",
+            [{"id": unit.id, "text": unit.text} for unit in source_units],
+        ),
     )
     atomic_write_json(input_dir / "metadata.json", build_metadata_payload(metadata, chapters))
     atomic_write_text(prompts_dir / "glossary_prompt.md", glossary_prompt)
     atomic_write_text(prompts_dir / "translate_prompt.md", translate_prompt)
     atomic_write_text(prompts_dir / "split_prompt.md", split_prompt)
-    if proofread_prompt:
-        atomic_write_text(prompts_dir / "proofread_prompt.md", proofread_prompt)
+    if effective_proofread_prompt:
+        atomic_write_text(prompts_dir / "proofread_prompt.md", effective_proofread_prompt)
 
     if reuse_glossary and existing_glossary_path and existing_glossary_path.is_file():
         shutil.copyfile(existing_glossary_path, out_dir / "glossary.md")
@@ -395,7 +420,7 @@ def prepare_job_bundle(
             "glossary": text_sha256(glossary_prompt),
             "translate": text_sha256(translate_prompt),
             "split": text_sha256(split_prompt),
-            **({"proofread": text_sha256(proofread_prompt)} if proofread_prompt else {}),
+            **({"proofread": text_sha256(effective_proofread_prompt)} if effective_proofread_prompt else {}),
         },
     }
     atomic_write_json(job_dir / JOB_MANIFEST_NAME, manifest)
@@ -412,7 +437,7 @@ def prepare_job_bundle(
         skip_knowledge=skip_knowledge,
         has_metadata=has_metadata,
         unit_count=len(source_units),
-        has_proofread_prompt=bool(proofread_prompt),
+        has_proofread_prompt=bool(effective_proofread_prompt),
         proofread_enabled=bool(proofread_enabled),
         has_video=bool(resolved_video),
         max_inspect_frames=clamped_frame_quota,

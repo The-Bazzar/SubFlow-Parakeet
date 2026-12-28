@@ -23,7 +23,6 @@ from subtitle_translation.gui.theme import (
     resolve_seed_color,
 )
 
-
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 

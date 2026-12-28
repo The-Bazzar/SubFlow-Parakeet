@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Any
 from urllib.parse import urlparse
 
 from .language_utils import (
@@ -16,11 +16,10 @@ from .language_utils import (
     normalized_response_key,
 )
 
-
 # --- JSON / domain / string utility primitives -------------------------------
 
 
-def _float_or_none(value) -> Optional[float]:
+def _float_or_none(value) -> float | None:
     if value is None:
         return None
     try:
@@ -31,7 +30,7 @@ def _float_or_none(value) -> Optional[float]:
         return None
 
 
-def prune_empty_json(value):
+def prune_empty_json(value: Any) -> Any:
     if value is None:
         return None
     if isinstance(value, str):
@@ -135,10 +134,7 @@ def tavily_url_matches_domains(url: str, preferred_domains: list[str]) -> bool:
     host = tavily_url_host(url)
     if not host:
         return False
-    for domain in unique_tavily_domains(preferred_domains):
-        if host == domain or host.endswith(f".{domain}"):
-            return True
-    return False
+    return any(host == domain or host.endswith(f".{domain}") for domain in unique_tavily_domains(preferred_domains))
 
 
 def tavily_url_key(url: str) -> str:
@@ -194,7 +190,7 @@ class AssOutputMode(str, Enum):
     BILINGUAL = "bilingual"
 
     @staticmethod
-    def normalize(value: "AssOutputMode | str") -> "AssOutputMode":
+    def normalize(value: AssOutputMode | str) -> AssOutputMode:
         if isinstance(value, AssOutputMode):
             return value
         try:
@@ -206,13 +202,13 @@ class AssOutputMode(str, Enum):
 @dataclass
 class TranscriptWord:
     text: str
-    start: Optional[float] = None
-    end: Optional[float] = None
-    score: Optional[float] = None
-    source_range: Optional[tuple[int, int]] = None
+    start: float | None = None
+    end: float | None = None
+    score: float | None = None
+    source_range: tuple[int, int] | None = None
 
     @staticmethod
-    def from_json(data: dict) -> "TranscriptWord":
+    def from_json(data: dict) -> TranscriptWord:
         return TranscriptWord(
             text=str(data.get("word") or data.get("text") or "").strip(),
             start=_float_or_none(data.get("start")),
@@ -221,8 +217,8 @@ class TranscriptWord:
             source_range=tuple(data["source_range"]) if data.get("source_range") else None,
         )
 
-    def to_json(self) -> dict:
-        result = {"word": self.text}
+    def to_json(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"word": self.text}
         if self.start is not None:
             result["start"] = round(self.start, 3)
         if self.end is not None:
@@ -236,19 +232,19 @@ class TranscriptWord:
 
 @dataclass
 class SplitEvent:
-    start: Optional[float]
-    end: Optional[float]
+    start: float | None
+    end: float | None
     en: str
     zh: str
     id: str = ""
-    source_range: Optional[tuple[int, int]] = None
+    source_range: tuple[int, int] | None = None
     display_en: str = ""
 
     def display_source_text(self) -> str:
         return self.display_en.strip() or self.en
 
     @staticmethod
-    def from_json(data: dict) -> "SplitEvent":
+    def from_json(data: dict) -> SplitEvent:
         raw_en = str(data.get("en", ""))
         raw_display = str(data.get("display_en", "") or "").strip()
         return SplitEvent(
@@ -261,14 +257,14 @@ class SplitEvent:
             display_en=raw_display if raw_display and raw_display != raw_en.strip() else "",
         )
 
-    def to_json(self) -> dict:
-        data = {
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "en": self.en,
             "zh": self.zh,
         }
         if self.display_en and self.display_en.strip() != self.en.strip():
             data["display_en"] = self.display_en.strip()
-        if self.start is None and self.end is None:
+        if self.start is None or self.end is None:
             data["timing_status"] = "pending"
         else:
             data.update(start=round(self.start, 3), end=round(self.end, 3))
@@ -292,20 +288,20 @@ class TranscriptSegment:
     split_status: str = ""
     split_reason: str = ""
     split_reason_detail: str = ""
-    original_start: Optional[float] = None
-    original_end: Optional[float] = None
+    original_start: float | None = None
+    original_end: float | None = None
     event_plan_key: str = ""
     translation_key: str = ""
     proofread_key: str = ""
     word_timing: dict = field(default_factory=dict)
-    source_range: Optional[tuple[int, int]] = None
+    source_range: tuple[int, int] | None = None
     source_refs: list[str] = field(default_factory=list)
     text_origin: str = ""
     segment_timing: dict = field(default_factory=dict)
     manual_review: dict = field(default_factory=dict)
 
     @staticmethod
-    def from_json(index: int, data: dict) -> "TranscriptSegment":
+    def from_json(index: int, data: dict) -> TranscriptSegment:
         words = [TranscriptWord.from_json(w) for w in data.get("words", [])]
         start = _float_or_none(data.get("start"))
         end = _float_or_none(data.get("end"))
@@ -390,6 +386,7 @@ class Transcript:
     language: str
     segments: list[TranscriptSegment]
     raw: dict = field(default_factory=dict)
+    _asr_fallback_source: Any = field(default=None, repr=False, compare=False)
 
     @property
     def dir(self) -> str:
@@ -445,7 +442,7 @@ class TranscriptContext:
         source_lang: str = "source",
         target_lang: str = "zh",
         beautified_json: str = "",
-    ) -> "TranscriptContext":
+    ) -> TranscriptContext:
         abs_path = os.path.abspath(json_path)
         directory = os.path.dirname(abs_path)
         name = os.path.splitext(os.path.basename(abs_path))[0]
@@ -487,7 +484,7 @@ class LanguageFields:
     target_key: str
 
     @staticmethod
-    def from_ctx(ctx: TranscriptContext) -> "LanguageFields":
+    def from_ctx(ctx: TranscriptContext) -> LanguageFields:
         return LanguageFields(ctx.source_lang_code, ctx.target_lang_code)
 
     def source_candidates(self) -> set[str]:
@@ -496,7 +493,7 @@ class LanguageFields:
     def target_candidates(self) -> set[str]:
         return {normalized_response_key(self.target_key)} if self.target_key else set()
 
-    def build(self, source=None, target=None, extra: Optional[dict] = None) -> dict:
+    def build(self, source=None, target=None, extra: dict | None = None) -> dict:
         fields: dict = {}
         if source is not None:
             fields[self.source_key] = source
@@ -526,7 +523,7 @@ class WebEvidenceEntry:
     rank: int = 0
 
     @staticmethod
-    def from_json_value(data) -> "WebEvidenceEntry":
+    def from_json_value(data) -> WebEvidenceEntry:
         data = require_json_object(data, "web evidence entry")
         url = str(data.get("url", "")).strip()
         title = str(data.get("title", "")).strip()
@@ -563,7 +560,7 @@ class WebEvidenceRecord:
     results: list[WebEvidenceEntry] = field(default_factory=list)
 
     @staticmethod
-    def from_json_value(data) -> "WebEvidenceRecord":
+    def from_json_value(data) -> WebEvidenceRecord:
         data = require_json_object(data, "web evidence record")
         raw_results = data.get("results", [])
         results = []
@@ -601,7 +598,7 @@ class WebEvidenceSidecar:
     records: list[WebEvidenceRecord] = field(default_factory=list)
 
     @staticmethod
-    def from_json_value(data) -> "WebEvidenceSidecar":
+    def from_json_value(data) -> WebEvidenceSidecar:
         if isinstance(data, list):
             raw_records = data
             version = 1
@@ -675,7 +672,7 @@ class TavilyTopicDomains:
     domains: tuple[str, ...] = ()
 
     @staticmethod
-    def from_json_value(name: str, data) -> "TavilyTopicDomains":
+    def from_json_value(name: str, data) -> TavilyTopicDomains:
         topic_name = str(name or "").strip()
         keywords = []
         domains = []
@@ -693,7 +690,7 @@ class TavilyTopicDomains:
             domains=tuple(unique_tavily_domains(domains)),
         )
 
-    def merge(self, other: "TavilyTopicDomains") -> "TavilyTopicDomains":
+    def merge(self, other: TavilyTopicDomains) -> TavilyTopicDomains:
         return TavilyTopicDomains(
             name=self.name or other.name,
             keywords=tuple(unique_non_empty_strings([*self.keywords, *other.keywords])),
@@ -707,7 +704,7 @@ class TavilyDomainPreferences:
     topics: tuple[TavilyTopicDomains, ...] = ()
 
     @staticmethod
-    def from_json_value(data) -> "TavilyDomainPreferences":
+    def from_json_value(data) -> TavilyDomainPreferences:
         if not isinstance(data, dict):
             return TavilyDomainPreferences()
         global_raw = data.get("global_domains", data.get("global", []))
@@ -734,7 +731,7 @@ class TavilyDomainPreferences:
             topics=tuple(topics_by_name.values()),
         )
 
-    def merge(self, other: "TavilyDomainPreferences") -> "TavilyDomainPreferences":
+    def merge(self, other: TavilyDomainPreferences) -> TavilyDomainPreferences:
         topics_by_name = {topic.name.casefold(): topic for topic in self.topics}
         for topic in other.topics:
             key = topic.name.casefold()

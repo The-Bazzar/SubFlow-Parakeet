@@ -38,7 +38,6 @@ from .subtitle_studio import (
     validate_subtitle_patches,
 )
 
-
 __all__ = [
     "ConflictError",
     "MAX_ARTIFACT_BYTES",

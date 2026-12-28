@@ -116,9 +116,8 @@ class _HealthVisitor(ast.NodeVisitor):
                     if attr_name and _is_private_name(attr_name):
                         self.counts["tests_mock_private_patch"] += 1
                 return
-            if _is_private_name(func.attr):
-                if not (isinstance(func.value, ast.Name) and func.value.id in {"self", "cls"}):
-                    self.counts["tests_private_attr_calls"] += 1
+            if _is_private_name(func.attr) and not (isinstance(func.value, ast.Name) and func.value.id in {"self", "cls"}):
+                self.counts["tests_private_attr_calls"] += 1
 
 
 def scan_repository(root: Path) -> tuple[dict[str, int], dict[str, list[tuple[str, int]]], int]:

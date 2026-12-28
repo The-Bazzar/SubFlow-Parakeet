@@ -8,8 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..sentence_segmenter import SpokenTranscriptSegmenter
-from .schema import SegmentTiming, SourceResult, WordTiming
-
+from .schema import SourceResult, WordTiming
 
 _PAUSE_SPLIT_MIN_DURATION = 15.0
 _PAUSE_SPLIT_LONG_WORDS = 40
@@ -27,6 +26,19 @@ _BOUNDARY_CONJ_FOLLOWERS = frozenset(
 )
 _WINDOW_DEDUP_MAX_GAP_SECONDS = 0.50
 _WINDOW_DEDUP_MAX_WORDS = 4
+# Silent structural punctuation/closing symbols emitted as standalone continuation tokens
+# by Parakeet TDT's duration head; they must not stretch the preceding word's end timestamp.
+_NON_EXTENDING_PUNCT_CHARS = frozenset(
+    ".,!?;:\u2026\u3002\uff0c\uff01\uff1f\uff1b\uff1a\u3001"
+    "\"'\u201c\u201d\u2018\u2019\u00ab\u00bb\u2039\u203a\u300c\u300d\u300e\u300f"
+    "()[]{}\uff08\uff09\u3010\u3011\u300a\u300b\u3008\u3009\u3014\u3015"
+    "\u2014\u2013\u2015-\uff0d"
+)
+
+
+def _is_non_extending_punct(piece: str) -> bool:
+    stripped = piece.strip()
+    return bool(stripped) and all(ch in _NON_EXTENDING_PUNCT_CHARS for ch in stripped)
 
 
 def _finite_time(value: Any, label: str) -> float:
@@ -136,10 +148,12 @@ def aggregate_subword_tokens_to_words(
         piece_text = normalized_piece.lstrip() if starts_new_word else normalized_piece
         if starts_new_word and current_text:
             flush()
+        is_continuation = not starts_new_word and bool(current_text)
         if current_start is None:
             current_start = start
         current_text += piece_text
-        current_end = max(current_end, end)
+        if not (is_continuation and _is_non_extending_punct(piece_text)):
+            current_end = max(current_end, end)
 
     flush()
 
@@ -203,7 +217,8 @@ def _sentence_char_spans(text: str, language: str) -> list[tuple[int, int]]:
             continue
     spans: list[tuple[int, int]] = []
     if segmenter is not None:
-        for item in segmenter.segment(text):
+        raw_items: Any = segmenter.segment(text)
+        for item in raw_items:
             raw = text[item.start : item.end]
             leading = len(raw) - len(raw.lstrip())
             trailing = len(raw) - len(raw.rstrip())
@@ -344,7 +359,7 @@ def split_window_into_sentence_segments(
         cut_indices.append(total_words)
 
     segments: list[dict[str, Any]] = []
-    for start_idx, end_idx in zip(cut_indices, cut_indices[1:]):
+    for start_idx, end_idx in zip(cut_indices, cut_indices[1:], strict=False):
         slice_words = words[start_idx:end_idx]
         slice_spans = word_spans[start_idx:end_idx]
         if not slice_words:

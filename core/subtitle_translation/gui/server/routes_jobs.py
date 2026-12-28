@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .. import jobs as jobs_api
+from . import schemas
 from .state import ServerState
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ def _state(request: Request) -> ServerState:
     return request.app.state.server_state
 
 
-@router.get("")
+@router.get("", response_model=schemas.JobListResponse)
 def list_jobs(request: Request) -> dict[str, Any]:
     st = _state(request)
     items = st.job_manager.list_jobs()
@@ -49,7 +50,16 @@ def list_jobs(request: Request) -> dict[str, Any]:
     return {"jobs": items, "progress": progress}
 
 
-@router.post("/preview")
+@router.get("/telemetry", response_model=schemas.TelemetrySummaryResponse)
+def get_telemetry(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    st = _state(request)
+    return st.job_manager.get_telemetry_summary(limit_jobs=limit)
+
+
+@router.post("/preview", response_model=schemas.JobPreviewResponse)
 def preview_stages(payload: PreviewStagePayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -65,7 +75,7 @@ def preview_stages(payload: PreviewStagePayload, request: Request) -> dict[str, 
         raise HTTPException(status_code=400, detail="任务阶段预览参数无效") from exc
 
 
-@router.post("")
+@router.post("", response_model=schemas.JobSubmitResponse)
 def submit_job(payload: SubmitJobPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     from ..config_api import validate_env_updates
@@ -73,7 +83,9 @@ def submit_job(payload: SubmitJobPayload, request: Request) -> dict[str, Any]:
     if payload.env_overrides:
         env_errors = validate_env_updates({str(k): str(v) for k, v in payload.env_overrides.items() if v is not None})
         if env_errors:
-            summary = "；".join(f"{k}: {v}" for k, v in list(env_errors.items())[:3])
+            summary = "；".join(
+                f"{item.get('key', '')}: {item.get('message', '')}" for item in env_errors[:3]
+            )
             raise HTTPException(status_code=422, detail=f"覆盖参数无效：{summary}")
     try:
         job = st.job_manager.submit(
@@ -89,7 +101,7 @@ def submit_job(payload: SubmitJobPayload, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="提交任务失败，请检查输入链接、文件路径或命令参数") from exc
 
 
-@router.get("/{job_id}/progress")
+@router.get("/{job_id}/progress", response_model=schemas.JobSubmitResponse)
 def get_job_progress(job_id: str, request: Request) -> dict[str, Any]:
     st = _state(request)
     job = st.job_manager.get_job(job_id)
@@ -98,7 +110,30 @@ def get_job_progress(job_id: str, request: Request) -> dict[str, Any]:
     return {"job": job, "progress": st.job_manager.get_job_progress(job_id)}
 
 
-@router.get("/{job_id}/logs")
+@router.get("/{job_id}/events", response_model=schemas.JobEventsResponse)
+def get_job_events(
+    job_id: str,
+    request: Request,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=500, ge=1, le=2000),
+) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        return st.job_manager.get_job_events(job_id, offset=offset, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+
+
+@router.get("/{job_id}/metrics", response_model=schemas.JobMetricsResponse)
+def get_job_metrics(job_id: str, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        return st.job_manager.get_job_metrics(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+
+
+@router.get("/{job_id}/logs", response_model=schemas.JobLogsResponse)
 def get_job_logs(
     job_id: str,
     request: Request,
@@ -118,7 +153,7 @@ def get_job_logs(
     }
 
 
-@router.post("/{job_id}/stop")
+@router.post("/{job_id}/stop", response_model=schemas.JobActionResponse)
 def stop_job(job_id: str, payload: StopJobPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -127,7 +162,7 @@ def stop_job(job_id: str, payload: StopJobPayload, request: Request) -> dict[str
         raise HTTPException(status_code=404, detail="Job not found") from exc
 
 
-@router.post("/{job_id}/retry")
+@router.post("/{job_id}/retry", response_model=schemas.JobActionResponse)
 def retry_job(job_id: str, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -137,7 +172,7 @@ def retry_job(job_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="任务不存在或无法重试") from exc
 
 
-@router.delete("/{job_id}")
+@router.delete("/{job_id}", response_model=schemas.DeleteJobResponse)
 def delete_job(job_id: str, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:

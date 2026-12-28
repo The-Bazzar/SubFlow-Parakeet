@@ -29,6 +29,9 @@ def resolve_module_compat(module_name: str, name: str, current: T, original: T) 
 
 
 def resolve_compat(name: str, current: T, original: T) -> T:
-    """Resolve a symbol while honoring monkeypatches on either the defining module or `translate_srt`."""
+    """Resolve a symbol while honoring monkeypatches on the defining module or translate facade."""
+    resolved = resolve_module_compat("subtitle_translation.translate_cli", name, current, original)
+    if resolved is not original:
+        return resolved
     return resolve_module_compat("translate_srt", name, current, original)
 

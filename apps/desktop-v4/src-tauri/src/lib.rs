@@ -1,10 +1,20 @@
-//! SubFlow Parakeet v4 — Tauri 2 native shell (WebView2 + System Tray + FastAPI sidecar).
+//! SubFlow Parakeet v5 — Tauri 2 native shell (WebView2 + System Tray + FastAPI sidecar).
 
 mod backend;
+mod bootstrap;
 mod external_tools;
+mod keychain;
+mod notifications;
+mod project_scanner;
+mod shell_open;
+mod updater;
 
 use backend::{BackendConfig, BackendHandle, LaunchOptions, SavedWindowPrefs};
+use bootstrap::BootstrapProgress;
 use external_tools::{ExternalToolStatus, ExternalToolsConfig, LaunchToolResult};
+use keychain::KeychainStatus;
+use project_scanner::ProjectScanResponse;
+use updater::AppUpdateInfo;
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -49,6 +59,8 @@ enum BackendSlot {
 
 struct AppState {
     backend: Arc<(Mutex<BackendSlot>, Condvar)>,
+    bootstrap: Arc<Mutex<BootstrapProgress>>,
+    launch_opts: LaunchOptions,
     minimize_to_tray: AtomicBool,
     is_quitting: AtomicBool,
 }
@@ -122,48 +134,133 @@ async fn get_backend_config(state: State<'_, AppState>) -> Result<BackendConfig,
 }
 
 #[tauri::command]
-fn open_in_explorer(path: String) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Ok(());
-    }
-    let target = PathBuf::from(path.trim());
-    #[cfg(windows)]
+fn get_bootstrap_status(state: State<'_, AppState>) -> BootstrapProgress {
+    state
+        .bootstrap
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn spawn_backend_boot(
+    app_handle: AppHandle,
+    backend_slot: Arc<(Mutex<BackendSlot>, Condvar)>,
+    bootstrap_slot: Arc<Mutex<BootstrapProgress>>,
+    launch_opts: LaunchOptions,
+    proxy_override: Option<String>,
+) {
+    std::thread::spawn(move || {
+        let emit_progress = |prog: BootstrapProgress| {
+            if let Ok(mut guard) = bootstrap_slot.lock() {
+                *guard = prog.clone();
+            }
+            let _ = app_handle.emit("subflow://bootstrap", prog);
+        };
+
+        let effective_opts = match bootstrap::ensure_runtime_ready(
+            &launch_opts,
+            proxy_override.as_deref(),
+            emit_progress,
+        ) {
+            Ok(Some(resolved_dir)) => LaunchOptions {
+                project_dir: Some(resolved_dir),
+                workspace_dir: launch_opts.workspace_dir.clone(),
+                show_info: false,
+            },
+            Ok(None) => launch_opts.clone(),
+            Err(msg) => {
+                let (lock, cvar) = &*backend_slot;
+                if let Ok(mut guard) = lock.lock() {
+                    if !matches!(*guard, BackendSlot::Stopped) {
+                        *guard = BackendSlot::Failed(msg);
+                    }
+                }
+                cvar.notify_all();
+                return;
+            }
+        };
+
+        let res = backend::start_python_daemon(&effective_opts);
+        let (lock, cvar) = &*backend_slot;
+        match res {
+            Ok(mut handle) => {
+                let should_stop = match lock.lock() {
+                    Ok(mut guard) => {
+                        if matches!(*guard, BackendSlot::Stopped) {
+                            true
+                        } else {
+                            *guard = BackendSlot::Ready(handle);
+                            cvar.notify_all();
+                            let ready_prog = BootstrapProgress {
+                                phase: "ready".to_string(),
+                                percent: 100,
+                                title: "运行环境就绪".to_string(),
+                                detail: String::new(),
+                                logs: Vec::new(),
+                                error: None,
+                                needs_bootstrap: false,
+                            };
+                            if let Ok(mut b) = bootstrap_slot.lock() {
+                                *b = ready_prog.clone();
+                            }
+                            let _ = app_handle.emit("subflow://bootstrap", ready_prog);
+                            return;
+                        }
+                    }
+                    Err(_) => true,
+                };
+                if should_stop {
+                    handle.stop();
+                }
+            }
+            Err(msg) => {
+                if let Ok(mut b) = bootstrap_slot.lock() {
+                    if b.needs_bootstrap {
+                        b.phase = "failed".to_string();
+                        b.title = "本地工作台服务启动失败".to_string();
+                        b.error = Some(msg.clone());
+                        let _ = app_handle.emit("subflow://bootstrap", b.clone());
+                    }
+                }
+                if let Ok(mut guard) = lock.lock() {
+                    if !matches!(*guard, BackendSlot::Stopped) {
+                        *guard = BackendSlot::Failed(msg);
+                    }
+                }
+                cvar.notify_all();
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn retry_bootstrap(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    proxy_url: Option<String>,
+) -> Result<(), String> {
+    let (lock, cvar) = &*state.backend;
     {
-        let mut cmd = Command::new("explorer.exe");
-        if target.is_file() {
-            cmd.arg(format!("/select,{}", target.display()));
-        } else if target.is_dir() {
-            cmd.arg(&target);
-        } else if let Some(parent) = target.parent() {
-            cmd.arg(parent);
-        } else {
+        let mut guard = lock.lock().map_err(|_| "后端状态锁异常".to_string())?;
+        if matches!(*guard, BackendSlot::Ready(_) | BackendSlot::Starting) {
             return Ok(());
         }
-        cmd.spawn().map_err(|e| e.to_string())?;
+        *guard = BackendSlot::Starting;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = Command::new("open");
-        if target.is_file() {
-            cmd.arg("-R").arg(&target);
-        } else {
-            cmd.arg(&target);
-        }
-        cmd.spawn().map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let folder = if target.is_dir() {
-            target.as_path()
-        } else {
-            target.parent().unwrap_or(target.as_path())
-        };
-        Command::new("xdg-open")
-            .arg(folder)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
+    cvar.notify_all();
+    spawn_backend_boot(
+        app,
+        state.backend.clone(),
+        state.bootstrap.clone(),
+        state.launch_opts.clone(),
+        proxy_url,
+    );
     Ok(())
+}
+
+#[tauri::command]
+fn open_in_explorer(path: String) -> Result<(), String> {
+    shell_open::open_in_file_manager(&path)
 }
 
 #[tauri::command]
@@ -214,6 +311,50 @@ fn launch_external_tool(
         start_sec.unwrap_or(0.0),
         configured_path.as_deref(),
     )
+}
+
+#[tauri::command]
+async fn scan_workspace_projects(
+    workspace_dir: String,
+    only_standard: Option<bool>,
+) -> Result<ProjectScanResponse, String> {
+    let dir = PathBuf::from(workspace_dir.trim());
+    let std_only = only_standard.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || project_scanner::scan_projects(&dir, std_only))
+        .await
+        .map_err(|e| format!("扫描项目线程异常: {}", e))?
+}
+
+#[tauri::command]
+fn keychain_status() -> KeychainStatus {
+    keychain::status()
+}
+
+#[tauri::command]
+fn keychain_set_secret(key: String, value: String) -> Result<(), String> {
+    keychain::set_secret(&key, &value)
+}
+
+#[tauri::command]
+fn keychain_get_secret(key: String) -> Result<Option<String>, String> {
+    keychain::get_secret(&key)
+}
+
+#[tauri::command]
+fn keychain_delete_secret(key: String) -> Result<bool, String> {
+    keychain::delete_secret(&key)
+}
+
+#[tauri::command]
+fn send_native_notification(title: String, body: String) -> Result<bool, String> {
+    notifications::send_notification(&title, &body)
+}
+
+#[tauri::command]
+async fn check_app_update(proxy_url: Option<String>) -> Result<AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || updater::check_latest_release(proxy_url.as_deref()))
+        .await
+        .map_err(|e| format!("检查更新线程异常: {}", e))?
 }
 
 #[tauri::command]
@@ -408,7 +549,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("烤肉工作台 · SubFlow Parakeet v4")
+        .tooltip("烤肉工作台 · SubFlow Parakeet v5")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -479,6 +620,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             backend: Arc::new((Mutex::new(BackendSlot::Starting), Condvar::new())),
+            bootstrap: Arc::new(Mutex::new(BootstrapProgress::default())),
+            launch_opts: launch_opts.clone(),
             minimize_to_tray: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
         });
@@ -496,10 +639,19 @@ pub fn run() {
     let app = builder
         .invoke_handler(tauri::generate_handler![
             get_backend_config,
+            get_bootstrap_status,
+            retry_bootstrap,
             open_in_explorer,
             open_external,
             detect_external_tools,
             launch_external_tool,
+            scan_workspace_projects,
+            keychain_status,
+            keychain_set_secret,
+            keychain_get_secret,
+            keychain_delete_secret,
+            send_native_notification,
+            check_app_update,
             set_zoom_factor,
             set_minimize_to_tray,
             set_taskbar_progress,
@@ -507,41 +659,13 @@ pub fn run() {
         ])
         .setup(move |app| {
             let state = app.state::<AppState>();
-            let backend_slot = state.backend.clone();
-            let opts_for_thread = launch_opts.clone();
-
-            // Boot local Python FastAPI daemon in parallel with WebView2 + React initialization
-            std::thread::spawn(move || {
-                let res = backend::start_python_daemon(&opts_for_thread);
-                let (lock, cvar) = &*backend_slot;
-                match res {
-                    Ok(mut handle) => {
-                        let should_stop = match lock.lock() {
-                            Ok(mut guard) => {
-                                if matches!(*guard, BackendSlot::Stopped) {
-                                    true
-                                } else {
-                                    *guard = BackendSlot::Ready(handle);
-                                    cvar.notify_all();
-                                    return;
-                                }
-                            }
-                            Err(_) => true,
-                        };
-                        if should_stop {
-                            handle.stop();
-                        }
-                    }
-                    Err(msg) => {
-                        if let Ok(mut guard) = lock.lock() {
-                            if !matches!(*guard, BackendSlot::Stopped) {
-                                *guard = BackendSlot::Failed(msg);
-                            }
-                        }
-                        cvar.notify_all();
-                    }
-                }
-            });
+            spawn_backend_boot(
+                app.handle().clone(),
+                state.backend.clone(),
+                state.bootstrap.clone(),
+                launch_opts.clone(),
+                None,
+            );
 
             // Restore saved bounds & show window immediately (<10ms) from local settings.json
             let prefs = backend::read_saved_desktop_settings_file().unwrap_or_default();

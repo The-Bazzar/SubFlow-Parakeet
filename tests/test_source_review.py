@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import translate_srt as t
-from subtitle_translation import source_review as review
-from subtitle_translation import model_context
-from subtitle_translation.artifacts import atomic_write_json, json_sha256
 from fakes import FakeLLM
+from subtitle_translation import model_context
+from subtitle_translation import source_review as review
+from subtitle_translation.artifacts import atomic_write_json, json_sha256
 
 
 class SourceReviewTests(unittest.TestCase):
@@ -218,7 +218,7 @@ class SourceReviewTests(unittest.TestCase):
         items = [{"id": 1, "text": "This is"}, {"id": 2, "text": "one sentence."}]
         text, ranges = review.compose_adopted_text(items, "en")
         self.assertEqual(text, "This is one sentence.")
-        for item, mapping in zip(items, ranges):
+        for item, mapping in zip(items, ranges, strict=False):
             start, end = mapping["range"]
             self.assertEqual(text[start:end], item["text"])
         self.assertEqual(ranges[1]["range"][0], len("This is "))

@@ -11,13 +11,6 @@ from unittest.mock import patch
 
 import translate_srt as t
 import whisper_worker as ww
-from batch_cache import (
-    WavArtifact,
-    bind_wav_artifact,
-    build_asr_fingerprint_from_snapshot,
-    write_asr_cache_for_artifact,
-    write_prepare_state,
-)
 from subtitle_translation import aligned_transcript as at
 from subtitle_translation import parakeet_asr as pa
 from subtitle_translation import parakeet_wsl_worker as pw
@@ -684,6 +677,279 @@ class NativeOnnxAndTwoStageWindowingTests(unittest.TestCase):
             self.assertIn("--config_path", captured["cmd"])
             self.assertIn("beam: 25", str(captured["config_yaml"]))
             self.assertIn("retry_beam: 100", str(captured["config_yaml"]))
+
+
+class ParakeetSubwordPunctuationTimingTests(unittest.TestCase):
+    def test_trailing_exclamation_token_does_not_stretch_word_end(self):
+        from subtitle_translation.asr.normalize import aggregate_subword_tokens_to_words
+
+        words = aggregate_subword_tokens_to_words(
+            [" Hello", "!", " Next"],
+            [0.50, 3.40, 3.60],
+            end_timestamps=[0.95, 3.60, 4.10],
+        )
+        self.assertEqual([w.word for w in words], ["Hello!", "Next"])
+        self.assertAlmostEqual(words[0].start, 0.50)
+        self.assertAlmostEqual(words[0].end, 0.95)
+        self.assertAlmostEqual(words[1].start, 3.60)
+        self.assertAlmostEqual(words[1].end, 4.10)
+
+    def test_closing_quote_and_bracket_tokens_do_not_stretch_word_end(self):
+        from subtitle_translation.asr.normalize import aggregate_subword_tokens_to_words
+
+        quoted = aggregate_subword_tokens_to_words(
+            [" Hello", "!", '"', " Next"],
+            [0.50, 3.40, 3.50, 3.60],
+            end_timestamps=[0.95, 3.50, 3.60, 4.10],
+        )
+        self.assertEqual([w.word for w in quoted], ['Hello!"', "Next"])
+        self.assertAlmostEqual(quoted[0].start, 0.50)
+        self.assertAlmostEqual(quoted[0].end, 0.95)
+
+        parenthesized = aggregate_subword_tokens_to_words(
+            [" (", "Hello", ")", " Next"],
+            [0.42, 0.50, 3.40, 3.60],
+            end_timestamps=[0.46, 0.95, 3.60, 4.10],
+        )
+        self.assertEqual([w.word for w in parenthesized], ["(Hello)", "Next"])
+        self.assertAlmostEqual(parenthesized[0].start, 0.42)
+        self.assertAlmostEqual(parenthesized[0].end, 0.95)
+
+    def test_contraction_and_hyphen_lexical_continuations_preserve_true_end(self):
+        from subtitle_translation.asr.normalize import aggregate_subword_tokens_to_words
+
+        contraction = aggregate_subword_tokens_to_words(
+            [" don", "'", "t"],
+            [1.00, 1.22, 1.25],
+            end_timestamps=[1.20, 1.25, 1.45],
+        )
+        self.assertEqual([w.word for w in contraction], ["don't"])
+        self.assertAlmostEqual(contraction[0].start, 1.00)
+        self.assertAlmostEqual(contraction[0].end, 1.45)
+
+        hyphenated = aggregate_subword_tokens_to_words(
+            [" well", "-", "known"],
+            [2.00, 2.25, 2.30],
+            end_timestamps=[2.22, 2.28, 2.70],
+        )
+        self.assertEqual([w.word for w in hyphenated], ["well-known"])
+        self.assertAlmostEqual(hyphenated[0].start, 2.00)
+        self.assertAlmostEqual(hyphenated[0].end, 2.70)
+
+    def test_standalone_punctuation_token_keeps_own_timing(self):
+        from subtitle_translation.asr.normalize import aggregate_subword_tokens_to_words
+
+        words = aggregate_subword_tokens_to_words(
+            [" Hello", " —", " Next"],
+            [0.50, 1.50, 2.00],
+            end_timestamps=[0.90, 1.65, 2.40],
+        )
+        self.assertEqual([w.word for w in words], ["Hello", "—", "Next"])
+        self.assertAlmostEqual(words[1].start, 1.50)
+        self.assertAlmostEqual(words[1].end, 1.65)
+
+
+class ParakeetOnnxCudaVerificationTests(unittest.TestCase):
+    @staticmethod
+    def _make_fake_modules(
+        *,
+        available_providers: list[str],
+        encoder_providers: list[str],
+        decoder_providers: list[str],
+        cuda_load_error: Exception | None = None,
+    ):
+        import types
+
+        load_calls: list[dict[str, object]] = []
+
+        class FakeSession:
+            def __init__(self, provs: list[str]) -> None:
+                self._provs = list(provs)
+
+            def get_providers(self) -> list[str]:
+                return list(self._provs)
+
+        class FakeAdapter:
+            def __init__(self, enc_provs: list[str], dec_provs: list[str]) -> None:
+                self.asr = SimpleNamespace(
+                    _encoder=FakeSession(enc_provs),
+                    _decoder_joint=FakeSession(dec_provs),
+                )
+
+            def with_timestamps(self):
+                return self
+
+            def recognize(self, _audio_path: str):
+                return SimpleNamespace(text="hello", tokens=[" hello"], timestamps=[0.1], end_timestamps=[0.5])
+
+        fake_ort = types.ModuleType("onnxruntime")
+        fake_ort.get_available_providers = lambda: list(available_providers)  # type: ignore[attr-defined]
+        fake_ort.preload_dlls = lambda: None  # type: ignore[attr-defined]
+
+        fake_onnx_asr = types.ModuleType("onnx_asr")
+
+        def fake_load_model(model_name, **kwargs):
+            load_calls.append({"model": model_name, **kwargs})
+            req_provs = kwargs.get("providers") or []
+            if cuda_load_error is not None and "CUDAExecutionProvider" in req_provs:
+                raise cuda_load_error
+            if "CUDAExecutionProvider" in req_provs:
+                return FakeAdapter(encoder_providers, decoder_providers)
+            return FakeAdapter(["CPUExecutionProvider"], ["CPUExecutionProvider"])
+
+        fake_onnx_asr.load_model = fake_load_model  # type: ignore[attr-defined]
+        return fake_ort, fake_onnx_asr, load_calls
+
+    def test_subprocess_worker_silent_cpu_fallback_raises_on_explicit_cuda_and_warns_on_auto(self):
+        import sys
+
+        from subtitle_translation.asr import subprocess_worker as sw
+
+        fake_ort, fake_onnx_asr, _calls = self._make_fake_modules(
+            available_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            encoder_providers=["CPUExecutionProvider"],
+            decoder_providers=["CPUExecutionProvider"],
+        )
+        with patch.dict(sys.modules, {"onnxruntime": fake_ort, "onnx_asr": fake_onnx_asr}):
+            with self.assertRaises(RuntimeError) as ctx:
+                sw.load_parakeet({"model": "nemo-parakeet-tdt-0.6b-v3", "device": "cuda"})
+            self.assertIn("ASR_DEVICE=cpu", str(ctx.exception))
+            self.assertIn("cudnn64_9.dll", str(ctx.exception))
+
+            stderr_buf = io.StringIO()
+            with patch("sys.stderr", stderr_buf):
+                state = sw.load_parakeet({"model": "nemo-parakeet-tdt-0.6b-v3", "device": "auto"})
+            self.assertEqual(state["effective_device"], "cpu")
+            self.assertEqual(state["device"], "cpu")
+            self.assertIn("CPUExecutionProvider", state["fallback_reason"])
+            self.assertIn("WARNING:", stderr_buf.getvalue())
+
+    def test_in_process_parakeet_backend_detects_silent_cpu_fallback_and_cuda_init_error(self):
+        import sys
+
+        from subtitle_translation.asr.backends import parakeet as pk_mod
+        from subtitle_translation.asr.schema import AsrSettings
+
+        fake_ort, fake_onnx_asr, _calls = self._make_fake_modules(
+            available_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            encoder_providers=["CPUExecutionProvider"],
+            decoder_providers=["CPUExecutionProvider"],
+        )
+        with (
+            patch.dict(sys.modules, {"onnxruntime": fake_ort, "onnx_asr": fake_onnx_asr}),
+            patch.object(pk_mod, "load_managed_provider_runtime", return_value=None),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                pk_mod.ParakeetBackend(AsrSettings(provider="parakeet", model="nemo-parakeet-tdt-0.6b-v3", device="cuda"))
+            self.assertIn("ASR_DEVICE=cpu", str(ctx.exception))
+
+            logged: list[tuple[str, str]] = []
+            with patch.object(pk_mod, "log", side_effect=lambda lvl, msg: logged.append((lvl, msg))):
+                backend = pk_mod.ParakeetBackend(
+                    AsrSettings(provider="parakeet", model="nemo-parakeet-tdt-0.6b-v3", device="auto")
+                )
+            self.assertEqual(backend.effective_device, "cpu")
+            self.assertTrue(bool(backend.fallback_reason))
+            self.assertTrue(any(lvl == "WARNING" and "CPUExecutionProvider" in msg for lvl, msg in logged))
+
+        # Also verify explicit CUDA error during load_model: raises on cuda, retries CPU on auto
+        fake_ort2, fake_onnx_asr2, calls2 = self._make_fake_modules(
+            available_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            encoder_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            decoder_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            cuda_load_error=RuntimeError("LoadLibrary failed for cudnn64_9.dll"),
+        )
+        with (
+            patch.dict(sys.modules, {"onnxruntime": fake_ort2, "onnx_asr": fake_onnx_asr2}),
+            patch.object(pk_mod, "load_managed_provider_runtime", return_value=None),
+        ):
+            with self.assertRaises(RuntimeError) as ctx2:
+                pk_mod.ParakeetBackend(AsrSettings(provider="parakeet", model="nemo-parakeet-tdt-0.6b-v3", device="cuda"))
+            self.assertIn("cudnn64_9.dll", str(ctx2.exception))
+
+            logged2: list[tuple[str, str]] = []
+            with patch.object(pk_mod, "log", side_effect=lambda lvl, msg: logged2.append((lvl, msg))):
+                backend2 = pk_mod.ParakeetBackend(
+                    AsrSettings(provider="parakeet", model="nemo-parakeet-tdt-0.6b-v3", device="auto")
+                )
+            self.assertEqual(backend2.effective_device, "cpu")
+            self.assertIn("cudnn64_9.dll", backend2.fallback_reason)
+            self.assertEqual(calls2[-1]["providers"], ["CPUExecutionProvider"])
+            self.assertTrue(any(lvl == "WARNING" for lvl, _ in logged2))
+
+    def test_parakeet_cuda_succeeds_when_all_sessions_run_on_cuda(self):
+        import sys
+
+        from subtitle_translation.asr import subprocess_worker as sw
+
+        fake_ort, fake_onnx_asr, _calls = self._make_fake_modules(
+            available_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            encoder_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            decoder_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+        )
+        with patch.dict(sys.modules, {"onnxruntime": fake_ort, "onnx_asr": fake_onnx_asr}):
+            state = sw.load_parakeet({"model": "nemo-parakeet-tdt-0.6b-v3", "device": "cuda"})
+        self.assertEqual(state["effective_device"], "cuda")
+        self.assertEqual(state["fallback_reason"], "")
+
+    def test_partial_session_fallback_and_managed_subprocess_warning_propagation(self):
+        import sys
+
+        from subtitle_translation.asr import subprocess_worker as sw
+        from subtitle_translation.asr.backends import parakeet as pk_mod
+        from subtitle_translation.asr.schema import AsrSettings
+
+        # Partial fallback: encoder on CUDA, decoder_joint silently dropped to CPU
+        fake_ort, fake_onnx_asr, _calls = self._make_fake_modules(
+            available_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            encoder_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            decoder_providers=["CPUExecutionProvider"],
+        )
+        with patch.dict(sys.modules, {"onnxruntime": fake_ort, "onnx_asr": fake_onnx_asr}):
+            with self.assertRaises(RuntimeError) as ctx:
+                sw.load_parakeet({"model": "nemo-parakeet-tdt-0.6b-v3", "device": "cuda"})
+            self.assertIn("_decoder_joint", str(ctx.exception))
+
+            with patch("sys.stderr", io.StringIO()):
+                state = sw.load_parakeet({"model": "nemo-parakeet-tdt-0.6b-v3", "device": "auto"})
+            self.assertEqual(state["effective_device"], "cpu")
+            self.assertIn("_decoder_joint", state["fallback_reason"])
+
+        # Managed subprocess path propagates effective_device and logs WARNING on fallback
+        class FakeClient:
+            def __init__(self, _cmd):
+                self.started = False
+                self.closed = False
+
+            def start(self):
+                self.started = True
+
+            def request(self, _payload):
+                return {
+                    "ok": True,
+                    "runtime_version": "0.13.0",
+                    "effective_device": "cpu",
+                    "fallback_reason": "ONNX Runtime silently fell back to CPUExecutionProvider",
+                    "session_providers": {"_encoder": ["CPUExecutionProvider"]},
+                }
+
+            def close(self):
+                self.closed = True
+
+        fake_managed = SimpleNamespace(python_command=("python",), package_version="0.13.0")
+        logged: list[tuple[str, str]] = []
+        with (
+            patch.object(pk_mod, "load_managed_provider_runtime", return_value=fake_managed),
+            patch.object(pk_mod, "SubprocessAsrClient", FakeClient),
+            patch.object(pk_mod, "log", side_effect=lambda lvl, msg: logged.append((lvl, msg))),
+        ):
+            backend = pk_mod.ParakeetBackend(
+                AsrSettings(provider="parakeet", model="nemo-parakeet-tdt-0.6b-v3", device="auto")
+            )
+        self.assertEqual(backend.effective_device, "cpu")
+        self.assertIn("CPUExecutionProvider", backend.fallback_reason)
+        self.assertEqual(backend.session_providers, {"_encoder": ["CPUExecutionProvider"]})
+        self.assertTrue(any(lvl == "WARNING" and "CPUExecutionProvider" in msg for lvl, msg in logged))
 
 
 if __name__ == "__main__":

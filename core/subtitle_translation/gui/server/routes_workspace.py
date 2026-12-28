@@ -8,8 +8,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from .. import workspace_api
+from .. import subtitle_exporter, workspace_api
 from ..workspace_api import ConflictError
+from . import schemas
 from .path_guard import resolve_scoped_existing_path, resolve_scoped_writable_file
 from .state import ServerState
 
@@ -35,11 +36,17 @@ class OpenPathPayload(BaseModel):
     path: str
 
 
+class ExportSubtitlePayload(BaseModel):
+    path: str
+    format: str = "vtt"
+    bilingual: bool = True
+
+
 def _state(request: Request) -> ServerState:
     return request.app.state.server_state
 
 
-@router.get("/projects")
+@router.get("/projects", response_model=schemas.ProjectListResponse)
 def list_projects(
     request: Request,
     only_standard: bool = Query(default=True),
@@ -52,7 +59,7 @@ def list_projects(
         raise HTTPException(status_code=500, detail="扫描工作区项目失败") from exc
 
 
-@router.get("/subtitles")
+@router.get("/subtitles", response_model=schemas.SubtitleDocumentModel)
 def load_subtitles(request: Request, path: str = Query(...)) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -73,7 +80,7 @@ def load_subtitles(request: Request, path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="无法解析该字幕文件") from exc
 
 
-@router.put("/subtitles")
+@router.put("/subtitles", response_model=schemas.SubtitleDocumentModel)
 def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     patch_errors = workspace_api.validate_subtitle_patches(payload.segments_patch)
@@ -105,7 +112,45 @@ def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, 
         raise HTTPException(status_code=400, detail="保存字幕修改失败，请检查内容或时间轴格式") from exc
 
 
-@router.get("/artifact")
+@router.post("/subtitles/export", response_model=schemas.ExportSubtitleResponse)
+def export_subtitles(payload: ExportSubtitlePayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_existing_path(
+            payload.path,
+            (st.workspace_dir, st.project_dir),
+            want_file=True,
+            allowed_exts=_JSON_EXTS,
+        )
+        return subtitle_exporter.export_subtitle_format(
+            scoped,
+            payload.format,
+            bilingual=payload.bilingual,
+        )
+    except PermissionError as exc:
+        logger.warning("Blocked out-of-scope subtitle export: %s", exc)
+        raise HTTPException(status_code=403, detail="字幕文件路径不在工作区允许范围内") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="字幕文件不存在") from exc
+    except (ValueError, OSError) as exc:
+        logger.warning("Failed to export subtitle format: %s", exc)
+        raise HTTPException(status_code=400, detail=f"导出字幕失败: {exc}") from exc
+
+
+@router.get("/scenes", response_model=schemas.SceneCutsResponse)
+def get_scene_cuts(request: Request, path: str = Query(...)) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        scoped = resolve_scoped_existing_path(path, (st.workspace_dir, st.project_dir))
+        return subtitle_exporter.load_scene_cuts_for_project(scoped)
+    except PermissionError as exc:
+        logger.warning("Blocked out-of-scope scene cuts lookup: %s", exc)
+        raise HTTPException(status_code=403, detail="项目路径不在工作区允许范围内") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="路径不存在") from exc
+
+
+@router.get("/artifact", response_model=schemas.ArtifactDocumentModel)
 def get_artifact(request: Request, path: str = Query(...)) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -121,7 +166,7 @@ def get_artifact(request: Request, path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="读取附属文件失败") from exc
 
 
-@router.put("/artifact")
+@router.put("/artifact", response_model=schemas.ArtifactDocumentModel)
 def put_artifact(payload: WriteArtifactPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -141,7 +186,7 @@ def put_artifact(payload: WriteArtifactPayload, request: Request) -> dict[str, A
         raise HTTPException(status_code=400, detail="保存附属文件失败") from exc
 
 
-@router.post("/open-path")
+@router.post("/open-path", response_model=schemas.OkResponse)
 def open_in_explorer(payload: OpenPathPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:

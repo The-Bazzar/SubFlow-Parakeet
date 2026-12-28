@@ -29,7 +29,6 @@ from whisper_worker import (
     normalize_language_code,
 )
 
-
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -426,11 +425,9 @@ class AsrCacheTests(unittest.TestCase):
             "O_DIRECTORY",
             directory_flag,
             create=True,
-        ):
-            with mock.patch("batch_cache.os.open", return_value=73) as open_directory:
-                with mock.patch("batch_cache.os.fsync") as fsync:
-                    with mock.patch("batch_cache.os.close") as close:
-                        _fsync_parent_directory(cache_path, platform="posix")
+        ), mock.patch("batch_cache.os.open", return_value=73) as open_directory, mock.patch("batch_cache.os.fsync") as fsync:
+            with mock.patch("batch_cache.os.close") as close:
+                _fsync_parent_directory(cache_path, platform="posix")
 
         open_directory.assert_called_once_with(
             str(cache_path.parent),
@@ -447,14 +444,11 @@ class AsrCacheTests(unittest.TestCase):
             "O_DIRECTORY",
             0x10000,
             create=True,
-        ):
-            with mock.patch("batch_cache.os.open", return_value=73):
-                with mock.patch(
-                    "batch_cache.os.fsync",
-                    side_effect=OSError("unsupported"),
-                ):
-                    with mock.patch("batch_cache.os.close") as close:
-                        _fsync_parent_directory(cache_path, platform="posix")
+        ), mock.patch("batch_cache.os.open", return_value=73), mock.patch(
+            "batch_cache.os.fsync",
+            side_effect=OSError("unsupported"),
+        ), mock.patch("batch_cache.os.close") as close:
+            _fsync_parent_directory(cache_path, platform="posix")
 
         close.assert_called_once_with(73)
 
@@ -553,7 +547,7 @@ class WorkerProtocolTests(unittest.TestCase):
     def test_worker_command_values_are_stable(self):
         self.assertEqual(
             [command.value for command in WorkerCommand],
-            "load_asr transcribe unload_asr load_align align unload_align shutdown".split(),
+            ["load_asr", "transcribe", "unload_asr", "load_align", "align", "unload_align", "shutdown"],
         )
 
     def test_normal_close_removes_worker_capture_files(self):
@@ -604,9 +598,8 @@ class WorkerProtocolTests(unittest.TestCase):
 
     def test_language_normalization_rejects_unknown_codes_without_valid_fallback(self):
         for language in ("zz", "zzz", "und", "unknown", ""):
-            with self.subTest(language=language):
-                with self.assertRaises(ValueError):
-                    normalize_language_code(language)
+            with self.subTest(language=language), self.assertRaises(ValueError):
+                normalize_language_code(language)
 
         self.assertEqual(
             normalize_language_code("und", fallback="eng"),
@@ -626,12 +619,11 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {"WHISPER_WORKER_TEST_LOG": str(self.log_path)},
-        ):
-            with self.controller() as controller:
-                self.assertTrue(controller.load_asr().ok)
-                first_result = controller.transcribe(self.artifact_for(first_wav))
-                second_result = controller.transcribe(self.artifact_for(second_wav))
-                self.assertTrue(controller.unload_asr().ok)
+        ), self.controller() as controller:
+            self.assertTrue(controller.load_asr().ok)
+            first_result = controller.transcribe(self.artifact_for(first_wav))
+            second_result = controller.transcribe(self.artifact_for(second_wav))
+            self.assertTrue(controller.unload_asr().ok)
 
         self.assertTrue(first_result.ok)
         self.assertTrue(second_result.ok)
@@ -681,24 +673,23 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {"WHISPER_WORKER_TEST_LOG": str(self.log_path)},
-        ):
-            with self.controller() as controller:
-                controller.load_asr()
-                artifact = self.artifact_for(wav_path)
-                transcription = controller.transcribe(artifact)
-                with self.assertRaises(RuntimeError):
-                    controller.load_align("en")
-                controller.unload_asr()
+        ), self.controller() as controller:
+            controller.load_asr()
+            artifact = self.artifact_for(wav_path)
+            transcription = controller.transcribe(artifact)
+            with self.assertRaises(RuntimeError):
                 controller.load_align("en")
-                sidecar_payload = json.loads(
-                    pathlib.Path(transcription.output_path).read_text(encoding="utf-8")
-                )
-                alignment = controller.align(
-                    transcription.output_path,
-                    sidecar_payload["generation"],
-                    artifact,
-                )
-                controller.unload_align()
+            controller.unload_asr()
+            controller.load_align("en")
+            sidecar_payload = json.loads(
+                pathlib.Path(transcription.output_path).read_text(encoding="utf-8")
+            )
+            alignment = controller.align(
+                transcription.output_path,
+                sidecar_payload["generation"],
+                artifact,
+            )
+            controller.unload_align()
 
         final_path = edit_video.with_suffix(".json")
         candidate_path = pathlib.Path(alignment.output_path)
@@ -715,8 +706,7 @@ class WorkerProtocolTests(unittest.TestCase):
         self.assertEqual(candidate_result["segments"][0]["words"][0]["word"], "aligned")
         self.assertEqual(
             self.log_path.read_text(encoding="utf-8").splitlines(),
-            "load transcribe:aligned.wav unload load_align:en:auto "
-            "align:aligned.wav:en unload_align".split(),
+            ["load", "transcribe:aligned.wav", "unload", "load_align:en:auto", "align:aligned.wav:en", "unload_align"],
         )
 
     def test_alignment_failure_keeps_recovery_sidecar(self):
@@ -824,15 +814,14 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {"WHISPER_WORKER_TEST_LOG": str(self.log_path)},
-        ):
-            with self.controller() as controller:
-                controller.load_align("en")
-                result = controller.align(
-                    sidecar_path,
-                    str(uuid.uuid4()),
-                    self.artifact_for(edit_video),
-                )
-                controller.unload_align()
+        ), self.controller() as controller:
+            controller.load_align("en")
+            result = controller.align(
+                sidecar_path,
+                str(uuid.uuid4()),
+                self.artifact_for(edit_video),
+            )
+            controller.unload_align()
 
         self.assertFalse(result.ok)
         self.assertEqual(result.error_type, "ValueError")
@@ -886,20 +875,19 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {"WHISPER_WORKER_TEST_ALIGN_PATH": str(observed_path)},
-        ):
-            with AsrWorkerController(
-                self.config,
-                backend_factory=(
-                    "tests.test_whisper_worker:MutatingAlignmentBackend"
-                ),
-            ) as controller:
-                controller.load_align("en")
-                result = controller.align(
-                    sidecar_path,
-                    generation,
-                    artifact,
-                )
-                controller.unload_align()
+        ), AsrWorkerController(
+            self.config,
+            backend_factory=(
+                "tests.test_whisper_worker:MutatingAlignmentBackend"
+            ),
+        ) as controller:
+            controller.load_align("en")
+            result = controller.align(
+                sidecar_path,
+                generation,
+                artifact,
+            )
+            controller.unload_align()
 
         self.assertEqual(
             pathlib.Path(observed_path.read_text(encoding="utf-8")),
@@ -939,15 +927,14 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch(
             "whisper_worker.os.replace",
             side_effect=OSError("replace failed"),
-        ):
-            with self.assertRaisesRegex(OSError, "replace failed"):
-                whisper_worker.write_aligned_candidate_json(
-                    sidecar_path,
-                    generation,
-                    candidate_path,
-                    aligned_result,
-                    media_generation=self.artifact_for(edit_video).media_generation,
-                )
+        ), self.assertRaisesRegex(OSError, "replace failed"):
+            whisper_worker.write_aligned_candidate_json(
+                sidecar_path,
+                generation,
+                candidate_path,
+                aligned_result,
+                media_generation=self.artifact_for(edit_video).media_generation,
+            )
 
         self.assertTrue(sidecar_path.is_file())
         self.assertFalse(edit_video.with_suffix(".json").exists())
@@ -1037,12 +1024,11 @@ class WorkerProtocolTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {"WHISPER_WORKER_TEST_LOG": str(self.log_path)},
-        ):
-            with self.controller() as controller:
-                controller.load_asr()
-                failed = controller.transcribe(self.artifact_for(failed_wav))
-                succeeded = controller.transcribe(self.artifact_for(good_wav))
-                controller.unload_asr()
+        ), self.controller() as controller:
+            controller.load_asr()
+            failed = controller.transcribe(self.artifact_for(failed_wav))
+            succeeded = controller.transcribe(self.artifact_for(good_wav))
+            controller.unload_asr()
 
         self.assertFalse(failed.ok)
         self.assertEqual(failed.command, WorkerCommand.TRANSCRIBE)
@@ -1088,10 +1074,11 @@ class WorkerProtocolTests(unittest.TestCase):
             )
         )
 
+        monotonic_values = iter((0.0, 1.0))
         try:
             with mock.patch(
                 "whisper_worker.time.monotonic",
-                side_effect=lambda values=iter((0.0, 1.0)): next(values, 1.0),
+                side_effect=lambda: next(monotonic_values, 1.0),
             ):
                 result = controller._request(WorkerCommand.LOAD_ASR)
         finally:
@@ -1271,17 +1258,10 @@ class WorkerProtocolTests(unittest.TestCase):
             controller.close()
 
 
-class StandaloneWhisperScriptTests(unittest.TestCase):
-    def test_powershell_and_bash_share_asr_defaults_and_final_json_contract(self):
-        powershell = (ROOT / "scripts" / "whisper.ps1").read_text(encoding="utf-8")
-        bash = (ROOT / "scripts" / "whisper.sh").read_text(encoding="utf-8")
-
-        self.assertIn(" whisper ", powershell)
-        self.assertIn(" whisper ", bash)
+class StandaloneWhisperContractTests(unittest.TestCase):
+    def test_whisper_cli_emits_final_json_marker(self):
         stages = (ROOT / "core" / "subtitle_translation" / "stages.py").read_text(encoding="utf-8")
         self.assertIn("OUTPUT_JSON=", stages)
-        self.assertNotIn(".asr.json", powershell)
-        self.assertNotIn(".asr.json", bash)
 
 
 if __name__ == "__main__":

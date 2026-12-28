@@ -11,7 +11,6 @@ from .model_context import window_for
 from .project_logging import log, logged_stage
 from .translation_context import TranslationContext
 
-
 TRANSLATE_VERSION = "translation-whole-sentences-v3"
 SPLIT_VERSION = "subtitle-split-v3"
 TRANSLATE_TEMPERATURE = 0.3
@@ -55,7 +54,7 @@ phrase."""
 
 def _batch_prompt(style, protocol, ctx):
     """Attach the shared JSON contract and one stage protocol to a style prompt."""
-    import translate_srt as t
+    from . import translate_cli as t
 
     return (style + "\n\n" + t._JSON_FORMAT + "\n\n" + t._JSON_BATCH_FORMAT
             + "\n\n" + t.render_prompt_template(protocol, ctx))
@@ -87,7 +86,7 @@ def source_ranges(source: str, parts: list[str], language: str) -> list[tuple[in
 
 
 def whole_event(segment, whole, plan_key, *, display_en: str = ""):
-    import translate_srt as t
+    from . import translate_cli as t
 
     pending = segment.segment_timing.get("quality") == "pending"
     cleaned_display = display_en.strip() if isinstance(display_en, str) else ""
@@ -99,7 +98,7 @@ def whole_event(segment, whole, plan_key, *, display_en: str = ""):
 
 
 def translation_row_text(row, ctx):
-    import translate_srt as t
+    from . import translate_cli as t
 
     whole = t.LanguageFields.from_ctx(ctx).get_target(row)
     if not isinstance(whole, str) or not whole.strip():
@@ -112,7 +111,7 @@ def translation_row_text(row, ctx):
 
 def split_row_events(row, segment, ctx, plan_key):
     """Parse one split response row and build validated bilingual events."""
-    import translate_srt as t
+    from . import translate_cli as t
 
     source = row.get("source_parts")
     target = row.get("target_parts")
@@ -137,7 +136,7 @@ def split_row_events(row, segment, ctx, plan_key):
         return [whole_event(segment, target[0], plan_key, display_en=disp)]
     if segment.segment_timing.get("quality") == "pending":
         events = []
-        for idx, ((a, b), zh) in enumerate(zip(ranges, target)):
+        for idx, ((a, b), zh) in enumerate(zip(ranges, target, strict=False)):
             raw_en = segment.text[a:b].strip()
             disp = display_parts[idx] if (display_parts and display_parts[idx] != raw_en) else ""
             events.append(t.SplitEvent(None, None, raw_en, zh, json_sha256([plan_key, a, b])[:24], (a, b), disp))
@@ -149,7 +148,7 @@ def split_row_events(row, segment, ctx, plan_key):
     if any(cut not in by_offset for cut in cuts):
         raise ValueError("source excerpts have no reliable word timing boundary")
     events = t.source_events_from_boundaries(segment, boundaries, [by_offset[cut] for cut in cuts], plan_key)
-    for idx, (event, zh) in enumerate(zip(events, target)):
+    for idx, (event, zh) in enumerate(zip(events, target, strict=False)):
         event.zh = zh
         if display_parts and display_parts[idx] != event.en.strip():
             event.display_en = display_parts[idx]
@@ -157,7 +156,7 @@ def split_row_events(row, segment, ctx, plan_key):
 
 
 def _identity(version, segment, prompt, llm, ctx, transcript, **extra):
-    import translate_srt as t
+    from . import translate_cli as t
 
     return json_sha256({
         "version": version, "source": segment.text, "id": segment.index,
@@ -224,7 +223,6 @@ def log_events(segment, ctx, whole, events, status, prefix, *, cached=False, war
 
 def _whole_events(transcript, ctx):
     """Build one whole-sentence event per translated segment (SPLIT_ENABLED=0)."""
-    import translate_srt as t
 
     changed = False
     for segment in transcript.segments:
@@ -247,7 +245,7 @@ def _whole_events(transcript, ctx):
 
 def _split_translated_events(transcript, ctx, llm, split_system, budget, *, checkpoint=None, admission_guard=None):
     """Run only the split phase; no glossary/RAG and no conversation history."""
-    import translate_srt as t
+    from . import translate_cli as t
 
     split_plans = {}
     split_results = {}
@@ -321,7 +319,7 @@ def _split_translated_events(transcript, ctx, llm, split_system, budget, *, chec
 def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, budget, *,
                                checkpoint=None, admission_guard=None):
     """Phase 1: translate complete sentences with the shared session, glossary and RAG."""
-    import translate_srt as t
+    from . import translate_cli as t
 
     style = system_prompt + ("\n\n" + t._RETRIEVED_CONTEXT_RULES if retriever is not None else "")
     prompt = _batch_prompt(style, TRANSLATE_PROTOCOL, ctx)
@@ -338,7 +336,7 @@ def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, b
         if len(retrieved) != len(batch):
             raise ValueError("translation retrieval lost source items")
         pending = []
-        for segment, retrieved_context in zip(batch, retrieved):
+        for segment, retrieved_context in zip(batch, retrieved, strict=False):
             key = _identity(
                 TRANSLATE_VERSION, segment, prompt, llm, ctx, transcript,
                 context={"retrieved_context": retrieved_context},
@@ -400,7 +398,7 @@ def translate_events(transcript, ctx, llm, system_prompt, retriever=None, *, spl
     a small prompt with only id/source/translation. Neither phase asks the model
     for time: event times are projected locally from ASR words or by windowed MFA.
     """
-    import translate_srt as t
+    from . import translate_cli as t
 
     budget = max(1, llm.batch_size)
     changed = _translate_whole_sentences(

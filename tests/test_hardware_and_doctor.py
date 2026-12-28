@@ -166,6 +166,65 @@ class HardwareDetectionTests(unittest.TestCase):
         self.assertIn("checks", parsed)
         self.assertEqual(rc, 0 if parsed["ok"] else 1)
 
+    def test_find_windows_cudnn9_dll_and_doctor_parakeet_gpu_check(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from subtitle_translation import hardware as hw_mod
+        from subtitle_translation.hardware import find_windows_cudnn9_dll
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            venv_dir = root / "asr-parakeet"
+            dll_path = venv_dir / "Lib" / "site-packages" / "nvidia" / "cudnn" / "bin" / "cudnn64_9.dll"
+            self.assertIsNone(find_windows_cudnn9_dll(parakeet_venv_dir=venv_dir, env={}))
+
+            dll_path.parent.mkdir(parents=True, exist_ok=True)
+            dll_path.write_bytes(b"MZ")
+            self.assertEqual(find_windows_cudnn9_dll(parakeet_venv_dir=venv_dir, env={}), dll_path)
+
+            # Register managed Parakeet runtime pointing to venv_dir and verify doctor check
+            (root / "asr_runtime.json").write_text(
+                json.dumps({"schema_version": 1, "providers": {"parakeet": {"venv_dir": str(venv_dir)}}}),
+                encoding="utf-8",
+            )
+            fake_win_cuda = HardwareProfile(
+                os_name="windows",
+                arch="x86_64",
+                cpu_count=16,
+                ram_gb=32.0,
+                gpu_vendor="nvidia",
+                gpu_name="NVIDIA GeForce RTX 4080",
+                vram_mb=16384,
+                cuda_driver_version="12.8",
+                nvidia_driver_version="572.16",
+                torch_backend="cuda128",
+                onnx_accelerator="cuda",
+                nvenc_available=True,
+                videotoolbox_available=False,
+                recommended_quantization="",
+                recommended_profile="recommended",
+                summary="RTX 4080",
+            )
+            with (
+                patch.object(hw_mod, "detect_hardware_profile", return_value=fake_win_cuda),
+                patch.object(hw_mod, "find_windows_cudnn9_dll", return_value=dll_path),
+            ):
+                rep_ok = run_doctor(root)
+            gpu_check_ok = next(c for c in rep_ok["checks"] if c["name"] == "parakeet_gpu")
+            self.assertEqual(gpu_check_ok["status"], "ok")
+            self.assertTrue(gpu_check_ok["ok"])
+
+            with (
+                patch.object(hw_mod, "detect_hardware_profile", return_value=fake_win_cuda),
+                patch.object(hw_mod, "find_windows_cudnn9_dll", return_value=None),
+            ):
+                rep_warn = run_doctor(root)
+            gpu_check_warn = next(c for c in rep_warn["checks"] if c["name"] == "parakeet_gpu")
+            self.assertEqual(gpu_check_warn["status"], "warn")
+            self.assertFalse(gpu_check_warn["ok"])
+            self.assertIn("cudnn64_9.dll", gpu_check_warn["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

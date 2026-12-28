@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from .audio_select import resolve_audio_selection
 from .config import ProjectConfig
@@ -21,7 +21,6 @@ from .stage_common import (
     _ffprobe_path,
     escape_ffmpeg_filter_path,
 )
-
 
 _STAGES_MODULE = "subtitle_translation.stages"
 _ORIG_CAPTURE_COMMAND = capture_command

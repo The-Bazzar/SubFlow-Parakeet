@@ -14,7 +14,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 import langcodes
 
-
 ASR_PROVIDERS = ("whisperx", "parakeet", "qwen_asr")
 ASR_PROVIDER_ALIASES = {
     "whisperx": "whisperx",
@@ -132,10 +131,9 @@ def iso_to_qwen_language(language: str | None) -> str | None:
 
 def qwen_language_to_iso(native_language: str | None, *, fallback: str = "") -> str:
     raw = str(native_language or "").strip()
-    if raw:
+    if raw and any(sep in raw for sep in (",", "/", ";", "+")):
         # Never silently coerce mixed languages (e.g. "English, Chinese") to a single code.
-        if any(sep in raw for sep in (",", "/", ";", "+")):
-            raw = ""
+        raw = ""
     if raw:
         lowered = raw.lower()
         if lowered in QWEN_LANGUAGE_TO_ISO:
@@ -384,7 +382,7 @@ class AsrSettings:
         model_override: str = "",
         device_override: str = "",
         align_model_override: str = "",
-    ) -> "AsrSettings":
+    ) -> AsrSettings:
         values = os.environ if environ is None else environ
         provider = normalize_asr_provider(provider_override or values.get("ASR_PROVIDER", ""))
         device = (device_override or detect_asr_device(values)).strip().lower() or "cpu"

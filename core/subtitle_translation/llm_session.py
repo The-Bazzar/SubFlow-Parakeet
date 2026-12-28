@@ -11,17 +11,17 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 from openai import OpenAI
 
 from subtitle_translation.artifacts import read_json_object
+from subtitle_translation.events import emit_metric
 from subtitle_translation.facade_compat import resolve_compat
-from subtitle_translation.project_logging import log
+from subtitle_translation.project_logging import current_stage, log
 from subtitle_translation.prompt_defaults import _BUILTIN_PROVIDERS
 from subtitle_translation.transcript_models import (
-    LLMBatchItem,
     LanguageFields,
+    LLMBatchItem,
     TranscriptContext,
     json_string_list,
     prune_empty_json,
@@ -86,7 +86,7 @@ def load_env(script_dir: str) -> dict[str, str]:
     env = dict(os.environ)
     env_path = os.path.join(script_dir, ".env")
     if os.path.isfile(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
+        with open(env_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
@@ -107,7 +107,7 @@ def _provider_key_name(provider: str) -> str:
     return key_name if isinstance(key_name, str) else ""
 
 
-def _env_api_key(provider: str, env: dict[str, str]) -> Optional[str]:
+def _env_api_key(provider: str, env: dict[str, str]) -> str | None:
     if not provider:
         return None
     key_name = _provider_key_name(provider)
@@ -133,7 +133,7 @@ def load_prompt(filename: str, fallback: str) -> str:
         path = os.path.join(base, filename + suffix)
         if os.path.isfile(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, encoding="utf-8") as f:
                     content = f.read().strip()
                 if content:
                     return content
@@ -149,11 +149,11 @@ _ORIG_LOAD_PROMPT = load_prompt
 def _read_text_file(filepath: str) -> str:
     for enc in ("utf-8-sig", "utf-8", "gbk", "latin-1"):
         try:
-            with open(filepath, "r", encoding=enc) as f:
+            with open(filepath, encoding=enc) as f:
                 return f.read()
         except (UnicodeDecodeError, UnicodeError):
             continue
-    with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+    with open(filepath, encoding="utf-8", errors="replace") as f:
         return f.read()
 
 
@@ -178,10 +178,10 @@ def resolve_provider_model(provider: str, configured_model: str = "") -> str:
 class LLMConfig:
     provider: str
     model: str = ""
-    api_key: Optional[str] = None
+    api_key: str | None = None
     batch_size: int = 20
-    request_timeout: Optional[float] = None
-    api_max_retries: Optional[int] = None
+    request_timeout: float | None = None
+    api_max_retries: int | None = None
 
     def resolve_key(self) -> str:
         if self.api_key is None:
@@ -247,23 +247,22 @@ def translate_llm_from_env(env: dict[str, str], batch_size: int) -> LLMConfig:
     )
 
 
-def proofread_llm_from_env(env: dict[str, str], translate_llm: LLMConfig, batch_size: int) -> LLMConfig:
+def proofread_llm_from_env(env: dict[str, str], translate_llm: LLMConfig | None, batch_size: int) -> LLMConfig:
     configured_provider = env.get("PROOFREAD_PROVIDER", "").strip()
-    provider = configured_provider or translate_llm.provider
+    provider = configured_provider or (translate_llm.provider if translate_llm is not None else "")
     configured_model = env.get("PROOFREAD_MODEL", "").strip()
     if configured_model:
         model = configured_model
     elif configured_provider:
         model = ""
     else:
-        model = translate_llm.model
-    same_provider = provider == translate_llm.provider
+        model = translate_llm.model if translate_llm is not None else ""
     return LLMConfig(
         provider=provider,
         model=model,
         api_key=(
             translate_llm.api_key
-            if same_provider and translate_llm.api_key
+            if translate_llm is not None and provider == translate_llm.provider and translate_llm.api_key
             else _env_api_key(provider, env)
         ),
         batch_size=env_int(env.get("PROOFREAD_BATCH_SIZE", ""), max(1, batch_size // 2)),
@@ -272,7 +271,7 @@ def proofread_llm_from_env(env: dict[str, str], translate_llm: LLMConfig, batch_
 
 def glossary_llm_from_env(
     env: dict[str, str],
-    translate_llm: Optional[LLMConfig] = None,
+    translate_llm: LLMConfig | None = None,
     batch_size: int = 20,
 ) -> LLMConfig:
     configured_provider = env.get("GLOSSARY_PROVIDER", "").strip()
@@ -286,13 +285,12 @@ def glossary_llm_from_env(
         model = ""
     else:
         model = translate_llm.model if translate_llm else env.get("TRANSLATE_MODEL", "").strip()
-    same_provider = translate_llm is not None and provider == translate_llm.provider
     return LLMConfig(
         provider=provider,
         model=model,
         api_key=(
             translate_llm.api_key
-            if same_provider and translate_llm.api_key
+            if translate_llm is not None and provider == translate_llm.provider and translate_llm.api_key
             else _env_api_key(provider, env)
         ),
         batch_size=translate_llm.batch_size if translate_llm else batch_size,
@@ -321,7 +319,7 @@ def make_language_item(
     ctx: TranscriptContext,
     source=None,
     target=None,
-    extra: Optional[dict] = None,
+    extra: dict | None = None,
 ) -> LLMBatchItem:
     return LLMBatchItem(item_id, LanguageFields.from_ctx(ctx).build(source=source, target=target, extra=extra))
 
@@ -330,7 +328,7 @@ def make_source_item(
     item_id: int,
     ctx: TranscriptContext,
     source_text: str,
-    retrieved_context: Optional[list[dict]] = None,
+    retrieved_context: list[dict] | None = None,
 ) -> LLMBatchItem:
     return make_language_item(
         item_id,
@@ -368,7 +366,7 @@ class TavilyQueryOutput:
     topic_hints: list[str] = field(default_factory=list)
 
     @staticmethod
-    def from_json_value(data, max_queries: int = 8) -> "TavilyQueryOutput":
+    def from_json_value(data, max_queries: int = 8) -> TavilyQueryOutput:
         data = require_json_object(data, "Tavily query response")
         raw_queries = data.get("queries", [])
         if not isinstance(raw_queries, list):
@@ -393,17 +391,17 @@ class GlossaryOutput:
     markdown: str
 
     @staticmethod
-    def from_json_value(data) -> "GlossaryOutput":
+    def from_json_value(data) -> GlossaryOutput:
         data = require_json_object(data, "glossary response")
         return GlossaryOutput(require_non_empty_string(data, "markdown", "glossary"))
 
     @staticmethod
-    def from_json_content(content: str) -> "GlossaryOutput":
+    def from_json_content(content: str) -> GlossaryOutput:
         parsed = _extract_json_value(content)
         return GlossaryOutput.from_json_value(parsed)
 
     @staticmethod
-    def from_model_content(content: str) -> "GlossaryOutput":
+    def from_model_content(content: str) -> GlossaryOutput:
         try:
             return GlossaryOutput.from_json_content(content)
         except Exception as json_error:
@@ -416,7 +414,7 @@ class GlossaryOutput:
                 raise json_error
             markdown = match.group(1).strip()
             if not markdown:
-                raise ValueError("glossary tagged markdown is empty")
+                raise ValueError("glossary tagged markdown is empty") from json_error
             return GlossaryOutput(markdown)
 
 
@@ -440,14 +438,14 @@ class ChatSession:
     temperature: float = 0.3
     disable_response_format: bool = False
     messages: list[dict] = field(default_factory=list)
-    last_prompt_tokens: Optional[int] = field(default=None, init=False)
-    usage_messages: Optional[list] = field(default=None, init=False)
-    request_start: Optional[int] = field(default=None, init=False)
+    last_prompt_tokens: int | None = field(default=None, init=False)
+    usage_messages: list | None = field(default=None, init=False)
+    request_start: int | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self.messages.append({"role": "system", "content": self.system_prompt})
 
-    def create(self, retry_template: Optional[CompletionRetryTemplate] = None, **extra_kwargs):
+    def create(self, retry_template: CompletionRetryTemplate | None = None, **extra_kwargs):
         template = retry_template or CompletionRetryTemplate(attempts=1)
         last_error: Exception | None = None
         for attempt in range(template.normalized_attempts()):
@@ -483,21 +481,41 @@ class ChatSession:
         from subtitle_translation.model_context import compact
 
         compact(self, kwargs)
+        t0 = time.monotonic()
         try:
             response = self.llm._client().chat.completions.create(**kwargs)
         except Exception as error:
             if not is_context_length_error(error) or not compact(self, kwargs, force=True):
                 raise
             response = self.llm._client().chat.completions.create(**kwargs)
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
         record_model_use = getattr(self.llm, "record_model_use", None)
         if callable(record_model_use):
             record_model_use(kwargs["model"])
-        tokens = getattr(getattr(response, "usage", None), "prompt_tokens", None)
-        self.last_prompt_tokens = tokens if type(tokens) is int and tokens > 0 else None
+        usage = getattr(response, "usage", None)
+        prompt_tokens = getattr(usage, "prompt_tokens", None)
+        completion_tokens = getattr(usage, "completion_tokens", None)
+        total_tokens = getattr(usage, "total_tokens", None)
+        self.last_prompt_tokens = prompt_tokens if type(prompt_tokens) is int and prompt_tokens > 0 else None
         self.usage_messages = copy.deepcopy(self.messages) if self.last_prompt_tokens else None
+        p_int = prompt_tokens if isinstance(prompt_tokens, int) and prompt_tokens >= 0 else 0
+        c_int = completion_tokens if isinstance(completion_tokens, int) and completion_tokens >= 0 else 0
+        t_int = total_tokens if isinstance(total_tokens, int) and total_tokens >= 0 else (p_int + c_int)
+        emit_metric(
+            "llm_usage",
+            stage=current_stage(),
+            data={
+                "provider": str(getattr(self.llm, "provider", "") or ""),
+                "model": str(kwargs.get("model") or ""),
+                "prompt_tokens": p_int,
+                "completion_tokens": c_int,
+                "total_tokens": t_int,
+                "latency_ms": latency_ms,
+            },
+        )
         return response
 
-    def ask(self, content: str, retry_template: Optional[CompletionRetryTemplate] = None) -> str:
+    def ask(self, content: str, retry_template: CompletionRetryTemplate | None = None) -> str:
         answer, _ = self.ask_validated(content, retry_template=retry_template)
         return answer
 
@@ -505,7 +523,7 @@ class ChatSession:
         self,
         content: str,
         validator=None,
-        retry_template: Optional[CompletionRetryTemplate] = None,
+        retry_template: CompletionRetryTemplate | None = None,
         retry_feedback=None,
     ):
         template = retry_template or CompletionRetryTemplate(attempts=1)
@@ -587,7 +605,7 @@ def llm_json_once(
     system_prompt: str,
     request: LLMObjectRequest,
     temperature: float = 0.3,
-    raw_label: Optional[str] = None,
+    raw_label: str | None = None,
     disable_response_format: bool = False,
 ) -> dict:
     chat_session_cls = resolve_compat("ChatSession", ChatSession, _ORIG_CHAT_SESSION)
@@ -607,7 +625,7 @@ def llm_json_once(
         ),
     )
     log_fn("DEBUG", f"{raw_label or 'LLM JSON'} response received: chars={len(content)}")
-    return response_obj
+    return require_json_object(response_obj, "response")
 
 
 _ORIG_LLM_JSON_ONCE = llm_json_once

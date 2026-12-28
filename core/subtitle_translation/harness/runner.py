@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..artifacts import file_sha256, read_json_object
 from ..bilingual_translation import SPLIT_PROMPT_FALLBACK
@@ -17,25 +20,26 @@ from ..project_logging import log, logged_stage
 from ..source_review import SourceUnit
 from .adapter import HarnessAdapter, HarnessRuntimeInfo
 from .antigravity import AntigravityAdapter
-from .codex import CodexAdapter
-from .deepseek import DeepSeekHarnessAdapter
-from .bundle_import import ImportedHarnessBundle, import_verified_bundle
-from .bundle_verify import extract_part_tail_context, inspect_partial_bundle, run_verify_bundle
-from .review_gate import prepare_skipped_knowledge_sentences
 from .bundle import (
     BUNDLE_SCHEMA,
     DEFAULT_SENTENCE_PART_SIZE,
     JOB_MANIFEST_NAME,
     build_chapters_manifest,
     build_metadata_payload,
+    build_source_review_note,
     compute_job_identity,
+    format_harness_tool_cmd,
     prepare_job_bundle,
 )
-
+from .bundle_import import ImportedHarnessBundle, import_verified_bundle
+from .bundle_verify import extract_part_tail_context, inspect_partial_bundle, run_verify_bundle
+from .codex import CodexAdapter
+from .deepseek import DeepSeekHarnessAdapter
+from .review_gate import prepare_skipped_knowledge_sentences
 
 DEFAULT_HARNESS_TIMEOUT = 1800
-DEFAULT_SESSION_BATCH_PARTS = 5
-MIN_STAGED_SESSION_UNITS = 60
+DEFAULT_SESSION_BATCH_PARTS = 10
+MIN_STAGED_SESSION_UNITS = 120
 MAX_REPAIR_ROUNDS = 2
 MAX_STALL_RECOVERIES = 2
 
@@ -71,6 +75,38 @@ def _format_part_range(part_nums: list[int]) -> str:
     return ",".join(str(n) for n in ordered)
 
 
+def _plan_stage2_batches(
+    pending_tuples: list[tuple[int, str, str]],
+    max_batch_parts: int,
+) -> list[list[tuple[int, str, str]]]:
+    """Partition pending Stage 2 parts into evenly balanced batches (<= max_batch_parts each)."""
+    if not pending_tuples:
+        return [[]]
+    cap = max(1, int(max_batch_parts))
+    total = len(pending_tuples)
+    if total <= cap:
+        return [list(pending_tuples)]
+    num_batches = math.ceil(total / cap)
+    base, rem = divmod(total, num_batches)
+    batches: list[list[tuple[int, str, str]]] = []
+    offset = 0
+    for idx in range(num_batches):
+        size = base + (1 if idx < rem else 0)
+        batches.append(pending_tuples[offset : offset + size])
+        offset += size
+    return batches
+
+
+def _read_job_manifest_safe(job_dir: Path) -> dict[str, Any]:
+    manifest_path = job_dir / JOB_MANIFEST_NAME
+    if not manifest_path.is_file():
+        return {}
+    try:
+        return read_json_object(manifest_path)
+    except (OSError, ValueError):
+        return {}
+
+
 @dataclass(frozen=True)
 class HarnessWorkflowOutcome:
     imported: ImportedHarnessBundle
@@ -102,29 +138,43 @@ def _initial_prompt(job_dir: Path, *, proofread_enabled: bool = True) -> str:
         "Before running verify-bundle, complete the Phase 2.5 standalone target-language read-through polish pass "
         "so subtitles sound genuinely idiomatic with natural word order (no stiff English clause-order inversion). "
         if proofread_enabled
-        else "Self-check each part as you write it so it is publication-ready on the first write (do NOT blindly re-read "
-        "or rewrite every completed part); run verify-bundle directly and fix only reported errors/quality_warnings or "
-        "genuinely awkward lines. "
+        else "Write publication-ready subtitles on the first pass (do NOT blindly re-read or rewrite clean files); "
+        "run verify-bundle directly and fix only reported errors/quality_warnings or genuinely awkward lines. "
     )
     return (
         f"Read TASK.md in the current workspace ({job_dir.name}) and complete the entire subtitle translation "
         "semantic workflow autonomously. Strictly follow every style, compact JSON, and anti-translationese rule in "
         "TASK.md and input/prompts/. "
         f"{polish_note}"
+        "This is a headless automated run: skip update_steps/checklist tools and directory-listing commands. "
         "Run the required local verification gates until verify-bundle returns ok:true, then immediately finish "
-        "with a concise one-sentence summary (no file link lists)."
+        "with a concise one-sentence summary (no extra tool calls or file link lists)."
     )
 
 
-def _phase1_only_prompt(job_dir: Path) -> str:
-    return (
-        f"Read TASK.md in the current workspace ({job_dir.name}) and execute ONLY Phase 1 "
-        "(Research, Glossary, Source Review, and commit-review). "
-        "Batch related terms into concise web searches (typically 4–10 targeted queries), write out/glossary.md and "
-        "out/source_review.json, and run commit-review until ok:true (resolving genuine source_lint_warnings). "
-        "STOP immediately once commit-review succeeds — do NOT start Phase 2 translation in this session "
-        "(Phase 2 will run in fresh clean sessions without raw web-search history). "
-        "Finish with a concise one-sentence Phase 1 summary."
+def _phase1_only_prompt(job_dir: Path, *, manifest: dict[str, Any] | None = None) -> str:
+    meta = manifest if manifest is not None else _read_job_manifest_safe(job_dir)
+    py_exe = str(meta.get("python_executable") or sys.executable)
+    source_lang = str(meta.get("source_lang_code") or "en")
+    target_name = str(meta.get("target_lang_name") or "Chinese")
+    unit_count = len(meta.get("source_units") or [])
+    commit_cmd = format_harness_tool_cmd(py_exe, "commit-review", job_dir)
+    review_note = build_source_review_note(source_lang)
+    unit_hint = f" ({unit_count} ASR units, compact 1-unit-per-line JSON)" if unit_count else ""
+    return "\n".join(
+        [
+            f"Execute ONLY Phase 1 (Research, Glossary, Source Review, and commit-review) in workspace `{job_dir.name}`.",
+            "Headless rules: do NOT read `TASK.md` or `job_manifest.json`, do NOT inspect code outside this workspace, "
+            "and skip `update_steps` / checklist tools and directory-listing commands (`ls`/`Get-ChildItem`). `input/` is read-only; write ONLY inside `out/`.",
+            f"1. Read these exact files in parallel now: `input/metadata.json`, `input/prompts/glossary_prompt.md`, and `input/raw_asr.json`{unit_hint}.",
+            "2. Use web search as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors; combine related terms into concise batched queries (typically 4–10 targeted searches).",
+            f"3. Write a concise, high-signal `out/glossary.md` in {target_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays).",
+            "4. Write `out/source_review.json` in compact 1-line-per-edit sparse JSON (omit unchanged units; `{\"edits\":[]}` if none):",
+            f"   `{{\"edits\":[{{\"id\":12,\"{source_lang}\":\"corrected full text\",\"basis\":\"context\",\"reason\":\"short rationale\"}}]}}` (`basis` must be `\"context\"` or `\"readability\"`).",
+            f"   - {review_note}",
+            f"5. Run `{commit_cmd}` until it returns `ok:true` (fixing any reported errors and genuine `source_lint_warnings` in `out/source_review.json`, then re-running `commit-review`).",
+            "6. STOP immediately once `commit-review` is clean — do NOT start Phase 2 translation and make NO extra tool calls after `ok:true`. Finish with a concise one-sentence Phase 1 summary.",
+        ]
     )
 
 
@@ -138,54 +188,118 @@ def _phase2_batch_prompt(
     needs_metadata: bool,
     proofread_enabled: bool,
     tail_context: list[dict[str, Any]],
+    manifest: dict[str, Any] | None = None,
 ) -> str:
-    input_files = ", ".join(inp for _, _, inp in batch_parts)
-    output_files = ", ".join(out for _, out, _ in batch_parts)
+    meta = manifest if manifest is not None else _read_job_manifest_safe(job_dir)
+    py_exe = str(meta.get("python_executable") or sys.executable)
+    source_lang = str(meta.get("source_lang_code") or "en")
+    target_lang = str(meta.get("target_lang_code") or "zh")
+    target_name = str(meta.get("target_lang_name") or "Chinese")
+    split_enabled = bool(meta.get("split_enabled", True))
+    has_video = bool(str(meta.get("video_path") or "").strip())
+    max_inspect_frames = int(meta.get("max_inspect_frames") or 0)
+    has_glossary = (job_dir / "out" / "glossary.md").is_file()
+    has_proofread_file = proofread_enabled and (job_dir / "input" / "prompts" / "proofread_prompt.md").is_file()
+
+    verify_base = format_harness_tool_cmd(py_exe, "verify-bundle", job_dir)
+    verify_cmd = verify_base if is_final_batch else f"{verify_base} --parts {part_range_spec}"
+    inspect_cmd = format_harness_tool_cmd(py_exe, "inspect-frame", job_dir)
+
+    read_list: list[str] = ["`input/prompts/translate_prompt.md`"]
+    if split_enabled:
+        read_list.append("`input/prompts/split_prompt.md`")
+    if has_proofread_file:
+        read_list.append("`input/prompts/proofread_prompt.md`")
+    if has_glossary:
+        read_list.append("`out/glossary.md`")
+    if needs_metadata and is_final_batch:
+        read_list.append("`input/metadata.json`")
+
+    input_files = ", ".join(f"`{inp}`" for _, _, inp in batch_parts)
+    output_files = ", ".join(f"`{out}`" for _, out, _ in batch_parts)
+
     lines = [
-        f"Read TASK.md in the current workspace ({job_dir.name}) and execute ONLY this Phase 2 translation batch "
-        f"(parts {part_range_spec} of {total_parts}).",
-        "Phase 1 (out/glossary.md, out/source_review.json, commit-review) is ALREADY committed and frozen — do NOT redo Phase 1 or modify out/glossary.md / out/source_review.json.",
-        "First read input/prompts/translate_prompt.md, input/prompts/split_prompt.md, and out/glossary.md so every style, compact JSON, bilingual length, Pangu-spacing, and terminology rule is fresh at the top of your context.",
-        f"- Assigned input files: {input_files}",
-        f"- Assigned output files to write: {output_files}",
-        "- Do NOT translate or rewrite parts outside this batch.",
-        "- Use the compact zero-redundancy JSON format in TASK.md (unsplit cues: {\"id\":N,\"zh\":\"...\"}; split cues: {\"id\":N,\"source_parts\":[...],\"target_parts\":[...]} without redundant \"zh\"; minimal whitespace).",
+        f"Execute ONLY this Phase 2 translation batch (parts {part_range_spec} of {total_parts}) in workspace `{job_dir.name}`.",
+        "Phase 1 (`out/glossary.md`, `out/source_review.json`, `commit-review`) is ALREADY committed and frozen — never modify Phase 1 files.",
+        "Strict isolation & headless efficiency rules:",
+        f"- Read ONLY {', '.join(read_list)} plus your assigned inputs ({input_files}).",
+        "- Do NOT read `TASK.md`, `job_manifest.json`, `input/raw_asr.json`, `out/source_review.json`, `input/prompts/glossary_prompt.md`, "
+        + ("" if has_proofread_file else "`input/prompts/proofread_prompt.md`, ")
+        + ("" if (needs_metadata and is_final_batch) else "`input/metadata.json`, ")
+        + "or any part files outside this batch.",
+        "- Do NOT re-read prompt or glossary files mid-session (they stay at the top of this fresh session), do NOT run routine `search_web` "
+        "(only at most 1 targeted query if a critical unseen proper noun is missing from `out/glossary.md`), and skip `update_steps` / directory-listing commands.",
+        "- Keep internal reasoning focused on genuinely tricky lines (puns, idioms, complex inverted syntax, ambiguity, callbacks); write straightforward short dialogue directly into compact JSON without drafting/rehearsing every routine sentence twice in reasoning.",
+        f"- Assigned output files to write (1–2 parts per turn cleanly): {output_files}.",
     ]
+
+    if split_enabled:
+        lines.extend(
+            [
+                "- Compact zero-redundancy JSON (1 line per item, minimal whitespace, never generate timestamps or copy `\"t\"`):",
+                f"  - Unsplit single cue: `{{\"id\":N,\"{target_lang}\":\"natural {target_name} subtitle\"}}` (omit `source_parts`/`target_parts`).",
+                "  - Split multi-cue (2+ parts): `{\"id\":N,\"source_parts\":[\"exact contiguous span 1\",\"span 2\"],\"target_parts\":[\"subtitle 1\",\"subtitle 2\"]}` (omit redundant whole-sentence target key; `source_parts` must copy exact contiguous words from `\"source\"` with no edits or omissions; `len(target_parts) == len(source_parts)`).",
+                "  - Optional `\"display_source\"` (unsplit) or `\"display_source_parts\"` (split): omit when clean; use ONLY for residual source display cleanup (`r slash X` -> `r/X`, stray caps/punctuation) while keeping `source_parts` verbatim.",
+                "  - Anti-translationese: never force stiff English clause-order inversion into `target_parts`; use natural flowing target-language clauses (if splitting a tightly inverted short clause breaks word order, keep it as 1 cue).",
+            ]
+        )
+    else:
+        lines.append(
+            f"- Compact JSON (1 line per item, minimal whitespace, never generate timestamps or copy `\"t\"`): "
+            f"`{{\"items\":[{{\"id\":N,\"{target_lang}\":\"natural {target_name} translation\"}}]}}` (optional `\"display_source\"` only when display cleanup is needed)."
+        )
+
+    if has_video and max_inspect_frames > 0:
+        lines.append(
+            f"- Optional visual check (ONLY for genuine on-screen ambiguity, quota {max_inspect_frames}): use the read-only `\"t\"` (seconds) field on each sentence item directly — "
+            f"run `{inspect_cmd} --at <t> [--crop l,t,r,b]` (if multiple frames are needed, batch them in parallel in one turn, then read the returned `out/_frames/*.jpg` files in parallel in the next turn)."
+        )
+
     if tail_context:
         lines.append("")
         lines.append("Recent translated context from the immediately preceding part (read-only, for tone/pronoun/callback continuity):")
+        src_tag = source_lang.upper()
         for item in tail_context:
-            src_piece = f"EN: {item['source']} -> " if item.get("source") else ""
+            src_piece = f"{src_tag}: {item['source']} -> " if item.get("source") else ""
             lines.append(f"  #{item['id']}: {src_piece}{item['translation']}")
         lines.append("")
+
     if needs_metadata and is_final_batch:
-        lines.append("- Also translate input/metadata.json into out/metadata.json as specified in TASK.md.")
+        lines.append(
+            "- Also translate `input/metadata.json` into `out/metadata.json` using the same glossary and tone: "
+            "`{\"title\":\"...\",\"description\":\"...\",\"tags\":[...],\"chapters\":[{\"id\":1,\"title\":\"...\"}]}` "
+            "(preserve every chapter `id` exactly once; `\"chapters\":[]` if input has none; never invent timestamps)."
+        )
+
     if proofread_enabled:
         lines.append(
-            "- Before running verify-bundle, read input/prompts/proofread_prompt.md and polish ONLY this batch's output files."
+            "- Before running `verify-bundle`, perform a read-through polish pass on ONLY this batch's output files following `input/prompts/proofread_prompt.md` "
+            "(rewrite stiff lines freshly and back-check facts/modality against source; never modify `source_parts`)."
         )
     else:
         lines.append(
-            "- Self-check each assigned part as you write it so it is publication-ready on the first write; do NOT blindly re-read or rewrite clean files."
+            "- Write publication-ready subtitles on the first pass (do NOT blindly re-read or rewrite clean files); "
+            "after running `verify-bundle`, edit ONLY items flagged by `errors` or `quality_warnings` (or a genuine slip), rewriting stiff lines freshly rather than patching word-by-word."
         )
-    if is_final_batch:
-        lines.append(
-            "- Run the full verify-bundle command from TASK.md until it returns ok:true (fixing any reported errors or quality_warnings), then finish with a concise one-sentence summary."
-        )
-    else:
-        lines.append(
-            f"- Run the batch verification command by appending `--parts {part_range_spec}` to the verify-bundle command in TASK.md "
-            f"(i.e. `... verify-bundle --job-dir \"{job_dir}\" --parts {part_range_spec}`) until ok:true (fixing any reported errors or quality_warnings in this batch), "
-            "then STOP immediately with a concise one-sentence summary."
-        )
+
+    lines.append(
+        f"- Verification gate: run `{verify_cmd}` until it returns `ok:true` (fixing any reported `errors` or `quality_warnings` in this batch). "
+        "As soon as it is clean, STOP immediately with a concise one-sentence summary (no extra tool calls after `ok:true`)."
+    )
     return "\n".join(lines)
 
 
-def _metadata_only_prompt(job_dir: Path) -> str:
+def _metadata_only_prompt(job_dir: Path, *, manifest: dict[str, Any] | None = None) -> str:
+    meta = manifest if manifest is not None else _read_job_manifest_safe(job_dir)
+    py_exe = str(meta.get("python_executable") or sys.executable)
+    verify_cmd = format_harness_tool_cmd(py_exe, "verify-bundle", job_dir)
+    glossary_note = "`out/glossary.md` and " if (job_dir / "out" / "glossary.md").is_file() else ""
     return (
-        f"Read TASK.md in the current workspace ({job_dir.name}). All subtitle parts are already completed and verified. "
-        "Read out/glossary.md and input/metadata.json, write out/metadata.json, run the full verify-bundle command "
-        "until ok:true, and finish with a concise one-sentence summary."
+        f"All subtitle parts in workspace `{job_dir.name}` are already completed and verified. "
+        "Headless rules: do NOT read `TASK.md`, `job_manifest.json`, or subtitle parts, and skip `update_steps` / directory listing. "
+        f"Read ONLY {glossary_note}`input/metadata.json`, write `out/metadata.json` "
+        "(`{\"title\":\"...\",\"description\":\"...\",\"tags\":[...],\"chapters\":[{\"id\":1,\"title\":\"...\"}]}` preserving every chapter `id` once, or `[]` if none), "
+        f"run `{verify_cmd}` until `ok:true`, then immediately finish with a concise one-sentence summary (no extra tool calls)."
     )
 
 
@@ -498,6 +612,7 @@ def _run_staged_harness_sessions(
     admission_guard: Callable[[], None] | None,
 ) -> dict[str, Any]:
     """Run Phase 1 in an isolated session, then Phase 2 in clean rolling part batches."""
+    manifest = _read_job_manifest_safe(job_dir)
     partial = inspect_partial_bundle(job_dir)
     if not skip_knowledge and not partial.get("review_committed"):
         log("INFO", f"Staged harness Stage 1 (Phase 1 research & source review) starting job={job_dir.name}")
@@ -512,9 +627,9 @@ def _run_staged_harness_sessions(
                 phase1_fallback_available = True
                 prompt = _phase1_resume_prompt(job_dir, staged=True)
             else:
-                prompt = _phase1_only_prompt(job_dir)
+                prompt = _phase1_only_prompt(job_dir, manifest=manifest)
         else:
-            prompt = _phase1_only_prompt(job_dir)
+            prompt = _phase1_only_prompt(job_dir, manifest=manifest)
 
         repair_rounds = 0
         stall_recoveries = 0
@@ -575,7 +690,7 @@ def _run_staged_harness_sessions(
                 )
                 conversation_id = None
                 resume_on_next_call = False
-                prompt = _phase1_only_prompt(job_dir)
+                prompt = _phase1_only_prompt(job_dir, manifest=manifest)
                 continue
             phase1_fallback_available = False
 
@@ -608,12 +723,7 @@ def _run_staged_harness_sessions(
         if out_rel in pending_set:
             pending_tuples.append((part_num, out_rel, in_rel))
 
-    if not pending_tuples:
-        # All subtitle parts are already valid; only metadata or final verification remains.
-        batches: list[list[tuple[int, str, str]]] = [[]]
-    else:
-        step = max(1, int(batch_parts))
-        batches = [pending_tuples[i : i + step] for i in range(0, len(pending_tuples), step)]
+    batches = _plan_stage2_batches(pending_tuples, batch_parts)
 
     total_batches = len(batches)
     for batch_idx, chunk in enumerate(batches, start=1):
@@ -622,7 +732,7 @@ def _run_staged_harness_sessions(
         batch_range = _format_part_range([p[0] for p in current_chunk])
 
         if not current_chunk:
-            prompt = _metadata_only_prompt(job_dir)
+            prompt = _metadata_only_prompt(job_dir, manifest=manifest)
             log("INFO", f"Staged harness Stage 2 metadata finalization session job={job_dir.name}")
         else:
             first_part_num = current_chunk[0][0]
@@ -640,6 +750,7 @@ def _run_staged_harness_sessions(
                 needs_metadata=has_metadata and not latest_partial.get("metadata_ok"),
                 proofread_enabled=proofread_enabled,
                 tail_context=tail_context,
+                manifest=manifest,
             )
             log(
                 "INFO",
@@ -671,10 +782,7 @@ def _run_staged_harness_sessions(
             if run_result.conversation_id:
                 conversation_id = run_result.conversation_id
 
-            if is_final_batch:
-                report = run_verify_bundle(job_dir)
-            else:
-                report = run_verify_bundle(job_dir, parts=batch_range)
+            report = run_verify_bundle(job_dir) if is_final_batch else run_verify_bundle(job_dir, parts=batch_range)
 
             if report.get("ok"):
                 if run_result.timed_out or run_result.stalled:
@@ -722,9 +830,10 @@ def _run_staged_harness_sessions(
                         needs_metadata=has_metadata and not latest_partial.get("metadata_ok"),
                         proofread_enabled=proofread_enabled,
                         tail_context=tail_ctx,
+                        manifest=manifest,
                     )
                 else:
-                    prompt = _metadata_only_prompt(job_dir)
+                    prompt = _metadata_only_prompt(job_dir, manifest=manifest)
                 conversation_id = None
                 resume_on_next_call = False
                 log(
@@ -823,8 +932,10 @@ def run_harness_semantic_workflow(
     split_prompt = render_prompt_template(
         load_prompt("split_prompt", SPLIT_PROMPT_FALLBACK), ctx
     )
-    proofread_prompt = render_prompt_template(
-        load_prompt("proofread_prompt", _PROOFREAD_PROMPT_FALLBACK), ctx
+    proofread_prompt = (
+        render_prompt_template(load_prompt("proofread_prompt", _PROOFREAD_PROMPT_FALLBACK), ctx)
+        if proofread_enabled
+        else ""
     )
 
     metadata_dict = {

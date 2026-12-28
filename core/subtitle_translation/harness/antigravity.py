@@ -8,8 +8,9 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..artifacts import atomic_write_json, read_json_object
 from ..config import (
@@ -32,7 +33,6 @@ from .adapter import (
     save_harness_session_state,
 )
 from .display import HarnessStreamDisplay
-
 
 VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 _EMBEDDED_EFFORT_SUFFIX_RE = re.compile(r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE)
@@ -357,8 +357,10 @@ class AntigravityStreamConsumer:
 
             if step_type == "tool":
                 tool_name = str(step.get("tool_name") or "")
-                tool_info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
-                params = tool_info.get("parameters") if isinstance(tool_info.get("parameters"), dict) else {}
+                raw_tool_info = step.get("tool_info")
+                tool_info: dict[str, Any] = raw_tool_info if isinstance(raw_tool_info, dict) else {}
+                raw_params = tool_info.get("parameters")
+                params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
                 if state == "ACTIVE":
                     if self.display is not None:
                         self.display.on_tool_active(tool_name, params)
@@ -367,7 +369,8 @@ class AntigravityStreamConsumer:
                     self.tool_calls.append({"name": tool_name, "state": state, "duration_seconds": dur})
                     if self.display is not None:
                         output = str(tool_info.get("output") or "")
-                        err_obj = tool_info.get("error") if isinstance(tool_info.get("error"), dict) else {}
+                        raw_err = tool_info.get("error")
+                        err_obj: dict[str, Any] = raw_err if isinstance(raw_err, dict) else {}
                         err_msg = str(err_obj.get("message") or "")
                         self.display.on_tool_finished(
                             tool_name,
@@ -456,9 +459,8 @@ def _resolve_agy_configured_effort(config: ProjectConfig, *, strict: bool = Fals
             raise ValueError(f"AGY_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {scoped!r}")
         return scoped
     legacy = config.get("HARNESS_EFFORT", "").strip().lower()
-    if legacy:
-        if strict and legacy not in ALL_KNOWN_HARNESS_EFFORTS:
-            raise ValueError(f"HARNESS_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {legacy!r}")
+    if legacy and strict and legacy not in ALL_KNOWN_HARNESS_EFFORTS:
+        raise ValueError(f"HARNESS_EFFORT must be one of {sorted(VALID_EFFORTS)}, got {legacy!r}")
     return resolve_harness_effort(config.values, "antigravity")
 
 

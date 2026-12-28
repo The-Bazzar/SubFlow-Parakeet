@@ -5,18 +5,24 @@ import type {
   ConfigFileEntry,
   DesktopSettings,
   EnvConfigResponse,
+  ExportSubtitleResponse,
   HarnessAccountInfo,
   HarnessAuthSession,
   HarnessInstallGuide,
   HarnessInstallSession,
+  JobEventsResponse,
+  JobMetricsResponse,
   JobProgress,
   JobRecord,
   LogLine,
+  MediaPeaksResponse,
   ProjectSummary,
   ProviderModelsResponse,
   ProviderTestResponse,
+  SceneCutsResponse,
   SubtitleDocument,
   SystemFontsResponse,
+  TelemetrySummaryResponse,
   ToolInfo,
 } from "./types";
 
@@ -140,6 +146,16 @@ export class SubFlowApiClient {
       `/api/jobs/${encodeURIComponent(jobId)}/logs?${qs.toString()}`
     );
   }
+  getJobEvents(jobId: string, offset = 0, limit = 500): Promise<JobEventsResponse> {
+    const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    return this.req(`/api/jobs/${encodeURIComponent(jobId)}/events?${qs.toString()}`);
+  }
+  getJobMetrics(jobId: string): Promise<JobMetricsResponse> {
+    return this.req(`/api/jobs/${encodeURIComponent(jobId)}/metrics`);
+  }
+  getJobTelemetry(limit = 100): Promise<TelemetrySummaryResponse> {
+    return this.req(`/api/jobs/telemetry?limit=${limit}`);
+  }
 
   // Workspace & Monitor
   listProjects(onlyStandard = true): Promise<{ projects: ProjectSummary[]; workspace_dir: string }> {
@@ -179,8 +195,29 @@ export class SubFlowApiClient {
       body: JSON.stringify({ path: targetPath }),
     });
   }
+  exportSubtitles(
+    filePath: string,
+    format: "vtt" | "srt_bilingual" | "srt_target" | "txt_bilingual" | "markdown",
+    bilingual = true
+  ): Promise<ExportSubtitleResponse> {
+    return this.req("/api/workspace/subtitles/export", {
+      method: "POST",
+      body: JSON.stringify({ path: filePath, format, bilingual }),
+    });
+  }
+  getSceneCuts(path: string): Promise<SceneCutsResponse> {
+    return this.req(`/api/workspace/scenes?path=${encodeURIComponent(path)}`);
+  }
 
   // Media
+  mediaStreamUrl(mediaPath: string): string {
+    const qs = new URLSearchParams({ path: mediaPath, token: this.token });
+    return `${this.baseUrl}/api/media/stream?${qs.toString()}`;
+  }
+  getMediaPeaks(mediaPath: string, buckets = 0): Promise<MediaPeaksResponse> {
+    const qs = new URLSearchParams({ path: mediaPath, buckets: String(buckets) });
+    return this.req(`/api/media/peaks?${qs.toString()}`);
+  }
   openInMpv(mediaPath: string, subtitlePath = "", start = 0) {
     return this.req<{ ok: boolean }>("/api/media/open-mpv", {
       method: "POST",

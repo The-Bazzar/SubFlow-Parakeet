@@ -66,21 +66,21 @@ YouTube URL / Local Video
 | [core/subtitle_translation/config.py](../core/subtitle_translation/config.py) | `.env` loading, tool path resolution, feature flags, and `ProjectConfig` snapshot. |
 | [core/subtitle_translation/pipeline.py](../core/subtitle_translation/pipeline.py) | Single-URL / single-video end-to-end orchestration. |
 | [core/subtitle_translation/stages.py](../core/subtitle_translation/stages.py) | Thin CLI & compatibility facade over [stage_common.py](../core/subtitle_translation/stage_common.py), [stage_download.py](../core/subtitle_translation/stage_download.py), [stage_media.py](../core/subtitle_translation/stage_media.py), and [stage_burn.py](../core/subtitle_translation/stage_burn.py) (`download`, `prepare-video`, `whisper`, `burn`). |
-| [core/batch_runtime.py](../core/batch_runtime.py) / [core/batch_scheduler.py](../core/batch_scheduler.py) / [core/batch_cache.py](../core/batch_cache.py) | Concurrent batch runner, NVENC/ASR wave scheduler, `.prepare.json` / `.asr.json` generation cache & lock recovery. |
+| [core/subtitle_translation/batch/runtime.py](../core/subtitle_translation/batch/runtime.py) / [scheduler.py](../core/subtitle_translation/batch/scheduler.py) / [cache.py](../core/subtitle_translation/batch/cache.py) | Concurrent batch runner, NVENC/ASR wave scheduler, `.prepare.json` / `.asr.json` generation cache & lock recovery. |
 
 ### ASR & Acoustic Alignment (MFA)
 | Path | Responsibility |
 | --- | --- |
 | [core/subtitle_translation/parakeet_asr.py](../core/subtitle_translation/parakeet_asr.py) & [core/subtitle_translation/asr/backends/parakeet.py](../core/subtitle_translation/asr/backends/parakeet.py) | Parakeet TDT ONNX (Silero VAD + RMS valley chunking, `v2` English / `v3` multilingual, CPU `int8`). |
 | [core/subtitle_translation/asr/backends/qwen_asr.py](../core/subtitle_translation/asr/backends/qwen_asr.py) | Qwen3-ASR backend for CJK/Asian languages or external vLLM endpoints. |
-| [core/whisper_worker.py](../core/whisper_worker.py) | Long-lived spawned WhisperX worker reusing ASR/alignment models across batch items. |
+| [core/subtitle_translation/whisper_worker.py](../core/subtitle_translation/whisper_worker.py) | Long-lived spawned WhisperX worker reusing ASR/alignment models across batch items. |
 | [core/subtitle_translation/windowed_mfa.py](../core/subtitle_translation/windowed_mfa.py) & [core/subtitle_translation/mfa.py](../core/subtitle_translation/mfa.py) | Post-translation sentence window planning (≤60s / ≤12 units), single-corpus MFA align, and coarse fallback reconciliation. |
 | [core/subtitle_translation/aligned_transcript.py](../core/subtitle_translation/aligned_transcript.py) | Deterministic character/word projection mapping normalized MFA words back to verbatim display text. |
 
 ### Translation, AI Harness & Subtitle Export
 | Path | Responsibility |
 | --- | --- |
-| [core/translate_srt.py](../core/translate_srt.py) | Thin CLI orchestration (`main`, `_run_translate_command`, `_run_harness_translate_command`) and backwards-compatible facade re-exporting symbols from the modular pipeline stages below. |
+| [core/subtitle_translation/translate_cli.py](../core/subtitle_translation/translate_cli.py) | Thin CLI orchestration (`main`, `_run_translate_command`, `_run_harness_translate_command`) and backwards-compatible facade re-exporting symbols from the modular pipeline stages below ([core/translate_srt.py](../core/translate_srt.py) is a module alias). |
 | [core/subtitle_translation/llm_session.py](../core/subtitle_translation/llm_session.py) | `LLMConfig`, provider/env/prompt loading, shared `ChatSession`, retry templates, and JSON protocol extraction. |
 | [core/subtitle_translation/rag_store.py](../core/subtitle_translation/rag_store.py) | Optional `[rag]` Chroma vector store, single-input embeddings, and transcript/glossary/evidence chunk builders. |
 | [core/subtitle_translation/scene_detection.py](../core/subtitle_translation/scene_detection.py) | Read-only `ffprobe` media probing and CUDA/CPU scene detection sidecars (`.scenes.json` / `.scenechange.txt`). |
@@ -95,22 +95,24 @@ YouTube URL / Local Video
 | [core/subtitle_translation/harness/runner.py](../core/subtitle_translation/harness/runner.py) & [core/subtitle_translation/harness/arbiter.py](../core/subtitle_translation/harness/arbiter.py) | Isolated AI Harness sandbox orchestration (`antigravity` / `codex` / `deepseek`), staged sessions, stall watchdog, and thin arbiter facade over [lint.py](../core/subtitle_translation/harness/lint.py), [review_gate.py](../core/subtitle_translation/harness/review_gate.py), [bundle_verify.py](../core/subtitle_translation/harness/bundle_verify.py), [bundle_import.py](../core/subtitle_translation/harness/bundle_import.py), and [inspect_frame.py](../core/subtitle_translation/harness/inspect_frame.py). |
 | [core/subtitle_translation/display_timing.py](../core/subtitle_translation/display_timing.py) & [core/subtitle_translation/zh_punctuation.py](../core/subtitle_translation/zh_punctuation.py) | Export-only gap bridging / tail hold / scene-cut respect and CJK punctuation & Pangu spacing normalization. |
 
-### Desktop Workbench v4
+### Desktop Workbench (v5 Tauri 2 + FastAPI + SQLite)
 | Path | Responsibility |
 | --- | --- |
-| [core/subtitle_translation/gui/server/app.py](../core/subtitle_translation/gui/server/app.py) | Loopback FastAPI app factory, `X-SubFlow-Token` auth, Origin allowlist regex, and WebSocket event stream. |
+| [core/subtitle_translation/events.py](../core/subtitle_translation/events.py) & [core/subtitle_translation/gui/job_store.py](../core/subtitle_translation/gui/job_store.py) | Structured JSONL event bus and WAL-mode SQLite job/event/telemetry store (with seamless `jobs.json` migration). |
+| [core/subtitle_translation/gui/server/app.py](../core/subtitle_translation/gui/server/app.py) & [core/subtitle_translation/gui/server/schemas.py](../core/subtitle_translation/gui/server/schemas.py) | Loopback FastAPI app factory, `X-SubFlow-Token` auth, Origin allowlist regex, WebSocket stream, and Pydantic v2 API contracts. |
 | [core/subtitle_translation/gui/config_api.py](../core/subtitle_translation/gui/config_api.py) & [core/subtitle_translation/gui/workspace_api.py](../core/subtitle_translation/gui/workspace_api.py) | Thin GUI backend facades over [env_schema.py](../core/subtitle_translation/gui/env_schema.py), [config_files.py](../core/subtitle_translation/gui/config_files.py), [env_inspector.py](../core/subtitle_translation/gui/env_inspector.py), [project_scanner.py](../core/subtitle_translation/gui/project_scanner.py), [subtitle_studio.py](../core/subtitle_translation/gui/subtitle_studio.py), and [artifact_media.py](../core/subtitle_translation/gui/artifact_media.py). |
 | [core/subtitle_translation/gui/server/routes_config.py](../core/subtitle_translation/gui/server/routes_config.py) & [core/subtitle_translation/gui/model_discovery.py](../core/subtitle_translation/gui/model_discovery.py) | `.env` schema/save, provider live model discovery & `/models` connectivity test, ASS studio, and tool updates. |
-| [core/subtitle_translation/gui/server/routes_jobs.py](../core/subtitle_translation/gui/server/routes_jobs.py) & [core/subtitle_translation/gui/jobs.py](../core/subtitle_translation/gui/jobs.py) | Subprocess job queue (`JobManager`), CLI/stage planner ([job_planner.py](../core/subtitle_translation/gui/job_planner.py)), stage progress parser, and clean process-tree cancellation. |
-| [apps/desktop-v4/src/](../apps/desktop-v4/README.md) | React 19 + Tailwind CSS v4 + Zustand + CodeMirror 6 frontend (`DeckPage`, `MonitorPage`, `ModulesPage`, `SettingsPage`, `OnboardingWizard`). |
-| [apps/desktop-v4/src-tauri/src/backend.rs](../apps/desktop-v4/src-tauri/src/backend.rs) & [apps/desktop-v4/src-tauri/src/external_tools.rs](../apps/desktop-v4/src-tauri/src/external_tools.rs) | Tauri 2 Rust daemon launcher (`.venv` resolution, readiness handshake) and OS external tool integration (Aegisub / Subtitle Edit / players). |
+| [core/subtitle_translation/gui/server/routes_jobs.py](../core/subtitle_translation/gui/server/routes_jobs.py) & [core/subtitle_translation/gui/jobs.py](../core/subtitle_translation/gui/jobs.py) | Subprocess job queue (`JobManager`), CLI/stage planner ([job_planner.py](../core/subtitle_translation/gui/job_planner.py)), structured event consumption, and clean process-tree cancellation. |
+| [apps/desktop-v4/src/](../apps/desktop-v4/README.md) | React 19 + Tailwind CSS v4 + Zustand + CodeMirror 6 frontend (`DeckPage`, `MonitorPage`, `ModulesPage`, `SettingsPage`, `OnboardingWizard`, `RuntimeBootstrapScreen`, `ExportSubtitleDialog`). |
+| [apps/desktop-v4/src-tauri/src/backend.rs](../apps/desktop-v4/src-tauri/src/backend.rs) & [apps/desktop-v4/src-tauri/src/bootstrap.rs](../apps/desktop-v4/src-tauri/src/bootstrap.rs) | Tauri 2 Rust daemon launcher, bundled runtime discovery, and zero-Python first-run `uv` bootstrapper. |
+| [apps/desktop-v4/src-tauri/src/project_scanner.rs](../apps/desktop-v4/src-tauri/src/project_scanner.rs), [keychain.rs](../apps/desktop-v4/src-tauri/src/keychain.rs), [shell_open.rs](../apps/desktop-v4/src-tauri/src/shell_open.rs), [external_tools.rs](../apps/desktop-v4/src-tauri/src/external_tools.rs), [notifications.rs](../apps/desktop-v4/src-tauri/src/notifications.rs), [updater.rs](../apps/desktop-v4/src-tauri/src/updater.rs) | Zero-dependency Rust OS native bridges: fast workspace scanner, Win32 DPAPI / macOS / Linux keychain, Win32 `SHOpenFolderAndSelectItems` file reveal, Aegisub/player handoff, desktop notifications, and GitHub Releases updater. |
 
 ### Packaging, Maintenance & Quality Gates
 | Path | Responsibility |
 | --- | --- |
 | [core/subtitle_translation/examples/.env.example](../core/subtitle_translation/examples/.env.example) | Single authoritative `.env` template (bundled as wheel package data; top section lists the minimal 3–5 quick-start keys). |
-| [scripts/check_all.py](../scripts/check_all.py) | Cross-platform one-command local verification runner (AST ratchet, doc path lint, Ruff, Python `unittest`, frontend `typecheck`/`test`/`build`, Rust `test`/`clippy`). |
-| [scripts/export_oss_release.py](../scripts/export_oss_release.py) | Zero-leak public repository and Release ZIP exporter & secret/path auditor. |
+| [scripts/check_all.py](../scripts/check_all.py) & [scripts/export_openapi.py](../scripts/export_openapi.py) | Cross-platform 11-gate local/CI verification runner (AST ratchet, doc path lint, Ruff, Pyright, OpenAPI TS drift check, `pytest`, frontend `typecheck`/`test`/`build`, Rust `test`/`clippy`). |
+| [scripts/stage_bundled_runtime.py](../scripts/stage_bundled_runtime.py) & [scripts/export_oss_release.py](../scripts/export_oss_release.py) | Self-contained Tauri runtime payload stager and zero-leak public repository / Release exporter. |
 
 ---
 

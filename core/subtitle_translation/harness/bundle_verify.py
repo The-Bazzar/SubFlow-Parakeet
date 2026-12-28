@@ -16,7 +16,6 @@ from .bundle import verify_input_integrity
 from .lint import MAX_REPORTED_ERRORS, lint_bundle_deliverables
 from .review_gate import _build_frozen_transcript, _chapters_from_manifest
 
-
 _PLACEHOLDER_PATTERNS = (
     re.compile(r"^\s*(?:\.{3,}|…+|todo|tbd|n/a|待翻译|待译|略)\s*$", re.IGNORECASE),
     re.compile(r"^\s*\[(?:todo|tbd|placeholder|translate|待翻译)\]\s*$", re.IGNORECASE),
@@ -100,9 +99,7 @@ def _derive_whole_translation(cleaned_targets: list[str], target_lang_code: str)
         out = cleaned_targets[0]
         sep = "、" if code.startswith("ja") else "，"
         for nxt in cleaned_targets[1:]:
-            if not out or not nxt:
-                out += nxt
-            elif out[-1] in _CJK_NO_JOIN_END or nxt[0] in _CJK_NO_JOIN_START:
+            if not out or not nxt or out[-1] in _CJK_NO_JOIN_END or nxt[0] in _CJK_NO_JOIN_START:
                 out += nxt
             else:
                 out += sep + nxt
@@ -163,7 +160,7 @@ def extract_part_tail_context(
     if in_path.is_file():
         try:
             in_data = read_json_object(in_path)
-            for sitem in in_data.get("items") or []:
+            for sitem in in_data.get("sentences") or in_data.get("items") or []:
                 if isinstance(sitem, dict) and isinstance(sitem.get("id"), int):
                     source_by_id[sitem["id"]] = str(sitem.get("source") or "")
         except (OSError, ValueError):

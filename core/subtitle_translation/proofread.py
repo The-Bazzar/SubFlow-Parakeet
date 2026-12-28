@@ -12,11 +12,9 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-import translate_srt as t
-
+from . import translate_cli as t
 from .artifacts import atomic_write_json, file_sha256, json_sha256, read_json_object
 from .project_logging import log, project_run, validate_log_level
-
 
 EXPORT_FIELDS = ("split_source_srt", "split_target_srt", "source_ass", "target_ass", "bilingual_ass")
 
@@ -105,9 +103,9 @@ def publish_results(
     ffprobe_path: str = "",
 ):
     updated = copy.deepcopy(payload)
-    for row, segment in zip(updated["segments"], transcript.segments):
+    for row, segment in zip(updated["segments"], transcript.segments, strict=False):
         row["translation"] = segment.translation
-        for event, result in zip(row["split_events"], segment.split_events):
+        for event, result in zip(row["split_events"], segment.split_events, strict=False):
             event["zh"] = result.zh
             cleaned_display_en = str(getattr(result, "display_en", "") or "").strip()
             if cleaned_display_en and cleaned_display_en != str(result.en or "").strip():
@@ -249,9 +247,9 @@ def main(argv=None):
             t.proofread_target_events(transcript, ctx, llm, prompt, retriever,
                                      retrieval_top_k=t.proofread_retrieval_top_k_from_env(env))
             frozen = copy.deepcopy(transcript)
-            for before, after in zip(original.segments, frozen.segments):
+            for before, after in zip(original.segments, frozen.segments, strict=False):
                 after.translation, after.proofread_key = before.translation, before.proofread_key
-                for old_event, event in zip(before.split_events, after.split_events):
+                for old_event, event in zip(before.split_events, after.split_events, strict=False):
                     event.zh = old_event.zh
             if frozen != original:
                 raise ValueError("proofreading changed frozen source, timing or event structure")

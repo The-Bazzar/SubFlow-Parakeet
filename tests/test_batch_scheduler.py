@@ -1,33 +1,19 @@
 import asyncio
-import ast
 import contextlib
-import io
 import importlib
+import io
 import json
 import multiprocessing
 import os
 import pathlib
-import runpy
-import sys
 import tempfile
 import threading
-import types
 import unittest
 import uuid
 from datetime import datetime
 from unittest import mock
 
-import batch_runtime as batch
 import batch_scheduler
-from batch_runtime import (
-    batch_stage_plan,
-    build_parser,
-    build_stage_environment,
-    resolve_batch_burn,
-    run_acquisition,
-    validate_batch_stage_environment,
-    write_report,
-)
 from batch_cache import (
     asr_cache_lock,
     bind_wav_artifact,
@@ -36,6 +22,15 @@ from batch_cache import (
     write_asr_cache,
     write_asr_cache_for_artifact,
     write_prepare_state,
+)
+from batch_runtime import (
+    batch_stage_plan,
+    build_parser,
+    build_stage_environment,
+    resolve_batch_burn,
+    run_acquisition,
+    validate_batch_stage_environment,
+    write_report,
 )
 from batch_scheduler import (
     AcquisitionRunners,
@@ -55,7 +50,6 @@ from whisper_worker import (
     resolve_source_language,
     write_aligned_candidate_json,
 )
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -145,9 +139,8 @@ class BatchTaskStateTests(unittest.TestCase):
             lambda: task.block_by_worker_failure(detail="late block"),
         )
         for transition in transitions:
-            with self.subTest(transition=transition):
-                with self.assertRaises(RuntimeError):
-                    transition()
+            with self.subTest(transition=transition), self.assertRaises(RuntimeError):
+                transition()
 
     def test_every_terminal_state_rejects_later_transitions(self):
         terminal_tasks = []
@@ -169,9 +162,8 @@ class BatchTaskStateTests(unittest.TestCase):
         terminal_tasks.append(blocked)
 
         for task in terminal_tasks:
-            with self.subTest(state=task.state):
-                with self.assertRaises(RuntimeError):
-                    task.advance("prepare")
+            with self.subTest(state=task.state), self.assertRaises(RuntimeError):
+                task.advance("prepare")
 
     def test_successful_phase_can_explicitly_start_the_next_phase(self):
         task = BatchTask(index=1, url="next")
@@ -1623,9 +1615,8 @@ class AsrWaveSchedulerTests(unittest.IsolatedAsyncioTestCase):
         observations = []
 
         def before_align(sidecar_path):
-            if sidecar_path.name == "second.asr.json":
-                if not first_postprocess_started.wait(1.0):
-                    raise AssertionError("first postprocess did not overlap alignment")
+            if sidecar_path.name == "second.asr.json" and not first_postprocess_started.wait(1.0):
+                raise AssertionError("first postprocess did not overlap alignment")
 
         def after_align(sidecar_path):
             if sidecar_path.name == "second.asr.json":
@@ -2947,12 +2938,8 @@ class BatchCliTests(unittest.TestCase):
             ["--jobs", "2", "url"],
             ["--io-jobs", "2", "url"],
         ):
-            with self.subTest(arguments=arguments):
-                with contextlib.redirect_stderr(io.StringIO()):
-                    with self.assertRaises(SystemExit):
-                        parser.parse_args(arguments)
-
-        self.assertNotIn("MaxJobs", (ROOT / "scripts" / "py_launcher.ps1").read_text(encoding="utf-8"))
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(arguments)
 
     def test_existing_batch_options_remain_representable(self):
         args = build_parser().parse_args([
@@ -3008,54 +2995,18 @@ class BatchCliTests(unittest.TestCase):
 
     def test_batch_rejects_removed_burn_option(self):
         for option in ("--burn", "-B"):
-            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    build_parser().parse_args([option, "url"])
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                build_parser().parse_args([option, "url"])
 
 
 class BatchWrapperTests(unittest.TestCase):
-    def test_import_batch_returns_runtime_module_identity(self):
-        with mock.patch.dict(sys.modules, {}, clear=False):
-            sys.modules.pop("batch", None)
-            compatibility_module = importlib.import_module("batch")
-
-            self.assertIs(compatibility_module, batch)
-
-
-    def test_wrapper_only_aliases_runtime_and_keeps_entrypoint_guard(self):
-        wrapper_path = ROOT / "core" / "batch.py"
-        tree = ast.parse(wrapper_path.read_text(encoding="utf-8"), filename="batch.py")
-        imports = [node for node in tree.body if isinstance(node, ast.Import)]
-        definitions = [
-            node
-            for node in tree.body
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-        ]
-
-        self.assertEqual(definitions, [])
-        self.assertEqual(len(imports), 1)
-        self.assertEqual([alias.name for alias in imports[0].names], ["batch_runtime"])
-        self.assertTrue(any(isinstance(node, ast.If) for node in tree.body))
-
-    def test_wrapper_delegates_runtime_return_code_to_system_exit(self):
-        fake_runtime = types.ModuleType("batch_runtime")
-        fake_runtime.main = mock.Mock(return_value=23)
-
-        with mock.patch.dict(sys.modules, {"batch_runtime": fake_runtime}):
-            with self.assertRaises(SystemExit) as caught:
-                runpy.run_path(str(ROOT / "core" / "batch.py"), run_name="__main__")
-
-        self.assertEqual(caught.exception.code, 23)
-        fake_runtime.main.assert_called_once_with(_notify_unhandled=True)
-
     def test_runtime_main_rings_once_when_wrapper_requests_cli_notification(self):
         runtime = importlib.import_module("batch_runtime")
         failure = RuntimeError("runtime failure")
 
-        with mock.patch.object(runtime, "_main", side_effect=failure):
-            with mock.patch.object(runtime, "emit_task_bell") as bell:
-                with self.assertRaisesRegex(RuntimeError, "runtime failure"):
-                    runtime.main([], _notify_unhandled=True)
+        with mock.patch.object(runtime, "_main", side_effect=failure), mock.patch.object(runtime, "emit_task_bell") as bell:
+            with self.assertRaisesRegex(RuntimeError, "runtime failure"):
+                runtime.main([], _notify_unhandled=True)
 
         bell.assert_called_once_with("error")
 
@@ -3063,32 +3014,21 @@ class BatchWrapperTests(unittest.TestCase):
         runtime = importlib.import_module("batch_runtime")
         failure = RuntimeError("runtime failure")
 
-        with mock.patch.object(runtime, "_main", side_effect=failure):
-            with mock.patch.object(runtime, "emit_task_bell") as bell:
-                with self.assertRaisesRegex(RuntimeError, "runtime failure"):
-                    runtime.main([])
+        with mock.patch.object(runtime, "_main", side_effect=failure), mock.patch.object(runtime, "emit_task_bell") as bell:
+            with self.assertRaisesRegex(RuntimeError, "runtime failure"):
+                runtime.main([])
 
         bell.assert_not_called()
 
     def test_runtime_main_preserves_system_exit_without_error_bell(self):
         runtime = importlib.import_module("batch_runtime")
 
-        with mock.patch.object(runtime, "_main", side_effect=SystemExit(7)):
-            with mock.patch.object(runtime, "emit_task_bell") as bell:
-                with self.assertRaises(SystemExit) as caught:
-                    runtime.main([], _notify_unhandled=True)
+        with mock.patch.object(runtime, "_main", side_effect=SystemExit(7)), mock.patch.object(runtime, "emit_task_bell") as bell:
+            with self.assertRaises(SystemExit) as caught:
+                runtime.main([], _notify_unhandled=True)
 
         self.assertEqual(caught.exception.code, 7)
         bell.assert_not_called()
-
-    def test_importing_wrapper_does_not_execute_runtime_main(self):
-        fake_runtime = types.ModuleType("batch_runtime")
-        fake_runtime.main = mock.Mock(return_value=0)
-
-        with mock.patch.dict(sys.modules, {"batch_runtime": fake_runtime}):
-            runpy.run_path(str(ROOT / "core" / "batch.py"), run_name="batch_import_probe")
-
-        fake_runtime.main.assert_not_called()
 
 
 class BatchEnvironmentTests(unittest.IsolatedAsyncioTestCase):
@@ -3399,7 +3339,7 @@ class TaskSixSchedulerTests(unittest.IsolatedAsyncioTestCase):
             "waiting-two": self.create_media("waiting-two"),
         }
         sidecars = []
-        for name, (_render_video, edit_video, _wav_path) in media.items():
+        for _name, (_render_video, edit_video, _wav_path) in media.items():
             sidecars.append(self.write_recovery_sidecar(edit_video))
         align_started = threading.Event()
         align_release = threading.Event()

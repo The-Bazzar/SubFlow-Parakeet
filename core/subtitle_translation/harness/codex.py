@@ -6,8 +6,9 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import (
     ALL_KNOWN_HARNESS_EFFORTS,
@@ -31,7 +32,6 @@ from .adapter import (
     save_harness_session_state,
 )
 from .display import HarnessStreamDisplay
-
 
 VALID_CODEX_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 VALID_CODEX_SANDBOX_MODES = frozenset({"workspace-write", "danger-full-access"})
@@ -241,10 +241,9 @@ class CodexStreamConsumer:
             if self.display is not None:
                 self._ensure_started()
                 self.display.on_tool_finished("codex_policy", {}, state="ERROR", error_message=line)
-        elif "rejected(" in lower:
-            if self.display is not None:
-                self._ensure_started()
-                self.display.on_tool_finished("codex_exec", {}, state="ERROR", error_message=line)
+        elif "rejected(" in lower and self.display is not None:
+            self._ensure_started()
+            self.display.on_tool_finished("codex_exec", {}, state="ERROR", error_message=line)
 
     def feed_line(self, raw_line: str) -> None:
         line = (raw_line or "").strip()

@@ -171,9 +171,7 @@ def _is_excluded_from_windows_user_zip(rel: str) -> bool:
         return True
     if any(rel.startswith(prefix) for prefix in WINDOWS_USER_ZIP_EXCLUDED_PREFIXES):
         return True
-    if rel.startswith("scripts/") and rel.endswith(".sh"):
-        return True
-    return False
+    return bool(rel.startswith("scripts/") and rel.endswith(".sh"))
 
 
 def _zip_directory(

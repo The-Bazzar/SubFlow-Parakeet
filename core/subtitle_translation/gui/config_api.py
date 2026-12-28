@@ -41,7 +41,6 @@ from .env_schema import (
 )
 from .model_discovery import fetch_provider_models
 
-
 __all__ = [
     "BOOLEAN_KEYS",
     "CONFIG_FILES",

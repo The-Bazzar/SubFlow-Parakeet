@@ -15,9 +15,8 @@ class AtomicWriteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "artifact.txt"
             path.write_text("old\n", encoding="utf-8")
-            with patch("subtitle_translation.artifacts.os.replace", side_effect=OSError("locked")):
-                with self.assertRaises(OSError):
-                    atomic_write_text(path, "new\n")
+            with patch("subtitle_translation.artifacts.os.replace", side_effect=OSError("locked")), self.assertRaises(OSError):
+                atomic_write_text(path, "new\n")
             self.assertEqual(path.read_text(encoding="utf-8"), "old\n")
             self.assertEqual([item.name for item in Path(directory).iterdir()], ["artifact.txt"])
 
@@ -41,9 +40,8 @@ class AtomicWriteTests(unittest.TestCase):
     def test_failed_replace_does_not_create_new_json_target(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "artifact.json"
-            with patch("subtitle_translation.artifacts.os.replace", side_effect=OSError("locked")):
-                with self.assertRaises(OSError):
-                    atomic_write_json(path, {"key": "value"})
+            with patch("subtitle_translation.artifacts.os.replace", side_effect=OSError("locked")), self.assertRaises(OSError):
+                atomic_write_json(path, {"key": "value"})
             self.assertFalse(path.exists())
             self.assertEqual(list(Path(directory).iterdir()), [])
 

@@ -5,10 +5,13 @@
     Skip frontend typecheck and Vitest unit tests before packaging.
 .PARAMETER NoBundle
     Compile only the portable release .exe without building the NSIS installer.
+.PARAMETER BundleRuntime
+    Stage a self-contained Python/uv runtime payload alongside the built package.
 #>
 param(
     [switch]$SkipTests,
-    [switch]$NoBundle
+    [switch]$NoBundle,
+    [switch]$BundleRuntime
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +71,15 @@ try {
         pnpm run typecheck
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         pnpm run test
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    if ($BundleRuntime) {
+        Write-Host ">>> Staging self-contained Python/uv runtime into Tauri bundle resources..." -ForegroundColor Cyan
+        $pyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+        if (-not (Test-Path $pyExe)) { $pyExe = "python" }
+        $resRoot = Join-Path $AppDir "src-tauri\resources"
+        & $pyExe (Join-Path $RepoRoot "scripts\stage_bundled_runtime.py") --output-dir $resRoot
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 

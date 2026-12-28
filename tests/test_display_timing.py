@@ -18,7 +18,6 @@ from subtitle_translation.display_timing import (
 )
 from subtitle_translation.gui import config_api
 
-
 SAMPLE_TEMPLATE = """[Script Info]
 Title: Test
 PlayResX: 1920

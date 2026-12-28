@@ -9,8 +9,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from .schema import AudioWindow, DEFAULT_WINDOW_MAX_SECONDS, DEFAULT_WINDOW_TARGET_SECONDS, HARD_WINDOW_MAX_SECONDS
-
+from .schema import DEFAULT_WINDOW_MAX_SECONDS, DEFAULT_WINDOW_TARGET_SECONDS, HARD_WINDOW_MAX_SECONDS, AudioWindow
 
 CANONICAL_SAMPLE_RATE = 16000
 FRAME_MS = 20
@@ -48,10 +47,7 @@ def _frame_rms_profile(wav_path: Path, frame_samples: int) -> list[float]:
             samples.frombytes(raw)
             if sys.byteorder != "little":
                 samples.byteswap()
-            if channels > 1:
-                mono = array.array("h", samples[::channels])
-            else:
-                mono = samples
+            mono = array.array("h", samples[::channels]) if channels > 1 else samples
             if leftover:
                 leftover.extend(mono)
                 mono = leftover

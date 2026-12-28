@@ -14,7 +14,6 @@ from typing import Any, Protocol
 from ..artifacts import atomic_write_json, read_json_object
 from ..config import ProjectConfig, canonical_harness_provider
 
-
 HARNESS_WHOLE_VERSION = "harness-whole-v1"
 HARNESS_SPLIT_VERSION = "harness-split-v1"
 HARNESS_REVIEW_POLICY = "harness-source-review-v1"
@@ -89,9 +88,8 @@ def sanitized_subprocess_env(
     for key, value in source.items():
         upper = key.upper()
         is_secret = upper in SENSITIVE_ENV_KEYS or upper.endswith("_API_KEY")
-        if is_secret:
-            if upper not in preserved or is_placeholder_api_key(value):
-                continue
+        if is_secret and (upper not in preserved or is_placeholder_api_key(value)):
+            continue
         cleaned[key] = value
     return cleaned
 
@@ -228,9 +226,11 @@ class HarnessAdapter(Protocol):
 
     def preflight(self, config: ProjectConfig) -> HarnessRuntimeInfo:
         """Verify executable and authentication before starting semantic work."""
+        ...
 
     def identity(self, config: ProjectConfig, runtime: HarnessRuntimeInfo | None = None) -> dict[str, Any]:
         """Return a stable, secret-free cache identity for this harness configuration."""
+        ...
 
     def run_job(
         self,
@@ -243,3 +243,4 @@ class HarnessAdapter(Protocol):
         admission_guard: Callable[[], None] | None = None,
     ) -> HarnessRunResult:
         """Execute a headless harness session inside job_dir."""
+        ...

@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import importlib.metadata
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from ...project_logging import log
 from ..audio import crop_wav_window, plan_audio_windows, plan_vad_rms_windows, read_wav_metadata
 from ..normalize import aggregate_subword_tokens_to_words, normalize_source_results_to_transcript
-from ..runtime import load_managed_provider_runtime
+from ..runtime import default_runtime_root, load_managed_provider_runtime
 from ..schema import AsrCapabilities, AsrSettings, AudioWindow, SourceResult
-from ..subprocess_worker import _detect_vad_regions, _try_load_onnx_vad
+from ..subprocess_worker import _detect_vad_regions, _try_load_onnx_vad, load_parakeet_onnx_model
 from . import SubprocessAsrClient
-
 
 PARAKEET_CAPABILITIES = AsrCapabilities(
     provider="parakeet",
@@ -62,7 +63,7 @@ def parse_onnx_asr_window_payload(
         if payload.get("runtime_version"):
             runtime_version = str(payload["runtime_version"])
     elif hasattr(payload, "text"):
-        raw_text = getattr(payload, "text")
+        raw_text = payload.text
         if not isinstance(raw_text, str):
             raise TypeError(f"onnx-asr result.text must be a string, got {type(raw_text).__name__}")
         text = raw_text
@@ -137,6 +138,9 @@ class ParakeetBackend:
         self._vad: Any = None
         self._client: SubprocessAsrClient | None = None
         self._runtime_version = ""
+        self.effective_device: str = settings.device
+        self.fallback_reason: str = ""
+        self.session_providers: dict[str, list[str]] = {}
         if not self._alignment_only:
             self._load()
 
@@ -163,66 +167,37 @@ class ParakeetBackend:
                 raise
             self._client = client
             self._runtime_version = str(response.get("runtime_version") or managed.package_version)
+            self.effective_device = str(response.get("effective_device") or self._settings.device)
+            self.fallback_reason = str(response.get("fallback_reason") or "")
+            raw_providers = response.get("session_providers")
+            self.session_providers = dict(raw_providers) if isinstance(raw_providers, dict) else {}
+            if self.fallback_reason:
+                log("WARNING", f"Parakeet ONNX: {self.fallback_reason}")
             return
 
-        try:
-            import onnx_asr
-        except ImportError as exc:
-            raise RuntimeError(
-                "Parakeet requires `onnx-asr`. Run `subtitle-translation setup-asr parakeet` "
-                "or install `onnx-asr[hub,cpu]` / `onnx-asr[hub,gpu]`."
-            ) from exc
-
-        providers: list[str] | None = None
-        try:
-            import onnxruntime as ort
-
-            if self._settings.device.startswith("cuda") and hasattr(ort, "preload_dlls"):
-                try:
-                    ort.preload_dlls()
-                except Exception:
-                    pass
-            available = list(ort.get_available_providers())
-            if self._settings.device.startswith("cuda") and "CUDAExecutionProvider" in available:
-                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-            elif self._settings.device == "cpu":
-                providers = ["CPUExecutionProvider"]
-        except ImportError:
-            providers = ["CPUExecutionProvider"] if self._settings.device == "cpu" else None
-
-        kwargs: dict[str, Any] = {}
-        if self._settings.parakeet_quantization:
-            kwargs["quantization"] = self._settings.parakeet_quantization
-        if providers:
-            kwargs["providers"] = providers
-
-        import inspect
         import re
-        import shutil
-        from ..runtime import default_runtime_root
 
-        accepts_path = "path" in inspect.signature(onnx_asr.load_model).parameters
         is_local_path = self._settings.model.startswith("./") or Path(self._settings.model).is_dir()
-        if accepts_path and is_local_path and not self._settings.model.startswith("./"):
-            self._model = onnx_asr.load_model(None, path=self._settings.model, **kwargs).with_timestamps()
-        elif accepts_path and not is_local_path:
+        local_dir: Path | None = None
+        if not is_local_path:
             safe = re.sub(
                 r"[^A-Za-z0-9._-]+",
                 "_",
                 f"{self._settings.model}__{self._settings.parakeet_quantization or 'default'}",
             ).strip("._") or "parakeet"
             local_dir = default_runtime_root() / "models" / "parakeet" / safe
-            local_dir.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                self._model = onnx_asr.load_model(self._settings.model, path=local_dir, **kwargs).with_timestamps()
-            except FileNotFoundError:
-                if local_dir.exists():
-                    shutil.rmtree(local_dir, ignore_errors=True)
-                    self._model = onnx_asr.load_model(self._settings.model, path=local_dir, **kwargs).with_timestamps()
-                else:
-                    raise
-        else:
-            self._model = onnx_asr.load_model(self._settings.model, **kwargs).with_timestamps()
+
+        loaded = load_parakeet_onnx_model(
+            self._settings.model,
+            device=self._settings.device,
+            quantization=self._settings.parakeet_quantization or None,
+            model_dir=local_dir,
+            warn_callback=lambda msg: log("WARNING", f"Parakeet ONNX: {msg}"),
+        )
+        self._model = loaded["model"]
+        self.effective_device = str(loaded["effective_device"])
+        self.fallback_reason = str(loaded["fallback_reason"])
+        self.session_providers = dict(loaded.get("session_providers") or {})
         try:
             self._runtime_version = importlib.metadata.version("onnx-asr")
         except importlib.metadata.PackageNotFoundError:
@@ -316,6 +291,9 @@ class ParakeetBackend:
         transcript["_asr_provider"] = "parakeet"
         transcript["_asr_backend"] = "onnx_asr"
         transcript["_asr_model"] = self._settings.model
+        transcript["_asr_device"] = self.effective_device
+        if self.fallback_reason:
+            transcript["_asr_device_fallback"] = self.fallback_reason
         transcript["_asr_native_word_timing"] = any(bool(s.get("words")) for s in transcript.get("segments", []))
         return transcript
 
@@ -332,10 +310,8 @@ class ParakeetBackend:
 
     def unload(self) -> None:
         if self._client is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._client.request({"op": "unload"})
-            except Exception:
-                pass
             self._client.close()
             self._client = None
         if self._model is not None or self._vad is not None:

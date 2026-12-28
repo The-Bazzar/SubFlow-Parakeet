@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { ExternalToolsCard } from "@/pages/settings/ExternalToolsCard";
 import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
 import { HarnessInstallWizard } from "@/pages/settings/HarnessInstallWizard";
+import { NativeCapabilitiesCard } from "@/pages/settings/NativeCapabilitiesCard";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -623,6 +624,9 @@ export function EnvironmentSection() {
 
       {/* External Professional Editors & Media Players */}
       <ExternalToolsCard />
+
+      {/* Native OS Capabilities (Keychain, Notifications, App Update Check) */}
+      <NativeCapabilitiesCard />
 
       {/* Media Tools Updater */}
       <section className="flex flex-col gap-2.5">

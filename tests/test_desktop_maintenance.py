@@ -21,7 +21,6 @@ from subtitle_translation.gui.maintenance import (
     redact_secrets,
     reset_ui_settings,
     run_desktop_cli,
-    run_self_check,
 )
 from subtitle_translation.gui.settings import (
     DEFAULT_WINDOW_HEIGHT,
@@ -192,12 +191,11 @@ class DesktopMaintenanceTests(unittest.TestCase):
 
     def test_collect_app_info_contains_expected_fields(self) -> None:
         project_dir = Path(__file__).resolve().parent.parent
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, _temp_app_env(Path(tmp)), clear=False):
-                info = collect_app_info(project_dir, project_dir)
-                self.assertEqual(info["project_dir"], str(project_dir.resolve()))
-                self.assertTrue(bool(info["version"]))
-                self.assertIn(info["version"], info["build_summary"])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, _temp_app_env(Path(tmp)), clear=False):
+            info = collect_app_info(project_dir, project_dir)
+            self.assertEqual(info["project_dir"], str(project_dir.resolve()))
+            self.assertTrue(bool(info["version"]))
+            self.assertIn(info["version"], info["build_summary"])
 
 
 if __name__ == "__main__":

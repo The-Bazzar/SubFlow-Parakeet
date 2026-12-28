@@ -73,7 +73,7 @@ _PROMPT_NAME_ALIASES = {
     "rus": "Russian",
 }
 
-_LANGCODES_ERRORS = (ValueError, TypeError, LookupError, langcodes.LanguageTagError)
+_LANGCODES_ERRORS = (ValueError, TypeError, LookupError, getattr(langcodes, "LanguageTagError", ValueError))
 
 
 def safe_lang_suffix(value: str, fallback: str) -> str:
@@ -150,7 +150,7 @@ def render_language_template(
     return text
 
 
-def render_prompt_template(text: str, ctx: "TranscriptContext") -> str:
+def render_prompt_template(text: str, ctx: TranscriptContext) -> str:
     return render_language_template(
         text,
         ctx.source_lang,

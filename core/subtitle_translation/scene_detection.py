@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+from typing import Any
 
 from subtitle_translation.artifacts import atomic_write_json, atomic_write_text, json_sha256, read_json_object
 from subtitle_translation.facade_compat import resolve_compat
@@ -329,7 +330,7 @@ def detect_project_scenes(ctx, video_path, options):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     duration_sec = get_media_duration(video_path, options.ffprobe_path)
-    scene_kwargs: dict[str, object] = {"executable": options.ffmpeg_path}
+    scene_kwargs: dict[str, Any] = {"executable": options.ffmpeg_path}
     if duration_sec > 0:
         scene_kwargs["duration_sec"] = duration_sec
     changes = get_scenes_fn(

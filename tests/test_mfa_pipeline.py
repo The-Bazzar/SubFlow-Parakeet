@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import translate_srt as t
+from fakes import FakeLLM
 from subtitle_translation import mfa_pipeline
 from subtitle_translation.config import ProjectConfig
-from fakes import FakeLLM
 
 
 def write_wav(path):
@@ -65,8 +65,7 @@ class MfaPipelineTests(unittest.TestCase):
         self.assertFalse(list((self.root / "work").rglob("audio.json")))
 
     def test_cli_mfa_flow_translates_before_alignment_and_does_not_repeat_glossary(self):
-        from subtitle_translation import windowed_mfa
-        from subtitle_translation import bilingual_translation
+        from subtitle_translation import bilingual_translation, windowed_mfa
         source = t.Transcript(str(self.root / "video.json"), "en", [t.TranscriptSegment(1, 0, 1, "Hello.", translation="Translated.")])
         t.save_transcript(source, source.path)
         template = self.root / "template.ass"

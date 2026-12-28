@@ -752,9 +752,35 @@ class HarnessIntegrationTests(unittest.TestCase):
             self.assertIsNone(adapter.calls[1][0])
             self.assertIsNone(adapter.calls[2][0])
             self.assertIn("ONLY Phase 1", adapter.calls[0][1])
+            self.assertIn("do NOT read `TASK.md`", adapter.calls[0][1])
+            self.assertIn("commit-review", adapter.calls[0][1])
             self.assertIn("--parts 1-2", adapter.calls[1][1])
-            self.assertIn("第二句译文", adapter.calls[2][1])  # Continuity tail from Part 2 injected into Batch 2!
+            self.assertIn("Do NOT read `TASK.md`", adapter.calls[1][1])
+            self.assertIn("input/raw_asr.json", adapter.calls[1][1])
+            self.assertIn("EN: Second line. -> 第二句译文", adapter.calls[2][1])  # Bilingual continuity tail!
             self.assertEqual([s.translation for s in outcome.imported.transcript.segments], ["第一句译文", "第二句译文", "第三句译文"])
+
+    def test_balanced_stage2_batch_planning_and_auto_threshold(self):
+        from subtitle_translation.harness.runner import (
+            DEFAULT_SESSION_BATCH_PARTS,
+            MIN_STAGED_SESSION_UNITS,
+            _plan_stage2_batches,
+            _should_use_staged_sessions,
+        )
+
+        self.assertEqual(DEFAULT_SESSION_BATCH_PARTS, 10)
+        self.assertEqual(MIN_STAGED_SESSION_UNITS, 120)
+
+        cfg = ProjectConfig(Path("."), {"HARNESS_STAGED_SESSIONS": "auto"})
+        self.assertFalse(_should_use_staged_sessions(cfg, 80))
+        self.assertTrue(_should_use_staged_sessions(cfg, 120))
+
+        parts_17 = [(i, f"out/subtitles_part_{i:03d}.json", f"work/sentences_part_{i:03d}.json") for i in range(1, 18)]
+        self.assertEqual([len(b) for b in _plan_stage2_batches(parts_17, 10)], [9, 8])
+        self.assertEqual([len(b) for b in _plan_stage2_batches(parts_17, 5)], [5, 4, 4, 4])
+        self.assertEqual([len(b) for b in _plan_stage2_batches(parts_17[:10], 10)], [10])
+        self.assertEqual([len(b) for b in _plan_stage2_batches(parts_17[:3], 2)], [2, 1])
+        self.assertEqual(_plan_stage2_batches([], 10), [[]])
 
 
 if __name__ == "__main__":

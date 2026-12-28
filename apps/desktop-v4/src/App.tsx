@@ -5,13 +5,14 @@ import { Toaster } from "sonner";
 import { GlobalDropVeil } from "@/components/shell/GlobalDropVeil";
 import { NavRail } from "@/components/shell/NavRail";
 import { QuitConfirmDialog } from "@/components/shell/QuitConfirmDialog";
+import { RuntimeBootstrapScreen } from "@/components/shell/RuntimeBootstrapScreen";
 import { TelemetryBar } from "@/components/shell/TelemetryBar";
 import { Titlebar } from "@/components/shell/Titlebar";
 import { UnsavedConfirmDialog } from "@/components/shell/UnsavedConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { evaluateOnboardingTrigger } from "@/lib/onboarding";
-import { getPlatform } from "@/lib/platform";
+import { getPlatform, type BootstrapProgress } from "@/lib/platform";
 import { invokeSettingsSaver } from "@/lib/settingsSaveBus";
 import type { NavTab } from "@/lib/types";
 import { DeckPage } from "@/pages/DeckPage";
@@ -108,7 +109,43 @@ export function App() {
   const [mountedCommand, setMountedCommand] = React.useState(false);
   const [mountedShortcuts, setMountedShortcuts] = React.useState(false);
   const [mountedOnboarding, setMountedOnboarding] = React.useState(false);
+  const [bootstrapProgress, setBootstrapProgress] = React.useState<BootstrapProgress | null>(null);
   const onboardingEvaluatedRef = React.useRef(false);
+  const sawBootstrapRef = React.useRef(false);
+
+  // Subscribe to first-run zero-Python runtime bootstrap events (only active on fresh installer machines)
+  React.useEffect(() => {
+    const plat = getPlatform();
+    const handleProg = (prog: BootstrapProgress) => {
+      if (prog.needsBootstrap) {
+        sawBootstrapRef.current = true;
+      }
+      setBootstrapProgress(prog);
+      if (prog.phase === "ready" && sawBootstrapRef.current && !useWorkbenchStore.getState().ready) {
+        sawBootstrapRef.current = false;
+        void useWorkbenchStore.getState().bootstrap();
+      }
+    };
+    const unlisten = plat.onBootstrapProgress?.(handleProg);
+    void plat.getBootstrapStatus?.().then(handleProg).catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  const handleRetryBootstrap = React.useCallback(async (proxyUrl?: string) => {
+    const plat = getPlatform();
+    if (!plat.retryBootstrap) {
+      window.location.reload();
+      return;
+    }
+    sawBootstrapRef.current = true;
+    await plat.retryBootstrap(proxyUrl);
+  }, []);
+
+  const showBootstrapScreen = Boolean(
+    !ready && bootstrapProgress && bootstrapProgress.needsBootstrap && bootstrapProgress.phase !== "ready"
+  );
 
   React.useEffect(() => {
     if (commandOpen) setMountedCommand(true);
@@ -281,7 +318,9 @@ export function App() {
         <div className="flex h-full w-full flex-col overflow-hidden bg-canvas text-ink">
           <Titlebar />
 
-          {bootError ? (
+          {showBootstrapScreen && bootstrapProgress ? (
+            <RuntimeBootstrapScreen progress={bootstrapProgress} onRetry={handleRetryBootstrap} />
+          ) : bootError ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
               <div className="flex size-12 items-center justify-center rounded-2xl bg-danger-soft text-danger">
                 <AlertCircle className="size-6" />

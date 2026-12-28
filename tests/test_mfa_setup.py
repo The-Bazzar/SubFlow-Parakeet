@@ -8,8 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from subtitle_translation import cli, mfa_setup
-from subtitle_translation import mfa_prefetch
+from subtitle_translation import cli, mfa_prefetch, mfa_setup
 from subtitle_translation.artifacts import atomic_write_json
 from subtitle_translation.mfa import vad_cache_fingerprint
 

@@ -5,10 +5,12 @@ on:
     branches:
       - main
       - master
+      - 'v5/**'
   pull_request:
     branches:
       - main
       - master
+      - 'v5/**'
   workflow_dispatch:
 
 concurrency:
@@ -22,8 +24,8 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
-  unittest:
-    name: CI (${{ matrix.os }})
+  python-suite:
+    name: Python & Quality Gates (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -46,10 +48,10 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install project dependencies (core + v4 desktop server + dev lint)
+      - name: Install project dependencies (core + desktop server + dev)
         run: uv sync --locked --inexact --extra desktop --extra dev
 
-      - name: Validate bash wrappers
+      - name: Validate bash scripts
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -69,17 +71,19 @@ jobs:
             }
           }
 
-      - name: Run AST code-health ratchet, doc path lint & ruff error gate
+      - name: Run AST ratchet, doc path lint, Ruff, Pyright & OpenAPI drift check
         run: |
           uv run python scripts/check_code_health.py
           uv run python scripts/check_agents_md.py
           uv run ruff check core scripts tests
+          uv run pyright
+          uv run python scripts/export_openapi.py --check
 
-      - name: Run unittest suite
-        run: uv run python -m unittest discover -s tests -q
+      - name: Run pytest suite
+        run: uv run pytest -q
 
   frontend-v4:
-    name: Desktop v4 Frontend Checks
+    name: Desktop Frontend Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -98,7 +102,7 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: apps/desktop-v4/pnpm-lock.yaml
 
-      - name: Install dependencies & verify v4 UI
+      - name: Install dependencies & verify desktop UI
         working-directory: apps/desktop-v4
         run: |
           pnpm install --frozen-lockfile
@@ -107,7 +111,7 @@ jobs:
           pnpm run build:renderer
 
   rust-tauri:
-    name: Desktop v4 Rust / Tauri Checks
+    name: Desktop Rust / Tauri Checks
     runs-on: windows-latest
     timeout-minutes: 25
     steps:

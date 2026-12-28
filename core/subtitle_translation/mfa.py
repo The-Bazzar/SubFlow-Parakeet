@@ -15,16 +15,16 @@ import tempfile
 import time
 import uuid
 import wave
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 from .artifacts import atomic_write_json, atomic_write_text, file_sha256, json_sha256, read_json_object, text_sha256
 from .config import _read_env_file
 from .parakeet_asr import windows_to_wsl_path, wsl_executable
 from .process import capture_command, child_environment, run_command
 from .project_logging import log
-
 
 MFA_PROFILE = "mfa-3.4-textgrid-v1"
 MFA_WSL_HF_PROFILE = "mfa-wsl-hf-g2p-v1"
@@ -230,7 +230,7 @@ class MfaRuntime:
     hf_model_revision: str = ""
 
     @classmethod
-    def for_wsl_hf(cls, values: Mapping[str, str] | None = None, *, fast: bool = False) -> "MfaRuntime":
+    def for_wsl_hf(cls, values: Mapping[str, str] | None = None, *, fast: bool = False) -> MfaRuntime:
         env = dict(os.environ if values is None else values)
         probe = probe_mfa_wsl_hf(env, fast=fast)
         if not probe.get("ok"):
@@ -278,7 +278,7 @@ class MfaRuntime:
         env: Mapping[str, str] | None = None,
         *,
         fast: bool = False,
-    ) -> "MfaRuntime":
+    ) -> MfaRuntime:
         merged_env: dict[str, str] = {}
         env_file = Path(directory) / ".env"
         if env_file.is_file():
@@ -318,7 +318,7 @@ class MfaRuntime:
         return runtime
 
     @classmethod
-    def from_file(cls, path: Path) -> "MfaRuntime":
+    def from_file(cls, path: Path) -> MfaRuntime:
         payload = read_json_object(path)
         if payload.get("schema_version") != 1:
             raise ValueError("unsupported ASR runtime schema")
@@ -447,9 +447,16 @@ def validate_alignment(payload: dict, text: str, duration: float, version: str, 
         if not isinstance(item, dict) or not isinstance(item.get("word"), str):
             raise ValueError("word_mapping_failed")
         word, start, end = item["word"], item.get("start"), item.get("end")
-        if (type(start) not in (float, int) or type(end) not in (float, int)
-                or not math.isfinite(start) or not math.isfinite(end)
-                or start < previous_end - 0.001 or not 0 <= start < end <= duration + 0.001):
+        if (
+            isinstance(start, bool)
+            or isinstance(end, bool)
+            or not isinstance(start, (float, int))
+            or not isinstance(end, (float, int))
+            or not math.isfinite(start)
+            or not math.isfinite(end)
+            or start < previous_end - 0.001
+            or not 0 <= start < end <= duration + 0.001
+        ):
             raise ValueError("invalid_timestamps")
         if not word.strip() or word.lower() in {"<unk>", "<eps>", "sil", "sp", "spn"}:
             raise ValueError("word_mapping_failed")
@@ -525,7 +532,7 @@ def _align_window_corpus_wsl_hf(
             raise ValueError("invalid MFA corpus output IDs")
         by_id = {row["id"]: row for row in rows}
         results = {}
-        for entry, snapshot in zip(entries, inputs):
+        for entry, snapshot in zip(entries, inputs, strict=False):
             row = by_id[entry["id"]]
             target_text = entry.get("lab_text") or entry["text"]
             try:
@@ -714,7 +721,7 @@ def align_window_corpus(entries: list[dict], runtime: MfaRuntime, work_root: Pat
             raise ValueError("invalid MFA corpus output IDs")
         by_id = {row["id"]: row for row in rows}
         results = {}
-        for entry, snapshot in zip(entries, inputs):
+        for entry, snapshot in zip(entries, inputs, strict=False):
             row = by_id[entry["id"]]
             target_text = entry.get("lab_text") or entry["text"]
             try:
@@ -766,7 +773,7 @@ def align_window_corpus(entries: list[dict], runtime: MfaRuntime, work_root: Pat
         environment["MFA_ROOT_DIR"] = str(execution_root / "mfa_root")
         corpus, aligned = execution_root / "corpus", execution_root / "aligned"
         corpus.mkdir()
-        for entry, snapshot in zip(entries, inputs):
+        for entry, snapshot in zip(entries, inputs, strict=False):
             if admission_guard:
                 admission_guard()
             shutil.copyfile(entry["audio"], corpus / f"{entry['id']}.wav")
@@ -775,6 +782,7 @@ def align_window_corpus(entries: list[dict], runtime: MfaRuntime, work_root: Pat
             atomic_write_text(corpus / f"{entry['id']}.lab", (entry.get("lab_text") or entry["text"]) + "\n")
         ids_path = root / "ids.json"
         atomic_write_json(ids_path, {"ids": ids})
+        assert runtime.dictionary is not None and runtime.acoustic_model is not None
         invoke([*runtime.command, "align", runtime.tool_path(corpus), runtime.tool_path(runtime.dictionary),
                 runtime.tool_path(runtime.acoustic_model), runtime.tool_path(aligned), "--num_jobs", "1",
                 "--temporary_directory", runtime.tool_path(execution_root / "align_temp"), "--clean"])

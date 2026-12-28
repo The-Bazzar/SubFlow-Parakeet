@@ -56,7 +56,7 @@
   - Virtualized bilingual cue table supports inline editing of both **target translation** and **cleaned display English (`display_en`)**, real-time QC badges (duration, CPS speed, overlap, missing target, cleaned English), and scoped Find & Replace (`Ctrl+H` with batch undo);
   - Exported `.ass` files automatically embed `[Aegisub Project Garbage]` referencing the companion video/audio for one-click **Aegisub / Subtitle Edit / external player (mpv, PotPlayer, VLC, or system default)** handoff with clickable timecode jump;
   - Automatic external `.ass` modification detection warns before overwriting Aegisub edits and allows burning the externally refined `.ass` directly.
-- **Lightweight Tauri 2 desktop shell**: 12–14 MB WebView2 binary with dual-source typography (bundled OFL presets + local OS fonts), command palette (`Ctrl+K`), two-pane Settings with `Ctrl+F` global `.env` search, CodeMirror 6 split editing, and live ASS Style Studio.
+- **Zero-Python installer & native Tauri 2 shell**: Self-contained Windows NSIS installer (~28 MB) bundles core code and `uv.exe` for graphical first-run Python 3.13 bootstrapping (with inline proxy retry); backed by Rust-native project scanning, OS keychain storage, desktop notifications, release update checks, guided multi-format export (VTT/SRT/TXT/Markdown), command palette (`Ctrl+K`), and live ASS Style Studio.
 - **Hardware auto-detection & batch scheduling**: Automatically detects CUDA 12.1–12.8 / Apple MPS / CPU / NVENC; `batch` scales concurrency to host cores with checkpoint resume and clean process-tree teardown.
 
 ---
@@ -73,16 +73,12 @@ Clone https://github.com/The-Bazzar/SubFlow-Parakeet, read llms.txt and skills/s
 
 The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) covering installation decisions, CLI contracts, and troubleshooting playbooks.
 
-### Windows Release
+### Windows Release (Recommended: Zero-Python Out-of-the-Box Installer)
 
-Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built desktop installers currently target **Windows**; Linux / macOS can run the CLI natively or launch the desktop workbench from source via `scripts/dev_v4.sh`)*:
+Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built installers target **Windows**, with macOS / Linux build pipelines via `scripts/build_v4_tauri.sh` and `scripts/dev_v4.sh`)*:
 
-1. **Initialize runtime**: Extract `SubFlow-Parakeet-v*-windows.zip` into a permanent folder (e.g. `D:\Tools\SubFlow-Parakeet` — **do not delete it after installation**, as the desktop app uses its `.venv`), make sure PowerShell 7 is installed (`winget install Microsoft.PowerShell`), and run `install.bat` once.
-2. **Launch desktop workbench (pick one)**:
-   - `SubFlow-Parakeet-*-x64-setup.exe` (~12 MB): standard per-user Windows installer with Desktop/Start Menu shortcuts, uninstall entry, and automatic WebView2 bootstrapper.
-   - `SubFlowParakeet-v4.exe` (~14 MB): single-file portable executable.
-
-On first launch, a **3-step onboarding wizard** guides you to choose a workspace directory, enter an LLM API key with one-click connectivity testing (or switch to **AI Harness**), and verify ASR readiness.
+- **Option A (Recommended, Zero Setup)**: Run `SubFlow-Parakeet-5.0.0-x64-setup.exe` (~28 MB, per-user install, bundles core package + `uv.exe`). On first launch, a graphical bootstrap screen automatically provisions an isolated Python 3.13 environment under `%LOCALAPPDATA%` (with inline proxy retry and zero terminal windows), then opens the **3-step onboarding wizard**.
+- **Option B (Portable / Existing `.venv`)**: Extract `SubFlow-Parakeet-v*-windows.zip`, run `install.bat` once, and launch `SubFlowParakeet-v4.exe`.
 
 ### Minimal `.env` Quick Start (3–5 Keys)
 
@@ -175,7 +171,7 @@ subtitle-translation proofread "video.beautified.json"                # Standalo
   </picture>
 </p>
 
-| Stage | Typical SRT Scripts | SubFlow Parakeet v4 |
+| Stage | Typical SRT Scripts | SubFlow Parakeet v5 |
 | --- | --- | --- |
 | **Source of Truth** | Plain-text SRT overwritten repeatedly; word timing lost | Structured `.json` single source of truth; raw ASR immutable |
 | **Speech Recognition** | Long clips fed straight to ASR; hallucinations & clipped words | Parakeet ONNX + VAD/RMS valley chunking; automatic CPU `int8` |

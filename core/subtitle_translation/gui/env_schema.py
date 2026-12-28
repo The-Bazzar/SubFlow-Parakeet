@@ -14,7 +14,6 @@ from ..artifacts import atomic_write_text
 from ..config import _read_env_file, _unquote_env_value
 from ..project_logging import validate_log_level
 
-
 BOOLEAN_KEYS = frozenset({
     "ASR_FALLBACK_WHISPERX",
     "PARAKEET_OFFLINE",
@@ -129,7 +128,7 @@ def is_placeholder_secret(value: str) -> bool:
 
 
 def _read_example_text(filename: str) -> str:
-    resource = importlib.resources.files("subtitle_translation").joinpath("examples", filename)
+    resource = importlib.resources.files("subtitle_translation").joinpath("examples").joinpath(filename)
     return resource.read_text(encoding="utf-8")
 
 
@@ -421,9 +420,8 @@ def validate_env_updates(updates: Mapping[str, str]) -> list[dict[str, str]]:
         elif key == "DSH_EFFORT":
             if trimmed.lower() not in {"none", "low", "medium", "high", "xhigh", "max"}:
                 errors.append({"key": key, "message": "必须留空或为 none / low / high / max"})
-        elif key == "HARNESS_EFFORT":
-            if trimmed.lower() not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
-                errors.append({"key": key, "message": "必须留空或为 none / minimal / low / medium / high / xhigh / max"})
+        elif key == "HARNESS_EFFORT" and trimmed.lower() not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+            errors.append({"key": key, "message": "必须留空或为 none / minimal / low / medium / high / xhigh / max"})
     return errors
 
 

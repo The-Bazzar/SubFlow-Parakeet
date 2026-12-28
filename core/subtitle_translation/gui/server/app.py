@@ -12,16 +12,17 @@ import secrets
 import socket
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from ... import __version__
-from . import routes_config, routes_jobs, routes_media, routes_system, routes_workspace
+from . import routes_config, routes_jobs, routes_media, routes_system, routes_workspace, schemas
 from .state import ServerState
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,11 @@ def create_app(state: ServerState) -> FastAPI:
             return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-SubFlow-Token"})
         return await call_next(request)
 
-    @app.get("/api/health")
+    @app.get("/api/health", response_model=schemas.HealthResponse)
     def liveness() -> dict[str, Any]:
         return {"ok": True, "version": __version__, "pid": os.getpid()}
 
-    @app.post("/api/lifecycle/shutdown")
+    @app.post("/api/lifecycle/shutdown", response_model=schemas.LifecycleShutdownResponse)
     def lifecycle_shutdown() -> dict[str, Any]:
         threading.Timer(0.02, state.request_server_exit).start()
         return {"ok": True, "shutting_down": True}

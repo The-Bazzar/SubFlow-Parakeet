@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -28,7 +29,6 @@ from ..facade_compat import resolve_module_compat
 from ..process import capture_command
 from .config_files import list_config_files
 from .env_schema import _read_example_text, is_placeholder_secret
-
 
 _CONFIG_API_MODULE = "subtitle_translation.gui.config_api"
 
@@ -453,9 +453,7 @@ def inspect_environment(
                 elif "gpu" in fname:
                     result["gpu"] = {"ok": False, "path": None, "version": None, "detail": str(exc), "hevc_nvenc": False}
             if on_partial is not None:
-                try:
+                with contextlib.suppress(Exception):
                     on_partial(dict(result))
-                except Exception:
-                    pass
 
     return result

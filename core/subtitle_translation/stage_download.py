@@ -22,7 +22,6 @@ from .stage_common import (
     _run_failed,
 )
 
-
 _STAGES_MODULE = "subtitle_translation.stages"
 _ORIG_CAPTURE_COMMAND = capture_command
 _ORIG_RUN_COMMAND = run_command
@@ -258,8 +257,8 @@ def _info_json_matches_url(info_path: Path, target_url: str, yt_id: str | None) 
 
     if yt_id:
         id_tokens = (
-            f'"id": "{yt_id}"'.encode("utf-8"),
-            f'"id":"{yt_id}"'.encode("utf-8"),
+            f'"id": "{yt_id}"'.encode(),
+            f'"id":"{yt_id}"'.encode(),
         )
         if not any(tok in head for tok in id_tokens):
             return False

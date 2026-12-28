@@ -8,10 +8,6 @@ from subtitle_translation.process import CommandResult
 from subtitle_translation.stages import burn_video, escape_ffmpeg_filter_path
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "scripts"
-
-
 class BurnStageTests(unittest.TestCase):
     def test_escape_ffmpeg_filter_path_handles_apostrophe_brackets_and_drive(self):
         escaped = escape_ffmpeg_filter_path(r"F:\Movies\It's a [Test]\clip's.ass")
@@ -47,14 +43,6 @@ class BurnStageTests(unittest.TestCase):
             self.assertIn("-movflags", seen[1])
             vf = seen[0][seen[0].index("-vf") + 1]
             self.assertIn(r"it'\\\''s \[sub\].ass", vf)
-
-    def test_wrappers_forward_only_project_arguments(self):
-        for name in ("ffmpeg-burn", "mpv-burn"):
-            for suffix in ("ps1", "sh"):
-                content = (SCRIPTS / f"{name}.{suffix}").read_text(encoding="utf-8")
-                with self.subTest(wrapper=f"{name}.{suffix}"):
-                    self.assertIn("burn", content)
-                    self.assertNotIn("--backend", content)
 
     def test_mpv_stage_builds_an_argument_vector(self):
         with tempfile.TemporaryDirectory() as directory:

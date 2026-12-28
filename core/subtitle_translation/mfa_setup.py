@@ -13,6 +13,7 @@ import urllib.request
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
 
 from .artifacts import atomic_write_json, file_sha256, read_json_object
 from .config import ProjectConfig
@@ -24,7 +25,6 @@ from .mfa import (
     windows_ascii_python_invocation,
 )
 from .process import capture_command, run_command
-
 
 MFA_VERSION = "3.4.3"
 MICROMAMBA_VERSION = "2.10.0"
@@ -109,7 +109,7 @@ class ToolHost:
                 raise ValueError("--distribution is only applicable to Windows/WSL")
             self.root = PurePosixPath(str(Path.home())) / ".local/share/subtitle-translation"
 
-    def path(self, value: str | PurePosixPath) -> Path:
+    def path(self, value: str | Path | PurePosixPath) -> Path:
         return wsl_host_path(str(value), self.distribution) if self.prefix else Path(str(value))
 
     def execution(self, command: list[str], env: dict | None = None) -> tuple[list[str], dict]:
@@ -154,7 +154,10 @@ def install_micromamba(destination: Path, *, windows: bool = False) -> None:
             member = archive.getmember("Library/bin/micromamba.exe" if windows else "bin/micromamba")
             if not member.isfile() or member.size > 100 * 1024 * 1024:
                 raise ValueError("invalid micromamba archive member")
-            with archive.extractfile(member) as source, open(executable_path, "wb") as target:
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise ValueError("invalid micromamba archive member")
+            with extracted as source, open(executable_path, "wb") as target:
                 shutil.copyfileobj(source, target)
         executable_path.chmod(0o755)
         os.replace(executable_path, destination)
@@ -296,7 +299,7 @@ def install_runtime(project_dir: Path, distribution: str = "") -> Path:
         "hf_home": str(hf_home), "vad_revision": vad["revision"], "vad_sha256": vad["files_sha256"],
     }
     destination = project_dir / "asr_runtime.json"
-    manifest = read_json_object(destination) if destination.exists() else {"schema_version": 1}
+    manifest: dict[str, Any] = read_json_object(destination) if destination.exists() else {"schema_version": 1}
     if manifest.get("schema_version") != 1:
         raise ValueError("cannot overwrite an unsupported ASR runtime manifest")
     manifest["mfa"] = config

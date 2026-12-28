@@ -130,6 +130,7 @@ interface WorkbenchState {
 let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsHasConnectedOnce = false;
+let bootstrapInFlight = false;
 const pendingLogBatches = new Map<string, LogLine[]>();
 let pendingLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
 const ENV_SETUP_COMMANDS = new Set(["setup-asr", "setup-mfa", "init"]);
@@ -146,7 +147,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   api: null,
   ready: false,
   bootError: null,
-  appVersion: "4.2.0",
+  appVersion: "5.0.0",
   wsConnected: false,
 
   activeTab: "deck",
@@ -189,12 +190,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingCfgFileKey: "",
 
   async bootstrap() {
-    if (get().api) return;
+    if (get().api || bootstrapInFlight) return;
+    bootstrapInFlight = true;
+    if (get().bootError) set({ bootError: null });
     try {
       const platform = getPlatform();
       const cfg = await platform.getBackendConfig();
       const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
-      set({ api, appVersion: cfg.version || "4.2.0" });
+      set({ api, appVersion: cfg.version || "5.0.0" });
 
       // Phase 1 (Critical path): only fetch tiny local settings, jobs & cached health so first paint is instant
       const [settings, jobsRes, healthRes] = await Promise.all([
@@ -220,9 +223,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         fontsLoading: true,
       });
 
-      // Phase 2 (Non-blocking background hydration): projects scan, OS fonts, external tools, logs
-      void api
-        .listProjects(true)
+      // Phase 2 (Non-blocking background hydration): projects scan (prefer native Rust IPC), OS fonts, external tools, logs
+      const scanProjectsFast = async () => {
+        if (platform.scanWorkspaceProjects && settings.workspace_dir) {
+          try {
+            return await platform.scanWorkspaceProjects(settings.workspace_dir, true);
+          } catch {
+            // Fall back to Python HTTP scanner below
+          }
+        }
+        return await api.listProjects(true);
+      };
+      void scanProjectsFast()
         .then((projRes) => {
           set({ projects: projRes.projects || [], projectsLoading: false });
         })
@@ -414,6 +426,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               const job = rawJob as JobRecord | undefined;
               const jid = String(msg.job_id || job?.id || "");
               if (job && jid) {
+                const prevStatus = get().jobs.find((j) => j.id === jid)?.status;
                 set((s) => {
                   const exists = s.jobs.some((j) => j.id === jid);
                   const jobs = exists ? s.jobs.map((j) => (j.id === jid ? job : j)) : [job, ...s.jobs];
@@ -433,6 +446,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     selectedJobId: selectedStillExists ? s.selectedJobId : jid,
                   };
                 });
+                const wasActive = prevStatus === "running" || prevStatus === "stopping";
+                if (wasActive && (job.status === "succeeded" || job.status === "failed")) {
+                  const title = job.status === "succeeded" ? "任务已完成 · SubFlow Parakeet" : "任务执行失败 · SubFlow Parakeet";
+                  const body = job.status === "succeeded"
+                    ? `${job.command}：${job.summary || job.id}`
+                    : `${job.command} 失败：${job.error || job.summary || job.id}`;
+                  void getPlatform().sendNativeNotification?.(title, body);
+                }
                 if (job.status === "succeeded") {
                   if (ENV_SETUP_COMMANDS.has(job.command)) {
                     void get().refreshHealth();
@@ -487,6 +508,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     } catch (err) {
       set({ bootError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      bootstrapInFlight = false;
     }
   },
 
@@ -742,9 +765,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   async refreshProjects() {
     const api = get().api;
-    if (!api) return;
+    const wsDir = get().settings?.workspace_dir;
+    const platform = getPlatform();
+    if (!api && !platform.scanWorkspaceProjects) return;
     set({ projectsLoading: true });
     try {
+      if (platform.scanWorkspaceProjects && wsDir) {
+        try {
+          const nativeRes = await platform.scanWorkspaceProjects(wsDir, true);
+          set({ projects: nativeRes.projects || [], projectsLoading: false });
+          return;
+        } catch {
+          // Fall back to HTTP scanner
+        }
+      }
+      if (!api) {
+        set({ projectsLoading: false });
+        return;
+      }
       const res = await api.listProjects(true);
       set({ projects: res.projects || [], projectsLoading: false });
     } catch {

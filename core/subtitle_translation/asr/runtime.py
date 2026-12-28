@@ -10,9 +10,10 @@ import platform
 import shutil
 import sys
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from ..artifacts import atomic_write_json, read_json_object
 from ..config import ProjectConfig
@@ -20,7 +21,6 @@ from ..hardware import detect_hardware_profile
 from ..mfa import isolated_python_environment
 from ..process import capture_command, run_command
 from .schema import AsrSettings, normalize_asr_provider
-
 
 MANAGED_ASR_PROVIDERS = ("parakeet", "qwen_asr")
 ASR_RUNTIME_SCHEMA_VERSION = 1
@@ -265,10 +265,13 @@ def install_provider_runtime(
     package_version = _probe_package_version(python_exe, PROVIDER_PACKAGES[normalized])
 
     destination = project_dir / "asr_runtime.json"
-    manifest = read_json_object(destination) if destination.exists() else {"schema_version": ASR_RUNTIME_SCHEMA_VERSION}
+    manifest: dict[str, Any] = (
+        read_json_object(destination) if destination.exists() else {"schema_version": ASR_RUNTIME_SCHEMA_VERSION}
+    )
     if manifest.get("schema_version") != ASR_RUNTIME_SCHEMA_VERSION:
         raise ValueError("cannot overwrite an unsupported asr_runtime.json manifest")
-    providers_section = dict(manifest.get("providers") or {})
+    raw_providers = manifest.get("providers")
+    providers_section: dict[str, Any] = dict(raw_providers) if isinstance(raw_providers, dict) else {}
     providers_section[normalized] = {
         "profile": PROVIDER_PROFILES[normalized],
         "python_command": [str(python_exe.resolve())],

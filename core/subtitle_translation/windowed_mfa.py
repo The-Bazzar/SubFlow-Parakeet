@@ -34,7 +34,6 @@ from .source_review import compose_adopted_text
 from .subtitle_export import has_subtitle_text, load_transcript
 from .transcript_models import SplitEvent, Transcript, TranscriptSegment, TranscriptWord
 
-
 POLICY = "post-translation-windowed-mfa-v2"
 MAX_WINDOW_SECONDS = 60.0
 MAX_WINDOW_UNITS = 24
@@ -134,7 +133,7 @@ def load_text_checkpoint(source, review, ctx, force=False):
                     and all((a.index, a.text, round(a.start, 3), round(a.end, 3), a.source_range, a.source_refs, a.segment_timing)
                             == (b.index, b.text, round(b.start, 3), round(b.end, 3), b.source_range, b.source_refs, b.segment_timing)
                             and not a.words and (source_events_are_valid(a) or not a.split_events)
-                            for a, b in zip(cached.segments, fresh.segments))):
+                            for a, b in zip(cached.segments, fresh.segments, strict=False))):
                 return cached, path
         except (OSError, ValueError, TypeError, KeyError, SystemExit):
             # Invalid checkpoints are rebuilt from the immutable adopted text.
@@ -522,7 +521,7 @@ def _decode_window_alignment(
                 )
                 used_expanded = False
             if (any(w["end"] - w["start"] > MAX_WORD_SECONDS for w in words)
-                    or any(y["start"] - x["end"] > MAX_WORD_GAP for x, y in zip(words, words[1:]))):
+                    or any(y["start"] - x["end"] > MAX_WORD_GAP for x, y in zip(words, words[1:], strict=False))):
                 raise ValueError("abnormal_window_timing")
             if used_expanded and atom_plan:
                 mapped = map_expanded_mfa_words(text, words, atom_plan, tokenize)
@@ -672,7 +671,7 @@ def align_events(
                     event_times.append((selected[0]["start"], selected[-1]["end"]))
             if valid:
                 coarse_bounds = [segment.start, segment.end]
-                for event, (start, end) in zip(segment.split_events, event_times):
+                for event, (start, end) in zip(segment.split_events, event_times, strict=False):
                     r_start = round(float(start), 3)
                     r_end = max(r_start, round(float(end), 3))
                     event.start, event.end = r_start, r_end
@@ -689,7 +688,7 @@ def align_events(
             if asr_projection is not None:
                 fb_words, fb_event_times = asr_projection
                 coarse_bounds = [segment.start, segment.end]
-                for event, (start, end) in zip(segment.split_events, fb_event_times):
+                for event, (start, end) in zip(segment.split_events, fb_event_times, strict=False):
                     r_start = round(float(start), 3)
                     r_end = max(r_start, round(float(end), 3))
                     event.start, event.end = r_start, r_end

@@ -12,7 +12,6 @@ from ..artifacts import atomic_write_json, atomic_write_text, read_json_object
 from ..model_context import configured_limit
 from .env_schema import _read_example_text
 
-
 CONFIG_FILES: dict[str, dict[str, Any]] = {
     "providers": {
         "filename": "providers.json",

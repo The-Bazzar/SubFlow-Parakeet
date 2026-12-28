@@ -1,6 +1,6 @@
 ---
 name: subflow-parakeet
-description: Install, configure, operate, and troubleshoot SubFlow Parakeet (video subtitle automation pipeline and v4 Tauri 2 desktop workbench). Use when a user asks to set up SubFlow Parakeet, generate bilingual subtitles for YouTube/Bilibili/local videos, batch-process videos, adjust ASS styles, or diagnose ASR/MFA/yt-dlp/FFmpeg issues.
+description: Install, configure, operate, and troubleshoot SubFlow Parakeet (video subtitle automation pipeline and v5 Tauri 2 desktop workbench). Use when a user asks to set up SubFlow Parakeet, generate bilingual subtitles for YouTube/Bilibili/local videos, batch-process videos, adjust ASS styles, or diagnose ASR/MFA/yt-dlp/FFmpeg issues.
 ---
 
 # SubFlow Parakeet Agent Skill
@@ -71,10 +71,10 @@ Always run media commands from the user's chosen **output/workspace directory** 
   ```bash
   subtitle-translation proofread "<video>.beautified.json"
   ```
-- **Desktop Workbench (v4 Tauri 2)**:
-  - Windows prebuilt binary: run `dist/SubFlowParakeet-v4.exe` (or installed shortcut).
-  - Source dev launch: `.\scripts\dev_v4.ps1` (Tauri 2 + Vite HMR).
-  - Build Windows EXE + NSIS installer: `.\scripts\build_v4_tauri.ps1`.
+- **Desktop Workbench (v5 Tauri 2)**:
+  - Zero-Python Windows installer: run `SubFlow-Parakeet-*-x64-setup.exe` (bundles `uv.exe` and auto-provisions Python 3.13 graphically on first run).
+  - Source dev launch: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
+  - Build self-contained Windows EXE + NSIS installer: `.\scripts\build_v4_tauri.ps1 -BundleRuntime`.
 
 ## 4. Troubleshooting Checklist
 

@@ -11,9 +11,10 @@ import os
 import platform
 import re
 import shutil
+import site
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -177,10 +178,12 @@ def _detect_ram_gb(os_name: str) -> float:
         return 0.0
 
     try:
-        pages = os.sysconf("SC_PHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        if isinstance(pages, int) and isinstance(page_size, int) and pages > 0:
-            return round((pages * page_size) / (1024**3), 1)
+        sysconf = getattr(os, "sysconf", None)
+        if callable(sysconf):
+            pages = sysconf("SC_PHYS_PAGES")
+            page_size = sysconf("SC_PAGE_SIZE")
+            if isinstance(pages, int) and isinstance(page_size, int) and pages > 0:
+                return round((pages * page_size) / (1024**3), 1)
     except (AttributeError, OSError, ValueError) as exc:
         logger.debug("POSIX RAM lookup skipped: %s", exc)
     return 0.0
@@ -366,6 +369,53 @@ def _has_env_secret_or_harness(project_dir: Path) -> tuple[bool, str]:
     return False, "尚未配置 LLM API Key（请在 providers.json 填入密钥或改用 AI Harness）"
 
 
+def find_windows_cudnn9_dll(
+    *,
+    parakeet_venv_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    include_current_python: bool | None = None,
+) -> Path | None:
+    """Locate `cudnn64_9.dll` across managed Parakeet venv, active Python, CUDA/CUDNN env vars, or PATH."""
+    environ = os.environ if env is None else env
+    candidates: list[Path] = []
+    search_current_python = (parakeet_venv_dir is None) if include_current_python is None else include_current_python
+
+    if parakeet_venv_dir:
+        venv = Path(parakeet_venv_dir)
+        candidates.append(venv / "Lib" / "site-packages" / "nvidia" / "cudnn" / "bin" / "cudnn64_9.dll")
+        candidates.append(venv / "Lib" / "site-packages" / "torch" / "lib" / "cudnn64_9.dll")
+    else:
+        local_app_data = environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            default_venv = Path(local_app_data) / "subtitle-translation" / "asr-parakeet"
+            candidates.append(default_venv / "Lib" / "site-packages" / "nvidia" / "cudnn" / "bin" / "cudnn64_9.dll")
+            candidates.append(default_venv / "Lib" / "site-packages" / "torch" / "lib" / "cudnn64_9.dll")
+
+    if search_current_python:
+        site_roots: list[Path] = [Path(sys.prefix) / "Lib" / "site-packages"]
+        try:
+            for sp in site.getsitepackages():
+                site_roots.append(Path(sp))
+        except (AttributeError, OSError):
+            pass
+        for root in site_roots:
+            candidates.append(root / "nvidia" / "cudnn" / "bin" / "cudnn64_9.dll")
+            candidates.append(root / "torch" / "lib" / "cudnn64_9.dll")
+
+    for env_key in ("CUDNN_PATH", "CUDA_PATH"):
+        raw = str(environ.get(env_key, "") or "").strip()
+        if raw:
+            candidates.append(Path(raw) / "bin" / "cudnn64_9.dll")
+
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+
+    path_env = environ.get("PATH")
+    found = shutil.which("cudnn64_9.dll", path=path_env) if path_env else None
+    return Path(found) if found else None
+
+
 def run_doctor(project_dir: Path, workspace_dir: Path | None = None) -> dict[str, Any]:
     """Run an end-to-end device, toolchain, ASR, and config readiness inspection."""
     resolved_project = Path(project_dir).expanduser().resolve()
@@ -402,12 +452,18 @@ def run_doctor(project_dir: Path, workspace_dir: Path | None = None) -> dict[str
 
     # ASR runtime readiness
     parakeet_ready = importlib.util.find_spec("onnx_asr") is not None
+    parakeet_venv_dir: str | None = None
     asr_manifest = resolved_project / "asr_runtime.json"
-    if not parakeet_ready and asr_manifest.is_file():
+    if asr_manifest.is_file():
         try:
             manifest = json.loads(asr_manifest.read_text(encoding="utf-8"))
             if isinstance(manifest, dict) and isinstance(manifest.get("providers"), dict):
-                parakeet_ready = "parakeet" in manifest["providers"]
+                pk_entry = manifest["providers"].get("parakeet")
+                if isinstance(pk_entry, dict):
+                    parakeet_ready = True
+                    raw_venv = pk_entry.get("venv_dir")
+                    if isinstance(raw_venv, str) and raw_venv.strip():
+                        parakeet_venv_dir = raw_venv.strip()
         except (OSError, ValueError) as exc:
             logger.debug("Read asr_runtime.json skipped in doctor: %s", exc)
     whisperx_ready = importlib.util.find_spec("whisperx") is not None
@@ -422,6 +478,18 @@ def run_doctor(project_dir: Path, workspace_dir: Path | None = None) -> dict[str
         "status": "ok" if asr_parts else "warn",
         "detail": " + ".join(asr_parts) if asr_parts else "尚未安装语音识别引擎（运行 `subtitle-translation setup-asr parakeet`）",
     })
+    if hw.os_name == "windows" and hw.onnx_accelerator == "cuda" and parakeet_ready:
+        cudnn_dll = find_windows_cudnn9_dll(parakeet_venv_dir=parakeet_venv_dir)
+        checks.append({
+            "name": "parakeet_gpu",
+            "ok": cudnn_dll is not None,
+            "status": "ok" if cudnn_dll is not None else "warn",
+            "detail": (
+                f"Parakeet ONNX CUDA / cuDNN 9 就绪 ({cudnn_dll})"
+                if cudnn_dll is not None
+                else "未检测到 cudnn64_9.dll，Parakeet ONNX GPU 可能静默退回 CPU（建议运行 `subtitle-translation setup-asr parakeet --device cuda` 或安装 cuDNN 9）"
+            ),
+        })
 
     sem_ok, sem_detail = _has_env_secret_or_harness(resolved_project)
     checks.append({
@@ -469,6 +537,62 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_doctor_rich(report: dict[str, Any], *, console: Any = None) -> None:
+    """Render a colorized Rich Panel + Table summary for `subtitle-translation doctor`."""
+    try:
+        from rich import box
+        from rich.console import Console
+        from rich.markup import escape
+        from rich.panel import Panel
+        from rich.table import Table
+    except ImportError:
+        print(format_doctor_report(report), flush=True)
+        return
+
+    out = console if console is not None else Console()
+    hw = report.get("hardware") or {}
+    version = report.get("version", __version__)
+    summary_lines = [
+        f"[bold]Device :[/bold] {escape(str(hw.get('os_name', '?')))} / {escape(str(hw.get('arch', '?')))} · {escape(str(hw.get('summary', 'unknown')))}",
+        (
+            f"[bold]Backend:[/bold] torch=[cyan]{escape(str(hw.get('torch_backend', 'cpu')))}[/cyan] · "
+            f"onnx=[cyan]{escape(str(hw.get('onnx_accelerator', 'cpu')))}[/cyan] · "
+            f"profile=[magenta]{escape(str(hw.get('recommended_profile', 'recommended')))}[/magenta]"
+        ),
+        f"[bold]Storage:[/bold] {report.get('disk_free_gb', 0)} GB free  [dim]({escape(str(report.get('project_dir', '')))})[/dim]",
+    ]
+    border_style = "green" if report.get("ok") else "yellow"
+    out.print(
+        Panel(
+            "\n".join(summary_lines),
+            title=f"[bold]SubFlow Parakeet Doctor[/bold] [dim](v{escape(str(version))})[/dim]",
+            border_style=border_style,
+            box=box.ROUNDED,
+            expand=False,
+        )
+    )
+
+    table = Table(box=box.SIMPLE_HEAVY, show_header=True, header_style="bold dim")
+    table.add_column("Status", width=8, no_wrap=True)
+    table.add_column("Component", min_width=12, style="bold")
+    table.add_column("Details")
+
+    style_map = {
+        "ok": ("[bold green]OK[/bold green]", "green"),
+        "warn": ("[bold yellow]WARN[/bold yellow]", "yellow"),
+        "optional_missing": ("[cyan]OPT[/cyan]", "dim"),
+        "missing": ("[bold red]MISS[/bold red]", "red"),
+        "error": ("[bold red]FAIL[/bold red]", "red"),
+    }
+    for item in report.get("checks") or []:
+        status = str(item.get("status") or "")
+        badge, detail_style = style_map.get(status, ("[blue]INFO[/blue]", ""))
+        detail = escape(str(item.get("detail") or ""))
+        rendered_detail = f"[{detail_style}]{detail}[/{detail_style}]" if detail_style else detail
+        table.add_row(badge, escape(str(item.get("name") or "")), rendered_detail)
+    out.print(table)
+
+
 def main_doctor(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="subtitle-translation doctor",
@@ -508,19 +632,21 @@ def main_doctor(argv: Sequence[str] | None = None) -> int:
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     else:
-        print(format_doctor_report(report), flush=True)
+        render_doctor_rich(report)
     return 0 if report.get("ok") else 1
 
 
 __all__ = [
     "HardwareProfile",
     "detect_hardware_profile",
+    "find_windows_cudnn9_dll",
     "format_doctor_report",
     "main_doctor",
     "normalize_arch",
     "normalize_os_name",
     "parse_cuda_version",
     "recommended_env_defaults",
+    "render_doctor_rich",
     "run_doctor",
     "select_torch_backend",
 ]

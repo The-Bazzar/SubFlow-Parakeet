@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import importlib.resources
 import math
@@ -14,7 +15,6 @@ from typing import Any
 from ..artifacts import atomic_write_json, file_sha256, json_sha256, read_json_object
 from ..config import ProjectConfig
 from .project_scanner import ConflictError, _classify_project_dir
-
 
 _FAST_LANG_ALIASES = {
     "english": "en",
@@ -72,7 +72,7 @@ def parse_ass_styles(template_path: Path | None) -> dict[str, Any]:
         text = template_path.read_text(encoding="utf-8", errors="replace")
         source_path = str(template_path)
     else:
-        resource = importlib.resources.files("subtitle_translation").joinpath("examples", "template.ass.example")
+        resource = importlib.resources.files("subtitle_translation").joinpath("examples").joinpath("template.ass.example")
         text = resource.read_text(encoding="utf-8")
 
     play_res_x = 1920
@@ -87,22 +87,18 @@ def parse_ass_styles(template_path: Path | None) -> dict[str, Any]:
             in_styles = line.lower() == "[v4+ styles]"
             continue
         if line.lower().startswith("playresx:"):
-            try:
+            with contextlib.suppress(ValueError):
                 play_res_x = int(line.split(":", 1)[1].strip())
-            except ValueError:
-                pass
         elif line.lower().startswith("playresy:"):
-            try:
+            with contextlib.suppress(ValueError):
                 play_res_y = int(line.split(":", 1)[1].strip())
-            except ValueError:
-                pass
         elif in_styles and line.startswith("Format:"):
             format_fields = [part.strip() for part in line.split(":", 1)[1].split(",")]
         elif in_styles and line.startswith("Style:") and format_fields:
             parts = [part.strip() for part in line.split(":", 1)[1].split(",", len(format_fields) - 1)]
             if len(parts) != len(format_fields):
                 continue
-            row = dict(zip(format_fields, parts))
+            row = dict(zip(format_fields, parts, strict=False))
             name = row.get("Name", "")
             if not name:
                 continue
@@ -189,8 +185,10 @@ def _validate_completed_translation_fast(payload: dict[str, Any]) -> None:
         seg_start = row.get("start")
         seg_end = row.get("end")
         if (
-            type(seg_start) not in (int, float)
-            or type(seg_end) not in (int, float)
+            isinstance(seg_start, bool)
+            or isinstance(seg_end, bool)
+            or not isinstance(seg_start, (int, float))
+            or not isinstance(seg_end, (int, float))
             or not math.isfinite(seg_start)
             or not math.isfinite(seg_end)
             or row.get("timing_status") == "pending"
@@ -212,8 +210,10 @@ def _validate_completed_translation_fast(payload: dict[str, Any]) -> None:
             ev_start = event.get("start")
             ev_end = event.get("end")
             if (
-                type(ev_start) not in (int, float)
-                or type(ev_end) not in (int, float)
+                isinstance(ev_start, bool)
+                or isinstance(ev_end, bool)
+                or not isinstance(ev_start, (int, float))
+                or not isinstance(ev_end, (int, float))
                 or not math.isfinite(ev_start)
                 or not math.isfinite(ev_end)
             ):
@@ -261,10 +261,7 @@ def _find_primary_bilingual_ass(
     ass_files: list[str],
 ) -> Path | None:
     stem = subtitle_json.name
-    if stem.lower().endswith(".beautified.json"):
-        base = stem[: -len(".beautified.json")]
-    else:
-        base = subtitle_json.stem
+    base = stem[:-len(".beautified.json")] if stem.lower().endswith(".beautified.json") else subtitle_json.stem
     preferred_name = f"{base}.{source_lang}-{target_lang}.ass".lower()
     for raw in ass_files:
         p = Path(raw)
@@ -303,11 +300,13 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
     except ValueError:
         editable = False
         readonly_reason = "该字幕 JSON 尚未完成翻译或缺少完整双语事件结构，当前以只读模式预览"
-        stored = payload.get("subtitle_languages") if isinstance(payload.get("subtitle_languages"), dict) else {}
+        raw_stored = payload.get("subtitle_languages")
+        stored = raw_stored if isinstance(raw_stored, dict) else {}
         source_lang = str(stored.get("source") or payload.get("language") or config.get("SOURCE_LANG", "en"))
         target_lang = str(stored.get("target") or config.get("TARGET_LANG", "zh"))
 
-    raw_segments = payload.get("segments") if isinstance(payload.get("segments"), list) else []
+    raw_segments_val = payload.get("segments")
+    raw_segments = raw_segments_val if isinstance(raw_segments_val, list) else []
     segments_out: list[dict[str, Any]] = []
     stats = {"segments": 0, "events": 0, "fallback_count": 0, "coarse_count": 0, "proofread_count": 0}
 
@@ -316,7 +315,8 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
             continue
         seg_id = row.get("id", idx)
         split_status = str(row.get("split_status") or "")
-        seg_timing = row.get("segment_timing") if isinstance(row.get("segment_timing"), dict) else {}
+        raw_seg_timing = row.get("segment_timing")
+        seg_timing = raw_seg_timing if isinstance(raw_seg_timing, dict) else {}
         seg_quality = str(seg_timing.get("quality") or row.get("timing_status") or "")
         has_proofread = bool(row.get("proofread_key"))
         if has_proofread:
@@ -325,12 +325,14 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
             stats["fallback_count"] += 1
 
         events_out: list[dict[str, Any]] = []
-        raw_events = row.get("split_events") if isinstance(row.get("split_events"), list) else []
+        raw_events_val = row.get("split_events")
+        raw_events = raw_events_val if isinstance(raw_events_val, list) else []
         for ev_idx, ev in enumerate(raw_events):
             if not isinstance(ev, dict):
                 continue
             ev_timing_status = str(ev.get("timing_status") or "")
-            ev_timing = ev.get("timing") if isinstance(ev.get("timing"), dict) else {}
+            raw_ev_timing = ev.get("timing")
+            ev_timing = raw_ev_timing if isinstance(raw_ev_timing, dict) else {}
             ev_quality = str(ev_timing.get("quality") or ev_timing_status or seg_quality)
             is_coarse = ev_timing_status == "coarse" or ev_quality == "coarse" or seg_quality == "coarse"
             if is_coarse:
@@ -416,12 +418,10 @@ def validate_subtitle_patches(segments_patch: Any) -> list[str]:
                     errors.append(f"句段 #{seg_id} 存在缺少 id 的字幕事件")
                     continue
                 ev_id = ev["id"]
-                if "zh" in ev:
-                    if not isinstance(ev["zh"], str) or not ev["zh"].strip():
-                        errors.append(f"字幕事件 {ev_id} 的目标译文不能为空")
-                if "display_en" in ev and ev["display_en"] is not None:
-                    if not isinstance(ev["display_en"], str):
-                        errors.append(f"字幕事件 {ev_id} 的英文展示文本必须是字符串")
+                if "zh" in ev and (not isinstance(ev["zh"], str) or not ev["zh"].strip()):
+                    errors.append(f"字幕事件 {ev_id} 的目标译文不能为空")
+                if "display_en" in ev and ev["display_en"] is not None and not isinstance(ev["display_en"], str):
+                    errors.append(f"字幕事件 {ev_id} 的英文展示文本必须是字符串")
                 if "start" in ev and "end" in ev:
                     try:
                         s_val = float(ev["start"])
@@ -537,10 +537,10 @@ def save_subtitle_document(
                     segment.start = new_seg_start
                     segment.end = new_seg_end
 
-    for row, segment in zip(payload.get("segments", []), transcript.segments):
+    for row, segment in zip(payload.get("segments", []), transcript.segments, strict=False):
         row["start"] = round(segment.start, 3)
         row["end"] = round(segment.end, 3)
-        for event_dict, event_obj in zip(row.get("split_events", []), segment.split_events):
+        for event_dict, event_obj in zip(row.get("split_events", []), segment.split_events, strict=False):
             if event_obj.start is not None:
                 event_dict["start"] = round(event_obj.start, 3)
             if event_obj.end is not None:
@@ -575,7 +575,7 @@ def save_subtitle_document(
                 ffprobe_path=ffprobe_bin,
             )
         else:
-            resource = importlib.resources.files("subtitle_translation").joinpath("examples", "template.ass.example")
+            resource = importlib.resources.files("subtitle_translation").joinpath("examples").joinpath("template.ass.example")
             with importlib.resources.as_file(resource) as fallback_template:
                 load_template(str(fallback_template))
                 pr.publish_results(
@@ -594,9 +594,9 @@ def save_subtitle_document(
         exported_files = [str(Path(getattr(ctx, field)).resolve()) for field in pr.EXPORT_FIELDS]
     else:
         updated = copy.deepcopy(payload)
-        for row, segment in zip(updated["segments"], transcript.segments):
+        for row, segment in zip(updated["segments"], transcript.segments, strict=False):
             row["translation"] = segment.translation
-            for event_dict, event_obj in zip(row["split_events"], segment.split_events):
+            for event_dict, event_obj in zip(row["split_events"], segment.split_events, strict=False):
                 event_dict["zh"] = event_obj.zh
                 cleaned_display_en = str(getattr(event_obj, "display_en", "") or "").strip()
                 if cleaned_display_en and cleaned_display_en != str(event_obj.en or "").strip():

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -20,6 +19,7 @@ from ..ass_style_parser import (
     serialize_ass_template,
 )
 from ..maintenance import collect_app_info, export_diagnostics_bundle, reset_ui_settings
+from . import schemas
 from .state import ServerState
 
 router = APIRouter(tags=["config"])
@@ -141,7 +141,7 @@ def _serialize_ass_state(raw_text: str, target: str = "__bilingual__") -> dict[s
 # ── Environment Health ────────────────────────────────────────────────────────
 
 
-@router.get("/api/health/env")
+@router.get("/api/health/env", response_model=schemas.EnvHealthResponse)
 def get_env_health(request: Request) -> dict[str, Any]:
     st = _state(request)
     if not st.health_snapshot and not st.health_loading:
@@ -149,7 +149,7 @@ def get_env_health(request: Request) -> dict[str, Any]:
     return {"loading": st.health_loading, "data": st.health_snapshot}
 
 
-@router.post("/api/health/env/refresh")
+@router.post("/api/health/env/refresh", response_model=schemas.EnvHealthRefreshResponse)
 def refresh_env_health(request: Request) -> dict[str, Any]:
     st = _state(request)
     st.invalidate_caches("env_health")
@@ -227,7 +227,7 @@ def discover_provider_models(
     )
 
 
-@router.post("/api/config/providers/{provider_name}/test")
+@router.post("/api/config/providers/{provider_name}/test", response_model=schemas.ProviderTestResponseModel)
 def test_provider_connection(
     provider_name: str,
     payload: TestProviderPayload,
@@ -412,10 +412,7 @@ def reset_ass_style(request: Request) -> dict[str, Any]:
 
 
 def _has_active_running_job(st: ServerState) -> bool:
-    for job in st.job_manager.list_jobs():
-        if str(job.get("status") or "").lower() in {"running", "stopping"}:
-            return True
-    return False
+    return any(str(job.get("status") or "").lower() in {"running", "stopping"} for job in st.job_manager.list_jobs())
 
 
 @router.get("/api/harness/{provider}/account")
@@ -659,12 +656,12 @@ def trigger_tool_update(tool_id: str, payload: ToolUpdatePayload, request: Reque
 # ── Desktop Settings & Maintenance ────────────────────────────────────────────
 
 
-@router.get("/api/settings")
+@router.get("/api/settings", response_model=schemas.DesktopSettingsModel)
 def get_settings(request: Request) -> dict[str, Any]:
     return _state(request).settings_dict()
 
 
-@router.put("/api/settings")
+@router.put("/api/settings", response_model=schemas.DesktopSettingsModel)
 def put_settings(payload: UpdateSettingsPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
@@ -673,7 +670,7 @@ def put_settings(payload: UpdateSettingsPayload, request: Request) -> dict[str, 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/settings/reset-ui")
+@router.post("/api/settings/reset-ui", response_model=schemas.DesktopSettingsModel)
 def reset_ui(request: Request) -> dict[str, Any]:
     st = _state(request)
     fresh = reset_ui_settings(keep_workspace=True, reset_appearance=True)
@@ -701,7 +698,7 @@ def get_app_info(request: Request) -> dict[str, Any]:
     return info
 
 
-@router.post("/api/maintenance/diagnostics")
+@router.post("/api/maintenance/diagnostics", response_model=schemas.DiagnosticsExportResponse)
 def export_diagnostics(request: Request) -> dict[str, Any]:
     st = _state(request)
     out = export_diagnostics_bundle(st.project_dir, st.workspace_dir)

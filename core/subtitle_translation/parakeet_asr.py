@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -19,7 +20,6 @@ from .artifacts import atomic_write_json
 from .parakeet_wsl_worker import PARAKEET_V2_MODEL, PARAKEET_V3_MODEL
 from .process import capture_command, run_command, terminate_process_tree
 from .project_logging import log
-
 
 DEFAULT_WSL_DISTRO = "Ubuntu"
 DEFAULT_PARAKEET_WSL_PYTHON = ""
@@ -147,7 +147,7 @@ def parakeet_settings_from_env(values: Mapping[str, str] | None = None) -> Parak
 
     quantization = str(env.get("PARAKEET_QUANTIZATION", "") or "").strip()
     raw_device = str(env.get("ASR_DEVICE", "") or env.get("WHISPER_DEVICE", "") or "").strip().lower()
-    device = raw_device if raw_device in {"cuda", "cpu"} else "auto"
+    device = raw_device if raw_device == "cpu" or raw_device.startswith("cuda") else "auto"
     hf_token = str(env.get("HF_TOKEN", "") or env.get("HUGGING_FACE_HUB_TOKEN", "") or "").strip()
     return ParakeetSettings(
         engine=engine,
@@ -312,25 +312,15 @@ def build_wsl_worker_command(
     ]
 
 
-def _effective_onnx_device(settings: ParakeetSettings) -> str:
-    if settings.device in {"cuda", "cpu"}:
-        return settings.device
-    if shutil.which("nvidia-smi"):
-        res = capture_command(["nvidia-smi", "-L"], timeout=5)
-        if res.returncode == 0:
-            return "cuda"
-    return "cpu"
-
-
 def _build_onnx_asr_settings(
     settings: ParakeetSettings,
     model_id: str,
     language: str,
     project_dir: Path | str | None = None,
 ):
-    from .asr.schema import AsrSettings, HARD_WINDOW_MAX_SECONDS
+    from .asr.schema import HARD_WINDOW_MAX_SECONDS, AsrSettings
 
-    device = _effective_onnx_device(settings)
+    device = settings.device or "auto"
     max_s = min(float(settings.max_chunk_seconds), HARD_WINDOW_MAX_SECONDS)
     target_s = min(float(settings.window_target_seconds), max_s)
     root = str(Path(project_dir).expanduser().resolve()) if project_dir else ""
@@ -617,14 +607,15 @@ def _transcribe_wav_with_parakeet_onnx(
 
     asr_settings = _build_onnx_asr_settings(settings, model, language, project_dir)
     short_model = "Parakeet V2" if asr_settings.model == ONNX_PARAKEET_V2_MODEL else "Parakeet V3"
-    log(
-        "INFO",
-        f"ASR: {short_model} ({asr_settings.model}) via native onnx-asr "
-        f"[device={asr_settings.device}, window={asr_settings.window_target_seconds:g}-{asr_settings.window_max_seconds:g}s] lang={language}",
-    )
     backend = None
     try:
         backend = ParakeetBackend(asr_settings)
+        effective_device = getattr(backend, "effective_device", asr_settings.device)
+        log(
+            "INFO",
+            f"ASR: {short_model} ({asr_settings.model}) via native onnx-asr "
+            f"[device={effective_device}, window={asr_settings.window_target_seconds:g}-{asr_settings.window_max_seconds:g}s] lang={language}",
+        )
         transcript = backend.transcribe(str(wav_path), language)
         if not transcript.get("segments"):
             return False, f"{short_model} onnx-asr produced no speech segments"
@@ -863,10 +854,8 @@ class ParakeetWslServer:
             pass
         if proc.poll() is None:
             terminate_process_tree(proc)
-            try:
+            with contextlib.suppress(Exception):
                 proc.wait(timeout=5)
-            except Exception:
-                pass
         if self._stderr_thread is not None:
             self._stderr_thread.join(timeout=2)
             self._stderr_thread = None

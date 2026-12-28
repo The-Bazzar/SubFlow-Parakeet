@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import importlib.metadata
 import json
@@ -28,7 +29,6 @@ from ..schema import (
     qwen_language_to_iso,
 )
 from . import SubprocessAsrClient
-
 
 QWEN_LOCAL_CAPABILITIES = AsrCapabilities(
     provider="qwen_asr",
@@ -101,7 +101,7 @@ def parse_qwen_local_window_payload(
         if payload.get("runtime_version"):
             runtime_version = str(payload["runtime_version"])
     elif hasattr(payload, "text"):
-        text = getattr(payload, "text")
+        text = payload.text
         native_language = getattr(payload, "language", "") or ""
         raw_stamps = getattr(payload, "time_stamps", None)
         if raw_stamps is None:
@@ -268,17 +268,17 @@ def _encode_multipart_form(
                 f"--{boundary}\r\n"
                 f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
                 f"{value}\r\n"
-            ).encode("utf-8")
+            ).encode()
         )
     chunks.append(
         (
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
             f"Content-Type: {content_type}\r\n\r\n"
-        ).encode("utf-8")
+        ).encode()
     )
     chunks.append(file_bytes)
-    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    chunks.append(f"\r\n--{boundary}--\r\n".encode())
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
@@ -326,10 +326,8 @@ def _post_audio_transcription(
                 response_format="json",
             )
         detail = ""
-        try:
+        with contextlib.suppress(OSError):
             detail = error.read().decode("utf-8", errors="replace").strip()[:300]
-        except OSError:
-            pass
         raise RuntimeError(
             f"Qwen HTTP ASR request failed with HTTP {error.code}: {detail or error.reason}"
         ) from error
@@ -516,10 +514,8 @@ class QwenAsrBackend:
 
     def unload(self) -> None:
         if self._client is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._client.request({"op": "unload"})
-            except Exception:
-                pass
             self._client.close()
             self._client = None
         if self._model is not None:

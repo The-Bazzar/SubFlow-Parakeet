@@ -10,6 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 try:  # Run as a package during tests, as a sibling script inside MFA.
     from .artifacts import atomic_write_json
@@ -18,8 +19,10 @@ except ImportError:  # pragma: no cover - exercised by the MFA tool environment
 
 
 def environment_fingerprint() -> str:
-    distributions = sorted((item.metadata.get("Name", ""), item.version)
-                           for item in importlib.metadata.distributions())
+    distributions = sorted(
+        (cast(Any, item.metadata).get("Name", ""), item.version)
+        for item in importlib.metadata.distributions()
+    )
     conda = []
     for path in (Path(sys.prefix) / "conda-meta").glob("*.json"):
         data = json.loads(path.read_text(encoding="utf-8"))

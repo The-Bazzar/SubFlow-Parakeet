@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence
-
+from typing import Any
 
 STAGE_LABELS: dict[str, str] = {
     "download": "下载",
@@ -314,6 +314,60 @@ class StageProgressTracker:
             changed = True
         return changed
 
+    def feed_event(self, event: Mapping[str, Any]) -> tuple[bool, bool]:
+        """Consume one structured JSONL event from ``events.py``; authoritative over regex log scraping."""
+        kind = str(event.get("kind") or "").strip().lower()
+        raw_stage = str(event.get("stage") or "").strip()
+        norm_stage = normalize_stage_key(raw_stage) if raw_stage else ""
+        detail = str(event.get("detail") or "").strip()
+        stage_changed = False
+        prog_changed = False
+
+        if kind == "stage_start" and norm_stage:
+            existing = self._find_stage(norm_stage)
+            if existing is None or existing["status"] != "done":
+                stage_changed = self._activate_stage(norm_stage, detail) or stage_changed
+            return stage_changed, prog_changed
+
+        if kind == "stage_progress":
+            target_key = norm_stage or self._current_key or ""
+            if target_key:
+                raw_pct = event.get("percent")
+                pct = int(raw_pct) if isinstance(raw_pct, (int, float)) else None
+                prog_changed = self._set_progress(target_key, pct, detail or None) or prog_changed
+            return stage_changed, prog_changed
+
+        if kind == "stage_finish" and norm_stage:
+            raw_elapsed = event.get("elapsed_sec")
+            elapsed = float(raw_elapsed) if isinstance(raw_elapsed, (int, float)) else None
+            ev_status = str(event.get("status") or "done").strip().lower()
+            st = self._ensure_stage(norm_stage)
+            if ev_status in {"done", "skipped"}:
+                if ev_status == "skipped":
+                    st["status"] = "skipped"
+                    st["percent"] = 100
+                    stage_changed = True
+                else:
+                    stage_changed = self._mark_done(norm_stage, elapsed_override=elapsed) or stage_changed
+            elif ev_status in {"failed", "cancelled"}:
+                st["status"] = ev_status
+                if elapsed is not None:
+                    st["elapsed_sec"] = round(elapsed, 1)
+                if detail:
+                    st["detail"] = detail
+                if self._current_key == norm_stage:
+                    self._current_key = None
+                stage_changed = True
+            return stage_changed, prog_changed
+
+        if kind == "warning" and detail:
+            target_key = norm_stage or self._current_key or ""
+            if target_key:
+                prog_changed = self._set_progress(target_key, None, detail) or prog_changed
+            return stage_changed, prog_changed
+
+        return stage_changed, prog_changed
+
     def feed_entry(self, entry: Mapping[str, Any]) -> tuple[bool, bool]:
         """Consume one parsed log entry; returns (stage_transitioned, subprogress_changed)."""
         raw_stage = str(entry.get("stage") or "").strip()
@@ -369,10 +423,7 @@ class StageProgressTracker:
             elif (dl_m := _YTDLP_PCT_RE.search(msg)):
                 raw_pct = float(dl_m.group("pct"))
                 self._download_stream_pct = raw_pct
-                if self._download_dest_count <= 1:
-                    scaled = 6 + int(round(raw_pct * 0.80))
-                else:
-                    scaled = 86 + int(round(raw_pct * 0.10))
+                scaled = 6 + int(round(raw_pct * 0.8)) if self._download_dest_count <= 1 else 86 + int(round(raw_pct * 0.1))
                 parts = [f"{raw_pct:.1f}%"]
                 speed = dl_m.group("speed")
                 eta = dl_m.group("eta")
@@ -623,6 +674,23 @@ class StageProgressTracker:
             "total_stages": len(stages_out),
             "stages": stages_out,
         }
+
+
+def reconstruct_progress_from_events(
+    events: Sequence[Mapping[str, Any]],
+    command: str,
+    status: str,
+    planned_stages: Sequence[str] | None = None,
+) -> dict[str, Any] | None:
+    """Reconstruct stage progress summary directly from structured JSONL events."""
+    if not events:
+        return None
+    tracker = StageProgressTracker(command, planned_stages)
+    for ev in events:
+        tracker.feed_event(ev)
+    if status in {"succeeded", "failed", "cancelled", "interrupted"}:
+        tracker.finalize(status)
+    return tracker.snapshot(job_status=status)
 
 
 def reconstruct_progress_from_log(

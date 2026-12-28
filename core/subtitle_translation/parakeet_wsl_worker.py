@@ -28,7 +28,6 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-
 PARAKEET_V2_MODEL = "nvidia/parakeet-tdt-0.6b-v2"
 PARAKEET_V3_MODEL = "nvidia/parakeet-tdt-0.6b-v3"
 PARAKEET_MODELS = (PARAKEET_V2_MODEL, PARAKEET_V3_MODEL)
@@ -358,7 +357,7 @@ def assign_words_to_segments(
             groups: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
             word_idx = 0
             possible = True
-            for seg, expected_tokens in zip(segments, seg_token_lists):
+            for seg, expected_tokens in zip(segments, seg_token_lists, strict=False):
                 seg_words: list[dict[str, Any]] = []
                 collected: list[str] = []
                 while word_idx < len(words) and len(collected) < len(expected_tokens):
@@ -635,8 +634,8 @@ class _ParakeetRuntime:
     def __init__(self, model_name: str, device: str = "auto") -> None:
         self.model_name = model_name
         with contextlib.redirect_stdout(sys.stderr):
-            import torch
             import nemo.collections.asr as nemo_asr
+            import torch
             from silero_vad import load_silero_vad
 
             self._torch = torch
@@ -730,6 +729,7 @@ class _ParakeetRuntime:
                 offset = start_sample / float(SAMPLE_RATE)
                 duration = (end_sample - start_sample) / float(SAMPLE_RATE)
 
+                assert self._model is not None
                 with contextlib.redirect_stdout(sys.stderr), self._torch.inference_mode():
                     hypothesis = self._model.transcribe(
                         [str(chunk_wav)],

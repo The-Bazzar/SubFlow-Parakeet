@@ -1,8 +1,6 @@
-import json
 import os
 import pathlib
 import queue
-import sys
 import tempfile
 import textwrap
 import time
@@ -193,9 +191,9 @@ class GuiJobManagerIntegrationTests(unittest.TestCase):
                 self.assertEqual(done["exit_code"], 0)
                 self.assertEqual(done["env_overrides"]["DEEPSEEK_API_KEY"], "***")
 
-                # Verify persisted jobs.json never stores raw secrets
-                persisted = (state_dir / "jobs.json").read_text(encoding="utf-8")
-                self.assertNotIn("sk-never-persist", persisted)
+                # Verify persisted SQLite store never stores raw secrets
+                db_bytes = (state_dir / "jobs.sqlite3").read_bytes()
+                self.assertNotIn(b"sk-never-persist", db_bytes)
 
                 logs = manager.get_logs(job["id"])
                 self.assertTrue(any("[DRY RUN]" in item["text"] for item in logs["entries"]))

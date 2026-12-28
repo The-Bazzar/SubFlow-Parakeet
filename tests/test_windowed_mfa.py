@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import translate_srt as t
-from subtitle_translation import windowed_mfa as w
+from fakes import FakeLLM
 from subtitle_translation import bilingual_translation as bt
+from subtitle_translation import windowed_mfa as w
 from subtitle_translation.artifacts import atomic_write_json, file_sha256, text_sha256
 from subtitle_translation.source_review import compose_adopted_text
-from fakes import FakeLLM
 
 
 class WindowedMfaTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class WindowedMfaTests(unittest.TestCase):
 
     def review(self, texts, times):
         items = [{"id": i, "text": text, "decision": "keep", "source_refs": [f"whisperx:{i}"], "input_range": bounds}
-                 for i, (text, bounds) in enumerate(zip(texts, times), 1)]
+                 for i, (text, bounds) in enumerate(zip(texts, times, strict=False), 1)]
         text, ranges = compose_adopted_text(items, "en")
         return {"language": "en", "text": text, "text_sha256": text_sha256(text), "items": items,
                 "source_map": ranges, "generation": "review"}
@@ -174,13 +174,13 @@ class WindowedMfaTests(unittest.TestCase):
                 with self.reply(respond):
                     self.assertTrue(t.proofread_target_events(result, self.ctx, self.llm, "style", ))
                 after = result.to_json()
-                for old, new in zip(before["segments"], after["segments"]):
+                for old, new in zip(before["segments"], after["segments"], strict=False):
                     self.assertEqual(new["translation"], "Revised whole.")
                     self.assertEqual(len(old["split_events"]), len(new["split_events"]))
                     old.pop("translation")
                     new.pop("translation")
                     new.pop("proofread_key")
-                    for old_event, new_event in zip(old["split_events"], new["split_events"]):
+                    for old_event, new_event in zip(old["split_events"], new["split_events"], strict=False):
                         self.assertEqual(new_event.pop("zh"), "Revised part.")
                         old_event.pop("zh")
                     self.assertEqual(old, new)
@@ -378,8 +378,9 @@ class WindowedMfaTests(unittest.TestCase):
         review = self.review(["Hello world."], [[10, 12]])
         source = self.planned(review)
         self.translate(source)
-        native = lambda *a, **k: {"status": "available", "words": [
-            {"word": "hello", "start": .1, "end": .4}, {"word": "world", "start": .6, "end": .9}]}
+        def native(*a, **k):
+            return {"status": "available", "words": [
+                    {"word": "hello", "start": .1, "end": .4}, {"word": "world", "start": .6, "end": .9}]}
         with self.corpus_reply(native), patch.object(t, "get_frame_rate", return_value=24), \
              patch.object(t, "get_scene_changes", return_value=[10.05, 10.8]):
             first, _, _ = w.finish_timing(source, review, self.audio, self.runtime, None, self.ctx,

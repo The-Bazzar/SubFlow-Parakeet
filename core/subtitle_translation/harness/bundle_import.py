@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..artifacts import atomic_write_text, file_sha256, json_sha256
 from ..bilingual_translation import log_events, log_translation, split_row_events, whole_event

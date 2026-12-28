@@ -1,5 +1,5 @@
-import pathlib
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -9,7 +9,6 @@ from unittest import mock
 import batch_runtime
 from batch_scheduler import BatchTask, ResourceLimits
 from subtitle_translation.stages import StageResult
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

@@ -6,7 +6,6 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-
 STANDARD_STYLE_FIELDS = [
     "Name",
     "Fontname",
@@ -225,7 +224,7 @@ def parse_ass_template(text: str) -> AssTemplateDocument:
                 parts = [p.strip() for p in body.split(",")]
                 if len(parts) < len(cols):
                     raise ValueError(f"第 {idx + 1} 行 Style 字段数量不足（需要 {len(cols)}，实际 {len(parts)}）")
-                row = dict(zip(cols, parts[: len(cols)]))
+                row = dict(zip(cols, parts[: len(cols)], strict=False))
                 name = row.get("Name", "").strip()
                 if not name:
                     raise ValueError(f"第 {idx + 1} 行 Style 缺少 Name 字段")

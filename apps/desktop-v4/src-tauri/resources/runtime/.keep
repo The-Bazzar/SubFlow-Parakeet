@@ -1,0 +1,2 @@
+# Placeholder keeping the bundled runtime resource directory present in dev/CI builds.
+# `scripts/stage_bundled_runtime.py` populates this folder before release packaging.

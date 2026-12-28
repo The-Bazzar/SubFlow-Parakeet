@@ -1,6 +1,6 @@
 import asyncio
-import io
 import inspect
+import io
 import os
 import re
 import tempfile
@@ -9,8 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import translate_srt as t
 import batch_runtime
+import translate_srt as t
 from batch_scheduler import AcquisitionRunners, AcquisitionScheduler, BatchTask, ResourceLimits
 from subtitle_translation.project_logging import LOG_FILENAME, log, logged_stage, project_run
 
@@ -75,6 +75,7 @@ class ProjectLoggingTests(unittest.TestCase):
 
     def test_quiet_configuration_and_internal_arguments_are_removed(self):
         from dataclasses import fields
+
         from subtitle_translation import bilingual_translation, pipeline, windowed_mfa
 
         for function in (bilingual_translation.translate_events, t.proofread_target_events, t.build_source_review,
@@ -84,7 +85,7 @@ class ProjectLoggingTests(unittest.TestCase):
         for options in (t.GlossaryBuildOptions, t.CompletionRetryTemplate):
             self.assertNotIn("quiet", [field.name for field in fields(options)])
         self.assertNotIn("quiet", vars(pipeline.build_parser().parse_args(["fixture"])))
-        template = Path(t.__file__).parent / "subtitle_translation/examples/.env.example"
+        template = Path(t.__file__).parent / "examples/.env.example"
         self.assertNotIn("QUIET", template.read_text(encoding="utf-8"))
 
     def test_nested_stages_share_file_and_next_run_overwrites_it(self):

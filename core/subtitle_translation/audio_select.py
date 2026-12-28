@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .process import capture_command
 from .project_logging import log
@@ -155,10 +156,12 @@ DEFAULT_AUDIO_SELECTION = AudioSelection(
 
 def describe_track(stream: Mapping[str, Any]) -> AudioTrack:
     """Classify ffprobe audio stream role and original/dub hints without guessing on unknown titles."""
-    raw_tags = stream.get("tags") if isinstance(stream.get("tags"), Mapping) else {}
+    raw_tags_val = stream.get("tags")
+    raw_tags = raw_tags_val if isinstance(raw_tags_val, Mapping) else {}
     tags = {str(k).lower(): v for k, v in raw_tags.items()}
     title = unicodedata.normalize("NFKC", str(tags.get("title") or ""))
-    flags = stream.get("disposition") if isinstance(stream.get("disposition"), Mapping) else {}
+    raw_flags = stream.get("disposition")
+    flags = raw_flags if isinstance(raw_flags, Mapping) else {}
     language, _ = norm_lang(str(tags.get("language") or ""), title)
 
     if flags.get("clean_effects") or flags.get("karaoke") or _RE_EFFECTS.search(title) or language == "zxx":

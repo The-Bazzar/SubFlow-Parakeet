@@ -44,7 +44,7 @@ Dialogue: 0,0:00:05.00,0:00:06.00,extra-en,,0,0,0,,Only English
 
             merge_ass.merge_ass_files(zh_path, en_path, out_path)
 
-            with open(out_path, "r", encoding="utf-8") as f:
+            with open(out_path, encoding="utf-8") as f:
                 merged = f.read()
 
         self.assertIn("Style: bi-en", merged)

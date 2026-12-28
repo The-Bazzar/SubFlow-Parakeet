@@ -1,6 +1,6 @@
 [project]
 name = "subtitle-translation"
-version = "4.2.2"
+version = "5.0.0"
 description = "SubFlow Parakeet — AI-assisted bilingual subtitle workstation (Parakeet TDT / MFA / AI Harness / Tauri 2)"
 requires-python = ">=3.10,<3.14"
 dependencies = [
@@ -10,6 +10,8 @@ dependencies = [
     "langcodes[data]>=3.4.0",
     "tavily-python>=0.5.0",
     "pysbd==0.3.4",
+    "typer>=0.15.0",
+    "rich>=13.9.0",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +28,8 @@ rag = [
     "chromadb>=0.5.0",
 ]
 dev = [
+    "pytest>=8.3.0",
+    "pyright>=1.1.390",
     "ruff>=0.8.0",
 ]
 
@@ -43,13 +47,13 @@ packages = [
     "subtitle_translation",
     "subtitle_translation.asr",
     "subtitle_translation.asr.backends",
+    "subtitle_translation.batch",
     "subtitle_translation.examples",
     "subtitle_translation.harness",
     "subtitle_translation.gui",
     "subtitle_translation.gui.server",
 ]
 py-modules = [
-    "batch",
     "batch_cache",
     "batch_runtime",
     "batch_scheduler",
@@ -64,10 +68,34 @@ subtitle_translation = [
     "examples/.env.example",
 ]
 
+[tool.pytest.ini_options]
+pythonpath = ["core"]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+
+[tool.pyright]
+include = ["core/subtitle_translation"]
+exclude = ["**/__pycache__"]
+venvPath = "."
+venv = ".venv"
+extraPaths = ["core"]
+pythonVersion = "3.10"
+typeCheckingMode = "basic"
+reportMissingImports = "warning"
+
 [tool.ruff]
 target-version = "py310"
 line-length = 140
 
 [tool.ruff.lint]
-# High-signal correctness & undefined-name gate (syntax, invalid types, undefined names)
-select = ["E9", "F63", "F7", "F82"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",
+    "E402",
+    "SIM105",
+    "SIM117",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["B023"]
+"core/subtitle_translation/translate_cli.py" = ["I001"]

@@ -12,18 +12,18 @@ from subtitle_translation import source_review
 from subtitle_translation.artifacts import file_sha256, json_sha256, text_sha256
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.glossary_builder import (
-    GlossaryBuildOptions,
     _ORIG_BUILD_GLOSSARY,
+    GlossaryBuildOptions,
     build_glossary,
 )
 from subtitle_translation.language_utils import normalized_response_key, render_prompt_template
 from subtitle_translation.llm_session import (
-    ChatSession,
     _ORIG_CHAT_SESSION,
     _ORIG_CONFIG_ROOT,
     _ORIG_GLOSSARY_LLM_FROM_ENV,
     _ORIG_LOG,
     _ORIG_TRANSLATE_LLM_FROM_ENV,
+    ChatSession,
     _config_root,
     _read_text_file,
     _strip_speaker_labels,
@@ -42,8 +42,8 @@ from subtitle_translation.prompt_defaults import (
     _RETRIEVED_CONTEXT_RULES,
 )
 from subtitle_translation.rag_store import (
-    EmbeddingConfig,
     _ORIG_REFRESH_EMBEDDING_RETRIEVER,
+    EmbeddingConfig,
     load_web_evidence_sidecar,
     refresh_embedding_retriever,
 )
@@ -410,7 +410,7 @@ def proofread_target_events(
         pending, offset = [], 0
         for segment in batch:
             fields = {"split_events": _proofread_source_events(segment, ctx)}
-            for item, context in zip(fields["split_events"], contexts[offset : offset + len(segment.split_events)]):
+            for item, context in zip(fields["split_events"], contexts[offset : offset + len(segment.split_events)], strict=False):
                 if context:
                     item["retrieved_context"] = context
             offset += len(segment.split_events)
@@ -433,7 +433,7 @@ def proofread_target_events(
                     item.pop("retrieved_context", None)
             keys[segment.index] = base_identity(segment, fields)
             fields[ctx.target_lang_code] = segment.translation
-            for event, item in zip(segment.split_events, fields["split_events"]):
+            for event, item in zip(segment.split_events, fields["split_events"], strict=False):
                 item[ctx.target_lang_code] = event.zh
             requests.append(make_language_item(segment.index, ctx, source=segment.text, extra=fields))
         by_id = {segment.index: segment for segment in batch}
@@ -450,7 +450,7 @@ def proofread_target_events(
         for item_id, (whole, parts) in accepted.items():
             segment = by_id[item_id]
             segment.translation = whole
-            for event, part in zip(segment.split_events, parts):
+            for event, part in zip(segment.split_events, parts, strict=False):
                 event.zh = part
             segment.proofread_key = source_first_hash([keys[item_id], current_target(segment)])
             changed = True

@@ -6,20 +6,19 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.language_utils import render_prompt_template
 from subtitle_translation.llm_session import (
+    _ORIG_CHAT_SESSION,
+    _ORIG_LLM_JSON_ONCE,
+    _ORIG_LOAD_PROMPT,
+    _ORIG_LOG,
     ChatSession,
     CompletionRetryTemplate,
     GlossaryOutput,
     LLMConfig,
     LLMObjectRequest,
-    _ORIG_CHAT_SESSION,
-    _ORIG_LLM_JSON_ONCE,
-    _ORIG_LOAD_PROMPT,
-    _ORIG_LOG,
     _read_text_file,
     env_int,
     llm_json_once,
@@ -97,11 +96,11 @@ class GlossaryBuildOptions:
     tavily_key: str = ""
     tavily_max_results: int = 20
     tavily_max_queries: int = 15
-    retriever: EmbeddingRetriever = None
+    retriever: EmbeddingRetriever | None = None
     force: bool = False
 
     @staticmethod
-    def from_env(env: dict[str, str], retriever=None, force: bool = False) -> "GlossaryBuildOptions":
+    def from_env(env: dict[str, str], retriever: EmbeddingRetriever | None = None, force: bool = False) -> GlossaryBuildOptions:
         return GlossaryBuildOptions(
             tavily_key=env.get("TAVILY_API_KEY", ""),
             tavily_max_results=env_int(env.get("TAVILY_MAX_RESULTS", ""), 20),
@@ -117,8 +116,8 @@ class GlossaryBuildOptions:
 @dataclass(frozen=True)
 class GlossaryRequestArgs:
     metadata_fields: dict
-    retriever: EmbeddingRetriever = None
-    tavily_preferences: Optional[TavilyDomainPreferences] = None
+    retriever: EmbeddingRetriever | None = None
+    tavily_preferences: TavilyDomainPreferences | None = None
 
 
 @dataclass(frozen=True)
@@ -387,7 +386,8 @@ def finalize_glossary_from_evidence(
             web_evidence=sidecar,
         )
     log_fn("DEBUG", f"Glossary finalizer response received: chars={len(content)}")
-    return GlossaryBuildArtifact(markdown=glossary_output.markdown, web_evidence=sidecar)
+    markdown_text = glossary_output.markdown if isinstance(glossary_output, GlossaryOutput) else str(glossary_output)
+    return GlossaryBuildArtifact(markdown=markdown_text, web_evidence=sidecar)
 
 
 def build_glossary_with_tools(
@@ -594,7 +594,7 @@ def build_glossary(
     transcript: Transcript,
     ctx: TranscriptContext,
     llm: LLMConfig,
-    options: Optional[GlossaryBuildOptions] = None,
+    options: GlossaryBuildOptions | None = None,
 ) -> str:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
     build_with_tools_fn = resolve_compat(

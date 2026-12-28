@@ -14,12 +14,13 @@ from pathlib import Path
 
 from loguru import logger
 
+from .events import emit_stage_finish, emit_stage_start
 
 LOG_FILENAME = "subtitle-translation.log"
 FORMAT = "{time:YYYY-MM-DD HH:mm:ss.SSS Z} | {level: <7} | {extra[project]} | {extra[stage]} | {message}"
 CONSOLE_FORMAT = ("<green>{time:YYYY-MM-DD HH:mm:ss.SSS Z}</green> | <level>{level: <7}</level> | "
                   "<cyan>{extra[project]}</cyan> | <magenta>{extra[stage]}</magenta> | <level>{message}</level>")
-_session = contextvars.ContextVar("subtitle_log_session", default=None)
+_session: contextvars.ContextVar[Session | None] = contextvars.ContextVar("subtitle_log_session", default=None)
 _stage = contextvars.ContextVar("subtitle_log_stage", default="run")
 _project = contextvars.ContextVar("subtitle_log_project", default="")
 _lock = threading.RLock()
@@ -68,6 +69,10 @@ def log(level, message, *, stage=None):
 def active_batch_log_path():
     session = _session.get()
     return session.directory / session.filename if session and session.capture_children else None
+
+
+def current_stage() -> str:
+    return _stage.get()
 
 
 def validate_log_level(value):
@@ -131,16 +136,31 @@ def logged_stage(name):
             token = _stage.set(name)
             start = time.monotonic()
             active = _session.get() is not None
+            emit_stage_start(name, detail=function.__name__)
             if active:
                 log("INFO", f"{function.__name__}: started")
             try:
                 result = function(*args, **kwargs)
+                elapsed = time.monotonic() - start
+                failed = hasattr(result, "success") and not result.success
+                emit_stage_finish(
+                    name,
+                    status="failed" if failed else "done",
+                    elapsed_sec=elapsed,
+                    detail=function.__name__,
+                )
                 if active:
-                    failed = hasattr(result, "success") and not result.success
                     log("ERROR" if failed else "INFO",
-                        f"{function.__name__}: {'failed' if failed else 'finished'} in {time.monotonic() - start:.2f}s")
+                        f"{function.__name__}: {'failed' if failed else 'finished'} in {elapsed:.2f}s")
                 return result
             except BaseException as error:
+                elapsed = time.monotonic() - start
+                emit_stage_finish(
+                    name,
+                    status="cancelled" if isinstance(error, KeyboardInterrupt) else "failed",
+                    elapsed_sec=elapsed,
+                    detail=type(error).__name__,
+                )
                 if active:
                     log("WARNING" if isinstance(error, KeyboardInterrupt) else "ERROR", f"Stopped: {type(error).__name__}")
                 raise

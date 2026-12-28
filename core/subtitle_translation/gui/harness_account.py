@@ -13,11 +13,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import (
     ProjectConfig,
@@ -166,7 +167,7 @@ def _parse_agy_usage_json(stdout: str) -> dict[str, Any]:
                 continue
             raw_frac = raw_bucket.get("remaining_fraction")
             try:
-                frac = max(0.0, min(1.0, float(raw_frac)))
+                frac = max(0.0, min(1.0, float(raw_frac))) if raw_frac is not None else 0.0
             except (TypeError, ValueError):
                 frac = 0.0
             buckets.append(
@@ -491,7 +492,7 @@ def _extract_best_auth_url(text: str) -> str | None:
 def _read_pipe_chunk(pipe: Any, size: int = 512) -> bytes:
     read1 = getattr(pipe, "read1", None)
     if callable(read1):
-        data = read1(size)
+        data: Any = read1(size)
         return bytes(data) if data else b""
     data = pipe.read(size)
     return bytes(data) if data else b""
@@ -503,7 +504,7 @@ class HarnessAuthManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sessions: dict[str, HarnessAuthSession] = {}
-        self._processes: dict[str, subprocess.Popen[bytes]] = {}
+        self._processes: dict[str, subprocess.Popen[Any]] = {}
         self._cancelled_ids: set[str] = set()
 
     def get_session(self, provider: str) -> dict[str, Any] | None:
@@ -575,7 +576,7 @@ class HarnessAuthManager:
                 on_update(snap)
 
         def _worker() -> None:
-            proc: subprocess.Popen[bytes] | None = None
+            proc: subprocess.Popen[Any] | None = None
             output_tail = ""
             try:
                 if switch:
@@ -607,12 +608,13 @@ class HarnessAuthManager:
                 else:
                     popen_kwargs["start_new_session"] = True
 
-                proc = subprocess.Popen(cmd, **popen_kwargs)
+                launched = subprocess.Popen(cmd, **popen_kwargs)
+                proc = launched
                 with self._lock:
                     if session.id in self._cancelled_ids:
-                        terminate_process_tree(proc)
+                        terminate_process_tree(launched)
                         return
-                    self._processes[canonical] = proc
+                    self._processes[canonical] = launched
                     session.message = (
                         "正在获取手动授权链接..."
                         if use_no_browser
@@ -650,11 +652,11 @@ class HarnessAuthManager:
                 pump_thread.start()
 
                 try:
-                    rc = int(proc.wait(timeout=_AUTH_SESSION_TIMEOUT_SEC))
+                    rc = int(launched.wait(timeout=_AUTH_SESSION_TIMEOUT_SEC))
                 except subprocess.TimeoutExpired:
-                    terminate_process_tree(proc)
+                    terminate_process_tree(launched)
                     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                        proc.wait(timeout=3)
+                        launched.wait(timeout=3)
                     rc = 124
                 pump_thread.join(timeout=2.0)
 

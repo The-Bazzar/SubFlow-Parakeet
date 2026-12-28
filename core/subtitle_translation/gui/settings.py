@@ -9,7 +9,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-
 DEFAULT_WORKSPACE_PATH = Path.home() / "Videos"
 DEFAULT_PROJECT_PATH = Path(__file__).resolve().parents[3]
 

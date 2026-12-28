@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
-import translate_srt
-
+from . import translate_cli as translate_srt
 from .config import (
     ProjectConfig,
     resolve_harness_provider,
@@ -14,8 +13,8 @@ from .config import (
     resolve_semantic_backend,
 )
 from .notifications import emit_bell
-from .stages import StageResult, burn_video, download_video, prepare_video, transcribe_video
 from .project_logging import log, project_run
+from .stages import StageResult, burn_video, download_video, prepare_video, transcribe_video
 
 
 def build_parser() -> argparse.ArgumentParser:

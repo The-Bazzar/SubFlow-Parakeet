@@ -10,7 +10,6 @@ from typing import Any
 from ..artifacts import atomic_write_text
 from ..project_logging import log
 
-
 THINK_SUMMARY_MAX_CHARS = 160
 MIN_SILENT_THINK_SECONDS = 2.0
 _WRITE_TOOLS = frozenset(

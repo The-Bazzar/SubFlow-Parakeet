@@ -9,13 +9,60 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
-import type { ExternalToolStatus, LaunchToolResult } from "./types";
+import type { ExternalToolStatus, LaunchToolResult, ProjectSummary } from "./types";
+
+export interface KeychainStatus {
+  available: boolean;
+  backendLabel: string;
+  platform: string;
+}
+
+export interface AppUpdateAsset {
+  name: string;
+  size: number;
+  downloadUrl: string;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+  assets: AppUpdateAsset[];
+}
+
+export interface NativeProjectScanResult {
+  workspace_dir: string;
+  projects: ProjectSummary[];
+  batch_report_path?: string | null;
+  batch_log_path?: string | null;
+}
 
 export interface BackendConfig {
   baseUrl: string;
   token: string;
   version: string;
   pid?: number;
+}
+
+export interface BootstrapProgress {
+  phase:
+    | "idle"
+    | "copying_runtime"
+    | "syncing_deps"
+    | "initializing_config"
+    | "starting_server"
+    | "ready"
+    | "failed"
+    | string;
+  percent: number;
+  title: string;
+  detail: string;
+  logs: string[];
+  error?: string | null;
+  needsBootstrap: boolean;
 }
 
 export interface PickFilesOptions {
@@ -47,6 +94,9 @@ export interface LaunchExternalToolParams {
 export interface PlatformBridge {
   readonly runtime: "tauri" | "web";
   getBackendConfig(): Promise<BackendConfig>;
+  getBootstrapStatus?(): Promise<BootstrapProgress>;
+  onBootstrapProgress?(cb: (progress: BootstrapProgress) => void): () => void;
+  retryBootstrap?(proxyUrl?: string): Promise<void>;
   pickDirectory(title: string, defaultPath?: string): Promise<string | null>;
   pickFiles(opts?: PickFilesOptions): Promise<string[]>;
   openInExplorer(targetPath: string): Promise<void>;
@@ -61,6 +111,13 @@ export interface PlatformBridge {
   setZoomFactor(factor: number): Promise<void>;
   setMinimizeToTray(enabled: boolean): Promise<void>;
   setTaskbarProgress(state: "none" | "indeterminate" | "normal" | "error", value?: number): Promise<void>;
+  scanWorkspaceProjects?(workspaceDir: string, onlyStandard?: boolean): Promise<NativeProjectScanResult>;
+  keychainStatus?(): Promise<KeychainStatus>;
+  keychainGetSecret?(key: string): Promise<string | null>;
+  keychainSetSecret?(key: string, value: string): Promise<void>;
+  keychainDeleteSecret?(key: string): Promise<boolean>;
+  sendNativeNotification?(title: string, body: string): Promise<boolean>;
+  checkAppUpdate?(proxyUrl?: string): Promise<AppUpdateInfo>;
 }
 
 declare global {
@@ -79,6 +136,29 @@ function createTauriBridge(): PlatformBridge {
 
     async getBackendConfig(): Promise<BackendConfig> {
       return await invoke<BackendConfig>("get_backend_config");
+    },
+
+    async getBootstrapStatus(): Promise<BootstrapProgress> {
+      return await invoke<BootstrapProgress>("get_bootstrap_status");
+    },
+
+    onBootstrapProgress(cb: (progress: BootstrapProgress) => void): () => void {
+      let unlisten: (() => void) | null = null;
+      let disposed = false;
+      void listen<BootstrapProgress>("subflow://bootstrap", (event) => cb(event.payload))
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+      return () => {
+        disposed = true;
+        unlisten?.();
+      };
+    },
+
+    async retryBootstrap(proxyUrl?: string): Promise<void> {
+      await invoke("retry_bootstrap", { proxyUrl: proxyUrl?.trim() || null });
     },
 
     async pickDirectory(title: string, defaultPath?: string): Promise<string | null> {
@@ -229,6 +309,37 @@ function createTauriBridge(): PlatformBridge {
     async setTaskbarProgress(state, value): Promise<void> {
       await invoke("set_taskbar_progress", { state, value: value ?? null });
     },
+
+    async scanWorkspaceProjects(workspaceDir: string, onlyStandard = true): Promise<NativeProjectScanResult> {
+      return await invoke<NativeProjectScanResult>("scan_workspace_projects", {
+        workspaceDir,
+        onlyStandard,
+      });
+    },
+
+    async keychainStatus(): Promise<KeychainStatus> {
+      return await invoke<KeychainStatus>("keychain_status");
+    },
+
+    async keychainGetSecret(key: string): Promise<string | null> {
+      return await invoke<string | null>("keychain_get_secret", { key });
+    },
+
+    async keychainSetSecret(key: string, value: string): Promise<void> {
+      await invoke("keychain_set_secret", { key, value });
+    },
+
+    async keychainDeleteSecret(key: string): Promise<boolean> {
+      return await invoke<boolean>("keychain_delete_secret", { key });
+    },
+
+    async sendNativeNotification(title: string, body: string): Promise<boolean> {
+      return await invoke<boolean>("send_native_notification", { title, body });
+    },
+
+    async checkAppUpdate(proxyUrl?: string): Promise<AppUpdateInfo> {
+      return await invoke<AppUpdateInfo>("check_app_update", { proxyUrl: proxyUrl || null });
+    },
   };
 }
 
@@ -246,7 +357,7 @@ const webFallbackBridge: PlatformBridge = {
       params.get("token") ||
       (import.meta.env.VITE_API_TOKEN as string | undefined) ||
       "";
-    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "4.2.2-web" };
+    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "5.0.0-web" };
   },
   async pickDirectory(): Promise<string | null> {
     return null;
@@ -281,6 +392,12 @@ const webFallbackBridge: PlatformBridge = {
   },
   async setMinimizeToTray(): Promise<void> {},
   async setTaskbarProgress(): Promise<void> {},
+  async keychainStatus(): Promise<KeychainStatus> {
+    return { available: false, backendLabel: "Browser Mode (Unavailable)", platform: "web" };
+  },
+  async sendNativeNotification(): Promise<boolean> {
+    return false;
+  },
 };
 
 export function getPlatform(): PlatformBridge {

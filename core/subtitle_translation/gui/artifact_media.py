@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import mimetypes
 import os
@@ -11,8 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifacts import atomic_write_text, file_sha256
-from .project_scanner import ConflictError, MEDIA_EXTS, MIME_OVERRIDES
-
+from .project_scanner import MEDIA_EXTS, MIME_OVERRIDES, ConflictError
 
 MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
 
@@ -164,10 +164,8 @@ def open_native_dialog(
 
     root = tk.Tk()
     root.withdraw()
-    try:
+    with contextlib.suppress(Exception):
         root.attributes("-topmost", True)
-    except Exception:
-        pass
     kwargs: dict[str, Any] = {}
     if initial_dir and Path(initial_dir).is_dir():
         kwargs["initialdir"] = str(Path(initial_dir).resolve())
@@ -187,13 +185,47 @@ def open_native_dialog(
     return {"cancelled": not bool(selected), "path": str(Path(selected).resolve()) if selected else None}
 
 
+def _windows_reveal_file(target: Path) -> bool:
+    """Use Win32 SHOpenFolderAndSelectItems so spaces, commas, and CJK paths select reliably."""
+    import ctypes
+
+    ole32 = ctypes.windll.ole32
+    shell32 = ctypes.windll.shell32
+    shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    shell32.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    ]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+
+    hr_init = ole32.CoInitializeEx(None, 0x2 | 0x4)
+    should_uninit = hr_init in (0, 1)
+    try:
+        pidl = shell32.ILCreateFromPathW(str(target))
+        if not pidl:
+            return False
+        try:
+            hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+            return int(hr) >= 0
+        finally:
+            shell32.ILFree(pidl)
+    finally:
+        if should_uninit:
+            ole32.CoUninitialize()
+
+
 def open_in_file_manager(path: Path) -> None:
     target = Path(path).expanduser().resolve()
     if not target.exists():
         raise FileNotFoundError(f"路径不存在: {target}")
     if os.name == "nt":
         if target.is_file():
-            subprocess.Popen(["explorer.exe", f"/select,{target}"])
+            if not _windows_reveal_file(target):
+                os.startfile(str(target.parent))  # type: ignore[attr-defined]
         else:
             os.startfile(str(target))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":

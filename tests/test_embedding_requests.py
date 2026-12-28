@@ -5,9 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from openai import InternalServerError, OpenAI
-
 import translate_srt as t
+from openai import InternalServerError, OpenAI
 from subtitle_translation import model_context
 from subtitle_translation.artifacts import atomic_write_json, read_json_object
 

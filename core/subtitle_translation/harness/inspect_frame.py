@@ -12,7 +12,6 @@ from ..facade_compat import resolve_module_compat
 from ..process import capture_command
 from .bundle import verify_input_integrity
 
-
 DEFAULT_MAX_INSPECT_FRAMES = 24
 INSPECT_FRAME_TIMEOUT_SECONDS = 10.0
 _ORIG_CAPTURE_COMMAND = capture_command
@@ -92,7 +91,7 @@ def run_inspect_frame(job_dir: Path, *, at: float, crop: str | None = None) -> d
 
     snapped = round(ts * 12.0) / 12.0
     crop_key = "" if parsed_crop is None else ",".join(f"{v:.4f}" for v in parsed_crop)
-    digest = hashlib.sha256(f"{snapped:.6f}|{crop_key}".encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(f"{snapped:.6f}|{crop_key}".encode()).hexdigest()[:16]
 
     frames_dir = job_dir / "out" / "_frames"
     frames_dir.mkdir(parents=True, exist_ok=True)

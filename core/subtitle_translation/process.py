@@ -7,12 +7,12 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Any
 
 from .project_logging import log
-
 
 _active_processes: set[subprocess.Popen] = set()
 _active_processes_lock = threading.RLock()
@@ -134,7 +134,7 @@ def run_command(
     stderr_file = None
     pump_threads: list[threading.Thread] = []
     try:
-        process_kwargs: dict[str, object] = {}
+        process_kwargs: dict[str, Any] = {}
         if os.name == "nt":
             process_kwargs["creationflags"] = _windows_creationflags(new_process_group=True)
         else:
@@ -341,7 +341,7 @@ def capture_command(
 ) -> CommandResult:
     command = tuple(str(arg) for arg in args)
     try:
-        run_kwargs: dict[str, object] = {}
+        run_kwargs: dict[str, Any] = {}
         if timeout is not None:
             run_kwargs["timeout"] = timeout
         if os.name == "nt":

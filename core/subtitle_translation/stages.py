@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-from typing import Sequence
+from collections.abc import Sequence
 
 from .config import ProjectConfig
 from .hdr_ass import probe_video_stream

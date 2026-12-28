@@ -4,9 +4,11 @@ Runs all repository checks in order from any OS without requiring make/just:
   1. AST code-health ratchet (scripts/check_code_health.py)
   2. Doc relative-path check (scripts/check_agents_md.py)
   3. Ruff static correctness check
-  4. Python unittest suite
-  5. Desktop v4 frontend typecheck, Vitest, and renderer production build
-  6. Desktop v4 Tauri Rust cargo test and clippy (-D warnings)
+  4. Pyright static type check
+  5. OpenAPI TypeScript contract drift check (scripts/export_openapi.py --check)
+  6. Python pytest suite
+  7. Desktop v4 frontend typecheck, Vitest, and renderer production build
+  8. Desktop v4 Tauri Rust cargo test and clippy (-D warnings)
 """
 
 from __future__ import annotations
@@ -69,10 +71,12 @@ def build_gate_steps(
         GateStep("AST code health ratchet", [py, "scripts/check_code_health.py"], root),
         GateStep("Repository doc path check", [py, "scripts/check_agents_md.py"], root),
         GateStep("Ruff static lint", [py, "-m", "ruff", "check", "core", "scripts", "tests"], root),
+        GateStep("Pyright static type check", [py, "-m", "pyright"], root),
+        GateStep("OpenAPI TypeScript contract check", [py, "scripts/export_openapi.py", "--check"], root),
     ]
 
     if not skip_python_tests:
-        steps.append(GateStep("Python unittest suite", [py, "-m", "unittest", "discover", "-s", "tests"], root))
+        steps.append(GateStep("Python pytest suite", [py, "-m", "pytest"], root))
 
     if not skip_frontend and app_dir.is_dir():
         steps.append(GateStep("Frontend TypeScript check", [pnpm_bin, "run", "typecheck"], app_dir))
@@ -133,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="Repository root")
     parser.add_argument("--fast", action="store_true", help="Skip frontend production bundle build")
-    parser.add_argument("--skip-python-tests", action="store_true", help="Skip Python unittest discovery")
+    parser.add_argument("--skip-python-tests", action="store_true", help="Skip Python pytest suite")
     parser.add_argument("--skip-frontend", action="store_true", help="Skip pnpm frontend checks")
     parser.add_argument("--skip-rust", action="store_true", help="Skip Rust cargo test & clippy")
     args = parser.parse_args(argv)

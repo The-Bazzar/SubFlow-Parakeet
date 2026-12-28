@@ -11,7 +11,6 @@ from pathlib import Path
 
 from .artifacts import atomic_write_json, atomic_write_text, json_sha256, read_json_object, text_sha256
 
-
 REVIEW_SCHEMA = 1
 REVIEW_POLICY = "text-adoption-v2-local-edits"
 _WORD_PATTERN = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
@@ -118,7 +117,7 @@ def review_input_identity(units: list[SourceUnit], language: str, glossary: str,
 def _validate_items(items: list[dict], units: list[SourceUnit], language: str) -> None:
     if not isinstance(items, list) or len(items) != len(units):
         raise ValueError("review artifact lost source units")
-    for item, unit in zip(items, units):
+    for item, unit in zip(items, units, strict=False):
         if not isinstance(item, dict) or item.get("original_text") != unit.text:
             raise ValueError("review artifact has a different source")
         if item.get("source_refs") != [unit.source_id] or item.get("input_range") != [unit.start, unit.end]:

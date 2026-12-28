@@ -75,7 +75,7 @@ def read_video_metadata_fields(ctx: TranscriptContext) -> dict:
     tags: list[str] = []
     if os.path.isfile(ctx.info_json):
         try:
-            with open(ctx.info_json, "r", encoding="utf-8") as f:
+            with open(ctx.info_json, encoding="utf-8") as f:
                 info = json.load(f)
             title = info.get("title") or title
             webpage_url = info.get("webpage_url") or ""

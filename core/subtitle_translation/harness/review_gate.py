@@ -6,7 +6,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from ..artifacts import atomic_write_json, file_sha256, read_json_object, text_sha256
+from ..artifacts import atomic_write_json, atomic_write_text, file_sha256, read_json_object, text_sha256
 from ..chapters import Chapter
 from ..project_metadata import GLOSSARY_FALLBACK_MARKER
 from ..source_review import (
@@ -18,7 +18,7 @@ from ..source_review import (
     validate_review,
 )
 from ..subtitle_export import load_transcript
-from .bundle import verify_input_integrity
+from .bundle import format_compact_list_json, verify_input_integrity
 from .lint import MAX_REPORTED_ERRORS, lint_english_source
 
 
@@ -172,6 +172,9 @@ def _write_sentence_parts(
         stale.unlink(missing_ok=True)
 
     part_size = int(manifest.get("sentence_part_size") or 100)
+    include_frame_time = bool(str(manifest.get("video_path") or "").strip()) and int(
+        manifest.get("max_inspect_frames") or 0
+    ) > 0
     segments = transcript.segments
     chunks = [segments[i : i + part_size] for i in range(0, len(segments), part_size)] or [[]]
     total_parts = len(chunks)
@@ -179,16 +182,28 @@ def _write_sentence_parts(
     for part_index, chunk in enumerate(chunks, start=1):
         input_rel = f"work/sentences_part_{part_index:03d}.json"
         output_rel = f"out/subtitles_part_{part_index:03d}.json"
-        part_payload = {
-            "part": part_index,
-            "total_parts": total_parts,
-            "source_lang": manifest["source_lang_code"],
-            "target_lang": manifest["target_lang_code"],
-            "split_enabled": bool(manifest["split_enabled"]),
-            "sentences": [{"id": seg.index, "source": seg.text} for seg in chunk],
-        }
+        sentence_rows: list[dict[str, Any]] = []
+        for seg in chunk:
+            row: dict[str, Any] = {"id": seg.index}
+            if include_frame_time and seg.start is not None:
+                row["t"] = max(0, int(seg.start))
+            row["source"] = seg.text
+            sentence_rows.append(row)
         part_path = job_dir / input_rel
-        atomic_write_json(part_path, part_payload)
+        atomic_write_text(
+            part_path,
+            format_compact_list_json(
+                {
+                    "part": part_index,
+                    "total_parts": total_parts,
+                    "source_lang": manifest["source_lang_code"],
+                    "target_lang": manifest["target_lang_code"],
+                    "split_enabled": bool(manifest["split_enabled"]),
+                },
+                "sentences",
+                sentence_rows,
+            ),
+        )
         parts_meta.append(
             {
                 "part": part_index,

@@ -44,8 +44,8 @@ EXTRACTED_SUBMODULES: tuple[str, ...] = (
 
 class TranslateSrtModularizationTests(unittest.TestCase):
     def test_translate_srt_stays_thin_facade(self) -> None:
-        line_count = len((CORE_DIR / "translate_srt.py").read_text(encoding="utf-8-sig").splitlines())
-        self.assertLess(line_count, 850, f"core/translate_srt.py regrew to {line_count} lines")
+        line_count = len((CORE_DIR / "subtitle_translation" / "translate_cli.py").read_text(encoding="utf-8-sig").splitlines())
+        self.assertLess(line_count, 850, f"core/subtitle_translation/translate_cli.py regrew to {line_count} lines")
 
     def test_extracted_submodules_import_standalone_without_loading_translate_srt(self) -> None:
         code = (
@@ -54,7 +54,7 @@ class TranslateSrtModularizationTests(unittest.TestCase):
             f"modules = {list(EXTRACTED_SUBMODULES)!r}\n"
             "for name in modules:\n"
             "    importlib.import_module(name)\n"
-            "assert 'translate_srt' not in sys.modules, 'circular import of translate_srt detected'\n"
+            "assert 'translate_srt' not in sys.modules and 'subtitle_translation.translate_cli' not in sys.modules, 'circular import of translate facade detected'\n"
             "print('OK', len(modules))\n"
         )
         proc = subprocess.run(

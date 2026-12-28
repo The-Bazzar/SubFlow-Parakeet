@@ -6,20 +6,19 @@ import json
 import os
 import re
 import unicodedata
-from typing import Optional
 
 from tavily import TavilyClient
 
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.language_utils import render_prompt_template
 from subtitle_translation.llm_session import (
+    _ORIG_CONFIG_ROOT,
+    _ORIG_LLM_JSON_ONCE,
+    _ORIG_LOG,
     LLMConfig,
     LLMObjectRequest,
     TavilyQueryOutput,
     TavilySearchPlan,
-    _ORIG_CONFIG_ROOT,
-    _ORIG_LLM_JSON_ONCE,
-    _ORIG_LOG,
     _config_root,
     llm_json_once,
 )
@@ -108,7 +107,7 @@ def load_tavily_domain_preferences(base_dir: str = "") -> TavilyDomainPreference
         if not os.path.isfile(path):
             continue
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 preferences = preferences.merge(TavilyDomainPreferences.from_json_value(json.load(f)))
         except (json.JSONDecodeError, OSError) as e:
             log_fn("WARNING", f"  Warning: failed to load {filename}: {e}")
@@ -122,7 +121,7 @@ def select_tavily_preferred_domains(
     query: str,
     fields: dict,
     preferences: TavilyDomainPreferences,
-    topic_hints: Optional[list[str]] = None,
+    topic_hints: list[str] | None = None,
 ) -> list[str]:
     domains: list[str] = [*preferences.global_domains]
     tags = fields.get("tags", [])
@@ -151,8 +150,8 @@ def select_tavily_preferred_domains(
 
 def merge_tavily_results(
     preferred_results: list[dict],
-    general_results: Optional[list[dict]] = None,
-    preferred_domains: Optional[list[str]] = None,
+    general_results: list[dict] | None = None,
+    preferred_domains: list[str] | None = None,
     max_results: int = 0,
 ) -> list[dict]:
     domains = unique_tavily_domains(preferred_domains or [])
@@ -186,8 +185,8 @@ def merge_tavily_results(
 def build_web_evidence_record(
     query: str,
     results: list[dict],
-    topic_hints: Optional[list[str]] = None,
-    preferred_domains: Optional[list[str]] = None,
+    topic_hints: list[str] | None = None,
+    preferred_domains: list[str] | None = None,
     search_stage: str = "",
 ) -> WebEvidenceRecord:
     clean_query = re.sub(r"\s+", " ", str(query or "").strip())
@@ -230,7 +229,7 @@ def _tavily_client_search(
     client,
     query: str,
     max_results: int,
-    include_domains: Optional[list[str]] = None,
+    include_domains: list[str] | None = None,
 ) -> list[dict]:
     kwargs = {
         "query": query,
@@ -250,7 +249,7 @@ def tavily_search(
     query: str,
     api_key: str,
     max_results: int = 5,
-    preferred_domains: Optional[list[str]] = None,
+    preferred_domains: list[str] | None = None,
 ) -> list[dict]:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
     client_cls = resolve_compat("TavilyClient", TavilyClient, _ORIG_TAVILY_CLIENT)
@@ -292,9 +291,7 @@ def is_substantive_tavily_tag(tag: str) -> bool:
     lowered = clean.lower().strip("#")
     if lowered in GENERIC_TAVILY_TAGS:
         return False
-    if re.fullmatch(r"[\W_]+", clean):
-        return False
-    return True
+    return not re.fullmatch(r"[\W_]+", clean)
 
 
 def tavily_query_dedupe_key(query: str) -> str:
@@ -315,7 +312,7 @@ def normalize_tavily_query(query: str) -> str:
 def unique_tavily_queries(
     raw_queries: list[str],
     max_queries: int,
-    seen_keys: Optional[set[str]] = None,
+    seen_keys: set[str] | None = None,
 ) -> list[str]:
     query_by_key: dict[str, str] = {}
     seen = seen_keys if seen_keys is not None else set()
@@ -376,7 +373,7 @@ def translate_tavily_query_output(
     source_queries: list[str],
     ctx: TranscriptContext,
     llm: LLMConfig,
-    topic_hints: Optional[list[str]] = None,
+    topic_hints: list[str] | None = None,
 ) -> TavilyQueryOutput:
     if not source_queries or ctx.source_lang_code == ctx.target_lang_code:
         return TavilyQueryOutput([])

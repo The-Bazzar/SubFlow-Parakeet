@@ -6,8 +6,8 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from .audio_select import resolve_audio_selection
 from .config import ProjectConfig
@@ -24,7 +24,6 @@ from .stage_common import (
     _has_nvidia,
     _run_failed,
 )
-
 
 _STAGES_MODULE = "subtitle_translation.stages"
 _ORIG_RUN_COMMAND = run_command

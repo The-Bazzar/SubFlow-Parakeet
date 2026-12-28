@@ -1,6 +1,6 @@
 import copy
-import json
 import io
+import json
 import os
 import sys
 import tempfile
@@ -41,7 +41,7 @@ class BatchArtifactRoundTripTests(unittest.TestCase):
             transcript = t.load_transcript(source_path)
             t.save_transcript(transcript, output_path)
 
-            with open(output_path, "r", encoding="utf-8") as output_file:
+            with open(output_path, encoding="utf-8") as output_file:
                 payload = json.load(output_file)
             self.assertEqual(payload["_batch_artifact"], artifact)
 
@@ -388,7 +388,7 @@ class JsonProtocolTests(unittest.TestCase):
                     FakeProviderLLM(),
                     t.GlossaryBuildOptions(force=True),
                 )
-            with open(ctx.glossary, "r", encoding="utf-8") as f:
+            with open(ctx.glossary, encoding="utf-8") as f:
                 saved = f.read()
 
         self.assertIn("fresh term", glossary)
@@ -446,7 +446,7 @@ class JsonProtocolTests(unittest.TestCase):
                 glossary = t.build_glossary(transcript, ctx, FakeProviderLLM(), t.GlossaryBuildOptions())
 
             self.assertTrue(os.path.isfile(ctx.glossary))
-            with open(ctx.glossary, "r", encoding="utf-8") as f:
+            with open(ctx.glossary, encoding="utf-8") as f:
                 saved = f.read()
 
         self.assertIn("## 视频元信息", glossary)
@@ -1632,7 +1632,6 @@ class JsonProtocolTests(unittest.TestCase):
     def test_provider_example_uses_request_kwargs_for_sdk_options(self):
         with open(
             "core/subtitle_translation/examples/providers.example.json",
-            "r",
             encoding="utf-8",
         ) as f:
             providers = json.load(f)
@@ -2333,9 +2332,8 @@ class JsonProtocolTests(unittest.TestCase):
 
     def test_open_chroma_store_raises_helpful_error_when_rag_extra_missing(self):
         cfg = t.EmbeddingConfig(enabled=True, store="chroma", chroma_dir="index")
-        with patch.dict(sys.modules, {"langchain_chroma": None}):
-            with self.assertRaisesRegex(RuntimeError, r"--extra rag"):
-                t.open_chroma_store(cfg, {})
+        with patch.dict(sys.modules, {"langchain_chroma": None}), self.assertRaisesRegex(RuntimeError, r"--extra rag"):
+            t.open_chroma_store(cfg, {})
 
     def test_response_keys_match_language_codes_only(self):
         fields = t.LanguageFields.from_ctx(self.ctx)
@@ -2385,9 +2383,8 @@ class JsonProtocolTests(unittest.TestCase):
         class FakeResult:
             returncode = 0
 
-        with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t, "run_managed_command", return_value=FakeResult()):
-                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [])
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch.object(t, "run_managed_command", return_value=FakeResult()):
+            self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [])
 
     def test_get_scene_changes_returns_none_when_ffmpeg_is_missing(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
@@ -2398,9 +2395,8 @@ class JsonProtocolTests(unittest.TestCase):
         class FakeResult:
             returncode = 1
 
-        with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t, "run_managed_command", return_value=FakeResult()):
-                self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"))
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch.object(t, "run_managed_command", return_value=FakeResult()):
+            self.assertIsNone(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"))
 
     def test_get_scene_changes_decodes_ffmpeg_stderr_bytes_with_replacement(self):
         class FakeResult:
@@ -2413,9 +2409,8 @@ class JsonProtocolTests(unittest.TestCase):
                 on_stderr("[Parsed_showinfo] pts_time:1.25")
             return FakeResult()
 
-        with tempfile.NamedTemporaryFile(suffix=".mp4") as video:
-            with patch.object(t, "run_managed_command", side_effect=fake_run):
-                self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [1.25])
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch.object(t, "run_managed_command", side_effect=fake_run):
+            self.assertEqual(t.get_scene_changes(video.name, 0.15, 0.1, hwaccel="cpu"), [1.25])
 
     def test_write_scene_change_sidecars(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2425,9 +2420,9 @@ class JsonProtocolTests(unittest.TestCase):
 
             t.write_scene_change_sidecars(ctx, os.path.join(tmp, "video.webm"), options, [1.25, 2.5])
 
-            with open(ctx.scenes_json, "r", encoding="utf-8") as f:
+            with open(ctx.scenes_json, encoding="utf-8") as f:
                 scenes = json.load(f)
-            with open(ctx.scenechange_txt, "r", encoding="utf-8") as f:
+            with open(ctx.scenechange_txt, encoding="utf-8") as f:
                 scenechange = f.read()
 
             self.assertEqual(scenes["fps"], 25.0)
@@ -2498,7 +2493,7 @@ class JsonProtocolTests(unittest.TestCase):
 
             self.assertEqual(result, ctx.target_desc)
             self.assertEqual(captured_request["tags"], ["AI", "philosophy"])
-            with open(ctx.target_desc, "r", encoding="utf-8") as f:
+            with open(ctx.target_desc, encoding="utf-8") as f:
                 content = f.read()
             self.assertIn("译后标题\n\n", content)
             self.assertIn("原视频：https://example.test/watch\n", content)
@@ -2591,11 +2586,11 @@ class JsonProtocolTests(unittest.TestCase):
             t.write_ass(target_path, template, "title", [event], t.AssOutputMode.TARGET)
             t.write_ass(bilingual_path, template, "title", [event], t.AssOutputMode.BILINGUAL)
 
-            with open(source_path, "r", encoding="utf-8") as f:
+            with open(source_path, encoding="utf-8") as f:
                 source_ass = f.read()
-            with open(target_path, "r", encoding="utf-8") as f:
+            with open(target_path, encoding="utf-8") as f:
                 target_ass = f.read()
-            with open(bilingual_path, "r", encoding="utf-8") as f:
+            with open(bilingual_path, encoding="utf-8") as f:
                 bilingual_ass = f.read()
 
         self.assertIn(",bi-en,,0,0,0,,source line", source_ass)

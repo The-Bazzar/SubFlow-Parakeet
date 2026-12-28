@@ -26,7 +26,6 @@ from .. import __version__
 from ..config import ProjectConfig, resolve_standard_tool_candidates
 from ..process import capture_command
 
-
 USER_AGENT = f"SubFlow-Parakeet-Workbench/{__version__} (+https://github.com/yt-dlp/yt-dlp)"
 YTDLP_CHANNELS = ("stable", "nightly", "master")
 YTDLP_REPOS = {
@@ -163,7 +162,7 @@ def _http_get_json(url: str, *, proxy_url: str = "", github_token: str = "", tim
 
 def _resolve_tool_path(tool_id: str, config: ProjectConfig) -> tuple[str | None, bool]:
     """Resolve executable path and whether it came from an explicit .env override."""
-    spec = TOOL_SPECS[tool_id]
+    TOOL_SPECS[tool_id]
     env_key = env_key_for_tool(tool_id)
     binary = default_binary_for_tool(tool_id)
     configured = config.get(env_key, "").strip()

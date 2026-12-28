@@ -166,7 +166,9 @@ def compact(session, kwargs, force=False):
     method = getattr(session.llm, "context_window", None)
     if not callable(method):
         return False
-    window = method()
+    window = positive(method())
+    if window is None:
+        return False
     messages = kwargs["messages"]
     if messages is not session.messages:
         log("WARNING", "Custom messages override: context compaction skipped")

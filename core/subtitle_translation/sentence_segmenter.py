@@ -21,12 +21,18 @@ import pysbd
 import pysbd.processor
 import pysbd.utils
 
-
 _PROCESSOR_CACHE: dict[type, type] = {}
 
 
 class _SpokenTranscriptMixin:
     """pySBD Processor override tuned for continuous spoken transcripts."""
+
+    text: Any
+    lang: Any
+    replace_abbreviations: Any
+    replace_numbers: Any
+    replace_continuous_punctuation: Any
+    split_into_segments: Any
 
     def process(self) -> list[str]:
         if not self.text:
@@ -71,4 +77,5 @@ def segment_spoken_sentences(text: str, *, language: str = "en") -> list[Any]:
     """Segment continuous spoken text into lossless character-span sentences."""
     if not text:
         return []
-    return SpokenTranscriptSegmenter(language=language, char_span=True).segment(text)
+    result: Any = SpokenTranscriptSegmenter(language=language, char_span=True).segment(text)
+    return list(result) if isinstance(result, list) else [result]

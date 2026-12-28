@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from .process import capture_command
 
@@ -206,10 +207,7 @@ def reference_white_code(video: Mapping[str, Any], transfer: str | None = None) 
     target = capped_reference_white_nits(video)
     if trc == "arib-std-b67":
         scene = (target / 1000.0) ** (1.0 / 1.2)
-        if scene <= 1.0 / 12.0:
-            signal = math.sqrt(3.0 * scene)
-        else:
-            signal = 0.17883277 * math.log(12.0 * scene - 0.28466892) + 0.55991073
+        signal = math.sqrt(3.0 * scene) if scene <= 1.0 / 12.0 else 0.17883277 * math.log(12.0 * scene - 0.28466892) + 0.55991073
     else:
         lum = (target / 10000.0) ** (2610.0 / 16384.0)
         signal = ((3424.0 / 4096.0 + 2413.0 / 128.0 * lum) / (1.0 + 2392.0 / 128.0 * lum)) ** (2523.0 / 32.0)

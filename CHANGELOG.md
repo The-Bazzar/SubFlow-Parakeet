@@ -2,6 +2,29 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [5.0.0] - 2026-12-28
+
+### Added
+- **开箱即用零 Python 安装器与首次启动图形化自举**：
+  - Windows NSIS 安装程序（`SubFlow-Parakeet-5.0.0-x64-setup.exe`，约 28 MB）现内置精简核心代码、`pyproject.toml`、`uv.lock` 与 `uv.exe`（通过 `scripts/stage_bundled_runtime.py` + `tauri.conf.json` `resources/runtime` 打包）。
+  - 新增 Rust 首次启动自举器（`bootstrap.rs`）与 React 图形化安装引导页（`RuntimeBootstrapScreen.tsx`）：在无 Python / 无 Git 的全新电脑上双击安装后，自动部署至 `%LOCALAPPDATA%\subtitle-translation-parakeet\runtime\`，自动读取系统代理并通过内置 `uv` 静默配好独立 Python 3.13 虚拟环境与默认配置，支持页面内填代理一键重试，彻底告别两步解压与黑框脚本；后续安装新版本自动比对 `bundle-manifest.json` 触发平滑升级。
+- **结构化 JSONL 事件总线、SQLite 持久化存储与 OpenAPI 强类型契约**：
+  - 新增 `events.py` 结构化事件流与 WAL 模式 SQLite 任务/事件/耗时统计库（`gui/job_store.py`，自动平滑迁移旧版 `jobs.json`），不再仅靠终端日志正则猜测阶段进度；开始制作页新增可折叠「运行统计与耗时遥测」面板（`TelemetryPanel.tsx`）。
+  - FastAPI 桌面后端全面切换为 Pydantic v2 响应模型（`gui/server/schemas.py`），并新增 `scripts/export_openapi.py` 自动生成前端 `api.generated.ts` 契约，纳入 CI 漂移校验门禁。
+- **Tauri 2 Rust 原生能力下沉**：
+  - 新增零额外第三方依赖的 Rust 原生模块：本地项目目录扫描器（`project_scanner.rs`）、系统安全凭据库（`keychain.rs`，支持 Windows DPAPI / macOS Keychain / Linux Secret Service）、桌面原生任务通知（`notifications.rs`）与 GitHub Releases 语义化版本自检更新器（`updater.rs`），并在设置页提供统一能力状态卡片（`NativeCapabilitiesCard.tsx`）。
+- **多格式字幕引导导出与场景切点吸附**：
+  - 字幕审校页新增引导式多格式导出对话框（`ExportSubtitleDialog.tsx`），支持导出 `WebVTT (.vtt)`、双语/纯中文 `SRT`、纯文本双语稿 `.txt` 与带时间戳 `Markdown` 笔记，含场景推荐说明、自动命名预览与导出一键定位文件目录；审校表支持一键吸附至场景切点。
+- **Python 工程底座全面现代化与跨平台三端发布流水线**：
+  - CLI 全面升级为 **Typer + Rich**（`subtitle-translation doctor` 输出结构化彩色面板），统一核心代码至 `core/subtitle_translation/` 包（保留 4 行薄兼容别名层），正式退役 20 个历史单命令 `.ps1/.sh` 包装脚本。
+  - 建立统一 11 项跨平台本地与 CI 质量门禁（`scripts/check_all.py`）：AST 代码健康棘轮、文档路径校验、严格 Ruff、Pyright `0 errors`、OpenAPI TS 契约校验、`pytest`、前端 TypeScript/Vitest/Vite 构建、Rust `cargo test`/`clippy -D warnings`；新增 macOS/Linux 打包脚本 `scripts/build_v4_tauri.sh` 与三平台 GitHub Actions Release 工作流（`.github/workflows/release.yml`）。
+- **Parakeet ONNX CUDA 验证、尾标点轴修复与 Harness 均衡分批**：
+  - 增强 Parakeet TDT ONNX CUDA 真实执行设备校验（显式 `cuda` 模式拦截静默回退 CPU，`auto` 模式告警并平滑回退，修复 ONNX Runtime ≥ 1.24 软链 `.onnx.data` 加载并新增 Windows cuDNN 9 DLL 探测）；修复尾随感叹号/引号/括号子词拉长前词结束时间的问题。
+  - AI Harness 自动分阶段阈值优化为 ≥ 120 句并按最多 10 卷均衡切分（`HARNESS_SESSION_BATCH_PARTS=10`），`PROOFREAD=0` 自动省略冗余校对提示词，绑定视频时为分片注入只读时间锚点 `"t"`。
+
+### Fixed
+- **Windows 资源管理器定位目录与导出后选中文件不准确**：将旧 `explorer.exe /select,` 命令行拼接彻底替换为 Win32 原生 COM API `ILCreateFromPathW` + `SHOpenFolderAndSelectItems`（精确定位并高亮目标文件）及 `ShellExecuteW`（直接打开文件夹），彻底解决路径含空格、逗号、括号或中文时退回“文档”目录的问题（`shell_open.rs` 与 `gui/artifact_media.py`）。
+
 ## [4.2.2] - 2026-12-26
 
 ### Performance

@@ -5,14 +5,13 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, Sequence
 
 from .config import ProjectConfig
 from .facade_compat import resolve_module_compat
 from .process import CommandResult, capture_command
-
 
 _STAGES_MODULE = "subtitle_translation.stages"
 _ORIG_CAPTURE_COMMAND = capture_command
@@ -30,11 +29,11 @@ class StageResult:
     command: tuple[str, ...] = ()
 
     @classmethod
-    def ok(cls, **outputs: str) -> "StageResult":
+    def ok(cls, **outputs: str) -> StageResult:
         return cls(True, 0, outputs)
 
     @classmethod
-    def fail(cls, exit_code: int, detail: str, command: Sequence[str] = ()) -> "StageResult":
+    def fail(cls, exit_code: int, detail: str, command: Sequence[str] = ()) -> StageResult:
         return cls(False, exit_code or 1, {}, (detail,), tuple(command))
 
 

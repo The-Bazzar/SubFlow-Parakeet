@@ -16,6 +16,7 @@ import {
 } from "./deck/DeckOverridesCard";
 import { LiveLogDrawer } from "./deck/LiveLogDrawer";
 import { TaskQueueCard } from "./deck/TaskQueueCard";
+import { TelemetryPanel } from "./deck/TelemetryPanel";
 
 const STAGE_LABELS: Record<string, string> = {
   download: "下载",
@@ -298,6 +299,8 @@ export function DeckPage() {
         />
 
         <TaskQueueCard />
+
+        <TelemetryPanel />
 
         <LiveLogDrawer expanded={logExpanded} onToggle={() => setLogExpanded((v) => !v)} />
       </div>

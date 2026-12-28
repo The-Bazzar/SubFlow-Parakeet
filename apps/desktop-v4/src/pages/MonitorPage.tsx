@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
-import { AlertTriangle, Redo2, Replace, Save, Undo2 } from "lucide-react";
+import { AlertTriangle, Download, Redo2, Replace, Save, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +14,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { basename, pickBurnVideoPath } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+import { ExportSubtitleDialog } from "./monitor/ExportSubtitleDialog";
 import { ExternalToolsBar } from "./monitor/ExternalToolsBar";
 import { ProjectSidebar } from "./monitor/ProjectSidebar";
 import { SubtitleCueTable } from "./monitor/SubtitleCueTable";
@@ -41,6 +42,7 @@ export function MonitorPage() {
   const saveSubtitles = useMonitorStore((s) => s.saveSubtitles);
 
   const [showReplace, setShowReplace] = React.useState(false);
+  const [exportOpen, setExportOpen] = React.useState(false);
   const [assGuardOpen, setAssGuardOpen] = React.useState(false);
 
   // Listen for Ctrl+H inside MonitorPage ONLY when Monitor tab is active
@@ -153,6 +155,17 @@ export function MonitorPage() {
                     <span className="mx-0.5 hidden @[520px]:inline-block h-4 w-px bg-line-strong" />
 
                     <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={!doc?.path}
+                      title="按分发平台与排版需求导出 VTT / SRT / TXT / Markdown（带格式说明与预览）"
+                      onClick={() => setExportOpen(true)}
+                    >
+                      <Download className="size-3.5" />
+                      <span className="hidden @[960px]:inline">多格式导出</span>
+                    </Button>
+
+                    <Button
                       variant={showReplace ? "tonal" : "outline"}
                       size="xs"
                       title="查找替换 (Ctrl+H)"
@@ -221,6 +234,15 @@ export function MonitorPage() {
           </div>
         </Panel>
       </PanelGroup>
+
+      {/* Guided Multi-Format Export Dialog */}
+      <ExportSubtitleDialog
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        doc={doc}
+        dirtyCount={dirtyCount}
+        cueCount={cues.length}
+      />
 
       {/* External ASS Overwrite Protection Dialog */}
       <Dialog open={assGuardOpen} onOpenChange={setAssGuardOpen}>

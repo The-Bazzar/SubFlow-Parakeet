@@ -12,7 +12,7 @@ from subtitle_translation.config import ProjectConfig, resolve_mfa_enabled
 
 class MfaConfigurationTests(unittest.TestCase):
     def test_packaged_configuration_enables_mfa_by_default(self):
-        template = Path(t.__file__).parent / "subtitle_translation/examples/.env.example"
+        template = Path(t.__file__).parent / "examples/.env.example"
         lines = template.read_text(encoding="utf-8").splitlines()
         self.assertIn("MFA_ENABLED=1", lines)
         self.assertNotIn("MFA_ENABLED=0", lines)

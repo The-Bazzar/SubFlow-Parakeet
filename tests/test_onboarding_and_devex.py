@@ -17,7 +17,8 @@ from fastapi.testclient import TestClient
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "core"))
 
-from subtitle_translation.gui import config_api, model_discovery, settings as desktop_settings
+from subtitle_translation.gui import config_api, model_discovery
+from subtitle_translation.gui import settings as desktop_settings
 from subtitle_translation.gui.server import ServerState, create_app
 
 
@@ -201,7 +202,9 @@ class EnvTemplateAndDevExContractsTests(unittest.TestCase):
         self.assertIn("AST code health ratchet", names)
         self.assertIn("Repository doc path check", names)
         self.assertIn("Ruff static lint", names)
-        self.assertIn("Python unittest suite", names)
+        self.assertIn("Pyright static type check", names)
+        self.assertIn("OpenAPI TypeScript contract check", names)
+        self.assertIn("Python pytest suite", names)
         self.assertIn("Frontend TypeScript check", names)
         self.assertIn("Rust cargo clippy", names)
 

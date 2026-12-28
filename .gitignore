@@ -37,3 +37,5 @@ apps/desktop-v4/node_modules/
 apps/desktop-v4/dist/
 apps/desktop-v4/src-tauri/target/
 apps/desktop-v4/src-tauri/gen/
+apps/desktop-v4/src-tauri/resources/runtime/*
+!apps/desktop-v4/src-tauri/resources/runtime/.keep

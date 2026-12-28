@@ -264,7 +264,7 @@ class ProjectConfig:
         cls,
         project_dir: str | Path | None = None,
         invocation_dir: str | Path | None = None,
-    ) -> "ProjectConfig":
+    ) -> ProjectConfig:
         invocation_root = Path(invocation_dir or os.getcwd()).expanduser().resolve()
         configured_root = os.environ.get("SUBTITLE_TRANSLATION_PROJECT_DIR", "").strip()
         root = Path(project_dir or configured_root or invocation_root).expanduser().resolve()

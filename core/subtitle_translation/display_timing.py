@@ -14,7 +14,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 TEvent = TypeVar("TEvent")
 
@@ -74,7 +74,7 @@ class DisplayTimingConfig:
         )
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None) -> "DisplayTimingConfig":
+    def from_env(cls, env: Mapping[str, str] | None) -> DisplayTimingConfig:
         """Load display timing settings from env.
 
         When `env` is None or omits these keys, smoothing defaults to disabled (0.0)
@@ -188,9 +188,11 @@ def apply_display_timing(
 
     total = len(events)
     for idx, event in enumerate(events):
-        start = float(event.start)
-        speech_end = float(event.end)
-        next_start = float(events[idx + 1].start) if idx + 1 < total else None
+        ev: Any = event
+        start = float(ev.start)
+        speech_end = float(ev.end)
+        next_ev: Any = events[idx + 1] if idx + 1 < total else None
+        next_start = float(next_ev.start) if next_ev is not None else None
         display_end = speech_end
 
         if next_start is not None:
@@ -240,7 +242,7 @@ def apply_display_timing(
                 tail_held_count += 1
 
         if abs(display_end - speech_end) > _EPS:
-            cloned = copy.copy(event)
+            cloned: Any = copy.copy(event)
             cloned.end = display_end
             result.append(cloned)
         else:

@@ -6,25 +6,34 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any
 
 from openai import OpenAI
 
 try:
-    from langchain_core.documents import Document
-    from langchain_core.embeddings import Embeddings
+    from langchain_core.documents import Document as _LangChainDocument
+    from langchain_core.embeddings import Embeddings as _LangChainEmbeddings
+
+    Document: Any = _LangChainDocument
+    Embeddings: Any = _LangChainEmbeddings
 except ImportError:
 
     @dataclass
-    class Document:  # type: ignore[no-redef]
+    class _FallbackDocument:
         page_content: str
-        metadata: dict = field(default_factory=dict)
+        metadata: dict[str, Any] = field(default_factory=dict)
 
-    class Embeddings:  # type: ignore[no-redef]
+    class _FallbackEmbeddings:
         """Minimal fallback base class when optional `[rag]` dependencies are not installed."""
 
+    Document = _FallbackDocument
+    Embeddings = _FallbackEmbeddings
+
+
+import contextlib
 
 from subtitle_translation.artifacts import atomic_write_json
 from subtitle_translation.facade_compat import resolve_compat
@@ -75,7 +84,7 @@ class EmbeddingConfig:
     chunk_chars: int = 800
 
     @staticmethod
-    def from_env(env: dict[str, str], ctx: TranscriptContext) -> "EmbeddingConfig":
+    def from_env(env: dict[str, str], ctx: TranscriptContext) -> EmbeddingConfig:
         enabled = env_flag(env.get("EMBEDDING_ENABLED", "0"))
         provider = (env.get("EMBEDDING_PROVIDER", "openai") or "openai").strip()
         model = resolve_provider_model(provider, env.get("EMBEDDING_MODEL", ""))
@@ -97,13 +106,13 @@ class EmbeddingChunk:
     chunk_id: str
     source: str
     text: str
-    start: Optional[float] = None
-    end: Optional[float] = None
+    start: float | None = None
+    end: float | None = None
     metadata: dict = field(default_factory=dict)
-    context_text: Optional[str] = None
+    context_text: str | None = None
 
-    def to_document(self) -> Document:
-        metadata = {
+    def to_document(self) -> Any:
+        metadata: dict[str, Any] = {
             "id": self.chunk_id,
             "source": self.source,
         }
@@ -117,12 +126,12 @@ class EmbeddingChunk:
         return Document(page_content=self.text, metadata=metadata)
 
 
-def documents_to_retrieved_context(documents: list[Document]) -> list[dict]:
-    contexts: list[dict] = []
+def documents_to_retrieved_context(documents: list[Any]) -> list[dict[str, Any]]:
+    contexts: list[dict[str, Any]] = []
     for doc in documents:
         metadata = dict(doc.metadata or {})
         context_text = metadata.pop("context_text", doc.page_content)
-        data = {
+        data: dict[str, Any] = {
             "id": str(metadata.pop("id", "")),
             "source": str(metadata.pop("source", "")),
             "text": str(context_text),
@@ -137,7 +146,7 @@ def documents_to_retrieved_context(documents: list[Document]) -> list[dict]:
 
 
 class SingleInputEmbeddings(Embeddings):
-    def __init__(self, client: OpenAI, model: str, *, on_use: Optional[Callable[[], None]] = None):
+    def __init__(self, client: OpenAI, model: str, *, on_use: Callable[[], None] | None = None):
         self.client = client
         self.model = model
         self.on_use = on_use
@@ -224,7 +233,7 @@ class EmbeddingRetriever:
         self.config = config
         self.vector_store = open_store_fn(config, env)
 
-    def retrieve_texts(self, texts: list[str], top_k: Optional[int] = None) -> list[list[dict]]:
+    def retrieve_texts(self, texts: list[str], top_k: int | None = None) -> list[list[dict]]:
         clean_texts = [text.strip() for text in texts]
         if not clean_texts:
             return []
@@ -439,7 +448,7 @@ def load_web_evidence_sidecar(path: str) -> WebEvidenceSidecar:
     if not path or not os.path.isfile(path):
         return WebEvidenceSidecar()
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError, ValueError):
         return WebEvidenceSidecar()
@@ -452,10 +461,8 @@ def load_web_evidence_sidecar(path: str) -> WebEvidenceSidecar:
 def write_web_evidence_sidecar(ctx: TranscriptContext, sidecar: WebEvidenceSidecar) -> WebEvidenceSidecar:
     if not sidecar.has_records():
         if os.path.isfile(ctx.web_evidence_json):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(ctx.web_evidence_json)
-            except OSError:
-                pass
         return sidecar
     atomic_write_json(ctx.web_evidence_json, sidecar.to_json_value())
     return sidecar
@@ -555,7 +562,7 @@ def existing_embedding_chunk_ids(store) -> list[str]:
     return [str(chunk_id) for chunk_id in ids if is_embedding_chunk_id(str(chunk_id))]
 
 
-def clear_embedding_chunks(store, chunk_ids: Optional[list[str]] = None) -> None:
+def clear_embedding_chunks(store, chunk_ids: list[str] | None = None) -> None:
     ids = chunk_ids if chunk_ids is not None else existing_embedding_chunk_ids(store)
     ids = [str(chunk_id) for chunk_id in ids if is_embedding_chunk_id(str(chunk_id))]
     if not ids or not hasattr(store, "delete"):
@@ -567,8 +574,8 @@ def build_embedding_index(
     transcript: Transcript,
     config: EmbeddingConfig,
     env: dict[str, str],
-    ctx: Optional[TranscriptContext] = None,
-    existing_chunk_ids: Optional[list[str]] = None,
+    ctx: TranscriptContext | None = None,
+    existing_chunk_ids: list[str] | None = None,
 ) -> str:
     if not config.enabled:
         return ""

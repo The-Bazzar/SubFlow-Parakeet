@@ -11,11 +11,11 @@ import unicodedata
 from subtitle_translation.artifacts import json_sha256
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.llm_session import (
+    _ORIG_CHAT_SESSION,
     ChatSession,
     CompletionRetryTemplate,
     LLMBatchRequest,
     LLMConfig,
-    _ORIG_CHAT_SESSION,
     _extract_json_value,
     is_context_length_error,
 )
@@ -156,11 +156,11 @@ def source_events_from_boundaries(
     ):
         raise ValueError("missing, duplicate or unknown boundary ID")
     cuts = [by_id[value] for value in selected]
-    if any(left["offset"] >= right["offset"] for left, right in zip(cuts, cuts[1:])):
+    if any(left["offset"] >= right["offset"] for left, right in zip(cuts, cuts[1:], strict=False)):
         raise ValueError("boundary IDs are out of order")
     words = [word for word in segment.words if text_tokens(word.text)]
     events = []
-    for left, right in zip(cuts, cuts[1:]):
+    for left, right in zip(cuts, cuts[1:], strict=False):
         start, end = left["offset"], right["offset"]
         text = segment.text[start:end].strip()
         if not text or left["word_index"] >= right["word_index"]:
@@ -216,10 +216,12 @@ def source_first_batch(
         if admission_guard:
             admission_guard()
 
-        def parse_response(answer):
+        expected_ids = [item.id for item in pending]
+
+        def parse_response(answer, expected_ids=expected_ids):
             if round_log:
                 round_log("response", chars=len(answer))
-            return source_first_rows(answer, [item.id for item in pending])
+            return source_first_rows(answer, expected_ids)
 
         request_started = False
         retry_blocked = False
@@ -264,11 +266,12 @@ def source_first_batch(
                 round_log("aborted", kind=type(error).__name__)
             raise
         remaining, valid_ids = [], []
+        rows_map = rows if isinstance(rows, dict) else {}
         for item in pending:
             try:
-                if item.id not in rows:
+                if item.id not in rows_map:
                     raise ValueError(errors.get(item.id, "missing sentence ID"))
-                accepted[item.id] = validate(item.id, rows[item.id])
+                accepted[item.id] = validate(item.id, rows_map[item.id])
                 valid_ids.append(item.id)
                 errors.pop(item.id, None)
             except (TypeError, ValueError, KeyError) as error:

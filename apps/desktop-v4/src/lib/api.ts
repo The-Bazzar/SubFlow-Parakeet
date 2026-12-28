@@ -302,6 +302,21 @@ export class SubFlowApiClient {
       body: JSON.stringify({ proxy_url: proxyUrl, enabled }),
     });
   }
+  testCookies(mode: string, browser: string, cookiesFile = "") {
+    return this.req<{
+      ok: boolean;
+      mode: string;
+      browser: string;
+      cookie_count: number;
+      youtube_cookie_count: number;
+      error_code: string;
+      summary: string;
+      hint: string;
+    }>("/api/tools/cookies-test", {
+      method: "POST",
+      body: JSON.stringify({ mode, browser, cookies_file: cookiesFile }),
+    });
+  }
   updateTool(toolId: string, forceStandalone = false) {
     return this.req<{ started: boolean; tool_id: string }>(`/api/tools/${encodeURIComponent(toolId)}/update`, {
       method: "POST",

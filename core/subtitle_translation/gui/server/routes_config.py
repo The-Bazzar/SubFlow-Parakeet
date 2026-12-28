@@ -58,6 +58,12 @@ class ProxyTestPayload(BaseModel):
     enabled: bool = True
 
 
+class CookiesTestPayload(BaseModel):
+    mode: str = "auto"
+    browser: str = "chrome"
+    cookies_file: str = ""
+
+
 class ToolUpdatePayload(BaseModel):
     force_standalone: bool = False
 
@@ -617,6 +623,18 @@ def check_tool_updates(request: Request) -> dict[str, Any]:
 @router.post("/api/tools/proxy-test")
 def test_proxy(payload: ProxyTestPayload) -> dict[str, Any]:
     return tool_updater.test_proxy_connectivity(payload.proxy_url, enabled=payload.enabled)
+
+
+@router.post("/api/tools/cookies-test", response_model=schemas.CookiesTestResponseModel)
+def test_cookies(payload: CookiesTestPayload, request: Request) -> dict[str, Any]:
+    st = _state(request)
+    return tool_updater.test_ytdlp_cookies(
+        st.project_dir,
+        st.workspace_dir,
+        mode=payload.mode,
+        browser=payload.browser,
+        cookies_file=payload.cookies_file,
+    )
 
 
 @router.post("/api/tools/{tool_id}/update")

@@ -147,7 +147,14 @@ def inspect_environment(
     except ValueError as error:
         harness_config_error = str(error)
 
-    cookies_path = workspace_root / "cookies.txt"
+    cookies_mode = (config.get("YTDLP_COOKIES_MODE", "auto") or "auto").strip().lower()
+    cookies_browser = (config.get("YTDLP_COOKIES_BROWSER", "chrome") or "chrome").strip()
+    cookies_file_custom = config.get("YTDLP_COOKIES_FILE", "").strip()
+    cookies_path = (
+        Path(cookies_file_custom).expanduser()
+        if cookies_mode == "file" and cookies_file_custom
+        else workspace_root / "cookies.txt"
+    )
     cookies_exists = cookies_path.is_file()
     cookies_lines = 0
     if cookies_exists:
@@ -248,6 +255,9 @@ def inspect_environment(
             "probing": True,
         },
         "cookies": {
+            "mode": cookies_mode,
+            "browser": cookies_browser,
+            "file": cookies_file_custom,
             "path": str(cookies_path),
             "exists": cookies_exists,
             "entries": cookies_lines,

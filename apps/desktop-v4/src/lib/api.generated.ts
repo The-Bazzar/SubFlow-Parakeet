@@ -15,6 +15,23 @@ export interface ArtifactDocumentModel {
   writable: boolean;
 }
 
+export interface CookiesTestPayload {
+  browser?: string;
+  cookies_file?: string;
+  mode?: string;
+}
+
+export interface CookiesTestResponseModel {
+  browser?: string;
+  cookie_count?: number;
+  error_code?: string;
+  hint?: string;
+  mode?: string;
+  ok: boolean;
+  summary?: string;
+  youtube_cookie_count?: number;
+}
+
 export interface DeleteJobResponse {
   deleted: boolean;
   job_id: string;
@@ -458,6 +475,7 @@ export const OPENAPI_PATHS = [
   "/api/system/fonts",
   "/api/tools",
   "/api/tools/check-updates",
+  "/api/tools/cookies-test",
   "/api/tools/proxy-test",
   "/api/tools/{tool_id}/update",
   "/api/workspace/artifact",

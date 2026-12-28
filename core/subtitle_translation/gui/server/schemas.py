@@ -333,3 +333,14 @@ class ProviderTestResponseModel(_OpenModel):
 
 class DiagnosticsExportResponse(_OpenModel):
     path: str
+
+
+class CookiesTestResponseModel(_OpenModel):
+    ok: bool
+    mode: str = "auto"
+    browser: str = ""
+    cookie_count: int = 0
+    youtube_cookie_count: int = 0
+    error_code: str = ""
+    summary: str = ""
+    hint: str = ""

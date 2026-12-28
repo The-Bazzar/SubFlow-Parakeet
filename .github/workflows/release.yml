@@ -122,7 +122,7 @@ jobs:
           chmod +x scripts/build_v4_tauri.sh
           ./scripts/build_v4_tauri.sh --bundle-runtime
           mkdir -p dist/release-upload
-          find apps/desktop-v4/src-tauri/target/release/bundle -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) -exec cp -f {} dist/release-upload/ \;
+          find apps/desktop-v4/src-tauri/target/release/bundle -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) ! -name "linuxdeploy*" -exec cp -f {} dist/release-upload/ \;
           cp -f apps/desktop-v4/src-tauri/resources/runtime/bundle-manifest.json "dist/release-upload/runtime-manifest-${{ matrix.label }}.json" || true
 
       - name: Upload platform desktop artifacts

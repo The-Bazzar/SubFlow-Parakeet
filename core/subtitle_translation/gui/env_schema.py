@@ -75,7 +75,7 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "PREPARE_AUDIO_CODEC": ["aac", "copy", "flac"],
     "YTDLP_UPDATE_CHANNEL": ["stable", "nightly", "master"],
     "YTDLP_COOKIES_MODE": ["auto", "file", "browser", "none"],
-    "YTDLP_COOKIES_BROWSER": ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"],
+    "YTDLP_COOKIES_BROWSER": ["chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "safari"],
     "YTDLP_MAX_RESOLUTION": ["", "2160", "1440", "1080", "720"],
     "YTDLP_PREFERRED_VCODEC": ["", "av1", "vp9", "h264"],
     "YTDLP_JS_RUNTIME": ["auto", "deno", "node", "none"],

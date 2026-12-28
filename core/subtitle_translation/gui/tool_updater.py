@@ -542,6 +542,269 @@ def test_proxy_connectivity(proxy_url: str, *, enabled: bool = True, timeout: fl
     }
 
 
+_EXTRACTED_COOKIES_RE = re.compile(r"Extracted\s+(\d+)\s+cookies?\s+from\b", re.IGNORECASE)
+_BROWSER_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_+:.\\/\- ]{0,160}$")
+
+
+def _count_netscape_cookies(path: Path) -> tuple[int, int]:
+    total = 0
+    youtube = 0
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 7:
+            continue
+        total += 1
+        domain = cols[0].removeprefix("#HttpOnly_").lower()
+        if "youtube.com" in domain or "youtu.be" in domain or "bilibili.com" in domain:
+            youtube += 1
+    return total, youtube
+
+
+def _classify_browser_cookie_output(browser_spec: str, combined_output: str) -> dict[str, Any]:
+    match = _EXTRACTED_COOKIES_RE.search(combined_output)
+    if match:
+        count = int(match.group(1))
+        if count > 0:
+            return {
+                "ok": True,
+                "mode": "browser",
+                "browser": browser_spec,
+                "cookie_count": count,
+                "youtube_cookie_count": 0,
+                "error_code": "",
+                "summary": f"已成功从 {browser_spec} 自动读取 {count} 条 Cookies。",
+                "hint": "下载视频时 yt-dlp 将自动携带该浏览器登录态，无需手动导出 cookies.txt。",
+            }
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": browser_spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "empty_cookies",
+            "summary": f"已连接 {browser_spec}，但未提取到有效 Cookies（0 条）。",
+            "hint": "请确认已在该浏览器的当前档案（Profile）中登录 YouTube / B 站后再试。",
+        }
+
+    low = combined_output.lower()
+    if "could not copy" in low and "cookie" in low:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": browser_spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "db_locked",
+            "summary": f"无法复制 {browser_spec} 的 Cookies 数据库（文件正被浏览器独占锁定）。",
+            "hint": "请完全退出该浏览器（含系统托盘后台驻留）后重试；或改用 Firefox（开着也能直读）或切换「从指定文件加载」模式。",
+        }
+    if "dpapi" in low or "app-bound" in low or "v20" in low:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": browser_spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "dpapi_abe",
+            "summary": f"无法解密 {browser_spec} 的 Cookies（Windows Chromium 127+ 启用了 App-Bound Encryption 加密）。",
+            "hint": "这是 Windows 上 Chrome / Edge 127+ 的系统级加密限制。推荐改用 Firefox 自动读取，或用浏览器插件（如 Get cookies.txt LOCALLY）导出后选择「从指定文件加载」。",
+        }
+    if "could not find" in low or "unsupported browser" in low or "no such file" in low:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": browser_spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "browser_not_found",
+            "summary": f"未找到 {browser_spec} 的浏览器配置目录或 Cookies 数据库。",
+            "hint": "请确认本机已安装该浏览器并至少打开过一次，或核对冒号后的 Profile 名称是否正确（留空表示默认档案）。",
+        }
+
+    err_line = next(
+        (ln.strip() for ln in combined_output.splitlines() if "error:" in ln.lower()),
+        "",
+    )
+    return {
+        "ok": False,
+        "mode": "browser",
+        "browser": browser_spec,
+        "cookie_count": 0,
+        "youtube_cookie_count": 0,
+        "error_code": "extract_failed",
+        "summary": f"读取 {browser_spec} Cookies 失败" + (f"：{err_line[:160]}" if err_line else "。"),
+        "hint": "请检查 yt-dlp 是否为最新版（推荐 Nightly 通道），或尝试改用 Firefox / cookies.txt 文件模式。",
+    }
+
+
+def test_ytdlp_cookies(
+    project_dir: Path,
+    workspace_dir: Path,
+    *,
+    mode: str = "auto",
+    browser: str = "chrome",
+    cookies_file: str = "",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Verify yt-dlp cookie extraction (browser, custom file, workspace auto, or disabled) without leaking secrets."""
+    norm_mode = (mode or "auto").strip().lower()
+    if norm_mode not in {"auto", "browser", "file", "none"}:
+        return {
+            "ok": False,
+            "mode": norm_mode,
+            "browser": browser,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "invalid_mode",
+            "summary": f"不支持的 Cookies 模式：{norm_mode}",
+            "hint": "请选择 auto / browser / file / none。",
+        }
+
+    if norm_mode == "none":
+        return {
+            "ok": True,
+            "mode": "none",
+            "browser": "",
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "",
+            "summary": "当前已关闭 Cookies 认证，下载将匿名请求。",
+            "hint": "公开视频可直接下载；若遇到登录墙、年龄限制或 403 风控再开启浏览器或文件模式。",
+        }
+
+    if norm_mode in {"file", "auto"}:
+        target = (
+            Path(cookies_file).expanduser()
+            if norm_mode == "file" and (cookies_file or "").strip()
+            else Path(workspace_dir) / "cookies.txt"
+        )
+        if not target.is_file():
+            return {
+                "ok": False,
+                "mode": norm_mode,
+                "browser": "",
+                "cookie_count": 0,
+                "youtube_cookie_count": 0,
+                "error_code": "file_missing",
+                "summary": f"未找到 Cookies 文件：{target}",
+                "hint": "请先点击「浏览」选择导出的 cookies.txt，或点击「编辑 cookies.txt」粘贴 Netscape 格式内容。",
+            }
+        try:
+            total, yt_count = _count_netscape_cookies(target)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "mode": norm_mode,
+                "browser": "",
+                "cookie_count": 0,
+                "youtube_cookie_count": 0,
+                "error_code": "file_unreadable",
+                "summary": f"无法读取 Cookies 文件：{exc}",
+                "hint": "请检查文件权限或编码格式。",
+            }
+        if total == 0:
+            return {
+                "ok": False,
+                "mode": norm_mode,
+                "browser": "",
+                "cookie_count": 0,
+                "youtube_cookie_count": 0,
+                "error_code": "file_empty",
+                "summary": f"Cookies 文件存在但未解析到有效的 Netscape 条目：{target.name}",
+                "hint": "请确保使用 Netscape 格式导出（每行 7 列 Tab 分隔，可用 Get cookies.txt LOCALLY 扩展导出）。",
+            }
+        yt_note = f"（含 {yt_count} 条 YouTube / B 站条目）" if yt_count > 0 else "（未检测到 youtube.com / bilibili.com 域名条目）"
+        return {
+            "ok": True,
+            "mode": norm_mode,
+            "browser": "",
+            "cookie_count": total,
+            "youtube_cookie_count": yt_count,
+            "error_code": "",
+            "summary": f"Cookies 文件有效：共 {total} 条记录{yt_note}。",
+            "hint": "" if yt_count > 0 else "若仍遇 YouTube 403，请在已登录 YouTube 的标签页重新导出 cookies.txt。",
+        }
+
+    # norm_mode == "browser"
+    spec = (browser or "chrome").strip()
+    if not spec or spec.startswith("-") or not _BROWSER_SPEC_RE.match(spec):
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "invalid_browser",
+            "summary": "浏览器名称或 Profile 参数格式不合法。",
+            "hint": "示例：firefox、chrome、edge 或 chrome:Profile 1。",
+        }
+
+    tools = inspect_local_tools(project_dir, workspace_dir)
+    ytdlp_path = next((str(t.get("path") or "") for t in tools if t.get("id") == "ytdlp" and t.get("installed")), "")
+    if not ytdlp_path:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "ytdlp_missing",
+            "summary": "未检测到 yt-dlp 可执行文件，无法测试浏览器 Cookies 读取。",
+            "hint": "请先在「设置 → 环境与更新」中安装或更新 yt-dlp。",
+        }
+
+    cmd = [
+        ytdlp_path,
+        "--cookies-from-browser",
+        spec,
+        "--simulate",
+        "--skip-download",
+        "http://127.0.0.1:1/",
+    ]
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "timeout",
+            "summary": f"读取 {spec} Cookies 超时（>{int(timeout)}s）。",
+            "hint": "可能系统正在弹出钥匙串授权窗口，或浏览器数据库体积过大/被锁定。",
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "mode": "browser",
+            "browser": spec,
+            "cookie_count": 0,
+            "youtube_cookie_count": 0,
+            "error_code": "exec_failed",
+            "summary": f"启动 yt-dlp 失败：{exc}",
+            "hint": "请检查 yt-dlp 路径配置是否正确。",
+        }
+
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return _classify_browser_cookie_output(spec, combined)
+
+
 def _download_with_progress(
     url: str,
     dest: Path,

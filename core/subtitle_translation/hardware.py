@@ -165,7 +165,8 @@ def _detect_ram_gb(os_name: str) -> float:
 
             stat = _MemoryStatusEx()
             stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None and windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
                 return round(stat.ullTotalPhys / (1024**3), 1)
         except (OSError, AttributeError, ValueError) as exc:
             logger.debug("Windows RAM lookup skipped: %s", exc)

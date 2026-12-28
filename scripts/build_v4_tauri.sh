@@ -63,7 +63,17 @@ if [ "$NO_BUNDLE" -eq 1 ]; then
   pnpm run build:renderer
   pnpm exec tauri build --no-bundle
 else
-  pnpm run tauri:build
+  case "$(uname -s)" in
+    Darwin)
+      pnpm exec tauri build --bundles dmg,app
+      ;;
+    Linux)
+      NO_STRIP=true pnpm exec tauri build --bundles deb,appimage
+      ;;
+    *)
+      pnpm run tauri:build
+      ;;
+  esac
 fi
 
 mkdir -p "$DIST_DIR"

@@ -189,8 +189,11 @@ def _windows_reveal_file(target: Path) -> bool:
     """Use Win32 SHOpenFolderAndSelectItems so spaces, commas, and CJK paths select reliably."""
     import ctypes
 
-    ole32 = ctypes.windll.ole32
-    shell32 = ctypes.windll.shell32
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    ole32 = windll.ole32
+    shell32 = windll.shell32
     shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
     shell32.ILCreateFromPathW.restype = ctypes.c_void_p
     shell32.ILFree.argtypes = [ctypes.c_void_p]

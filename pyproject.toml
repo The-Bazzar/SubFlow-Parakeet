@@ -80,6 +80,7 @@ venvPath = "."
 venv = ".venv"
 extraPaths = ["core"]
 pythonVersion = "3.10"
+pythonPlatform = "All"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"
 

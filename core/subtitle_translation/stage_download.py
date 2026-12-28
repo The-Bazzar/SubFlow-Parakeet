@@ -6,13 +6,14 @@ import json
 import os
 import re
 import shutil
+import time
 import unicodedata
 import urllib.parse
 import uuid
 from pathlib import Path
 
 from .config import ProjectConfig
-from .events import emit_event
+from .events import emit_artifact, emit_stage_finish, emit_stage_progress, emit_stage_start
 from .facade_compat import resolve_module_compat
 from .process import capture_command, run_command
 from .project_logging import log
@@ -321,12 +322,29 @@ def _find_cached_download_for_url(output_dir: Path, url: str) -> Path | None:
 
 
 def download_video(url: str, config: ProjectConfig) -> StageResult:
+    started = time.monotonic()
+    emit_stage_start("download", detail="检查本地下载缓存…")
+    result = _download_video_impl(url, config)
+    elapsed = time.monotonic() - started
+    if result.success:
+        render_video = result.outputs.get("render_video", "")
+        if render_video:
+            emit_artifact("OUTPUT_VIDEO", render_video, stage="download")
+        emit_stage_finish("download", status="done", elapsed_sec=elapsed, detail=Path(render_video).name if render_video else "")
+    else:
+        detail = result.diagnostics[0] if result.diagnostics else "download failed"
+        emit_stage_finish("download", status="failed", elapsed_sec=elapsed, detail=detail)
+    return result
+
+
+def _download_video_impl(url: str, config: ProjectConfig) -> StageResult:
     run_fn = resolve_module_compat(_STAGES_MODULE, "run_command", run_command, _ORIG_RUN_COMMAND)
     capture_fn = resolve_module_compat(_STAGES_MODULE, "capture_command", capture_command, _ORIG_CAPTURE_COMMAND)
 
     cached_video = _find_cached_download_for_url(config.output_dir, url)
     if cached_video is not None:
         log("INFO", f"Reusing already downloaded video (skipping yt-dlp): {cached_video.name}", stage="download")
+        emit_stage_progress("download", 95, detail=f"复用已有原片：{cached_video.name[:40]}")
         return StageResult.ok(render_video=str(cached_video.resolve()))
 
     ytdlp = config.resolve_tool("YTDLP_PATH_WIN" if os.name == "nt" else "YTDLP_PATH_LINUX", "yt-dlp")
@@ -337,15 +355,17 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
     tuning_args, tuning_err = _ytdlp_download_tuning_args(config)
     if tuning_err:
         return StageResult.fail(2, tuning_err)
+    emit_stage_progress("download", 1, detail="清理 yt-dlp 缓存…")
     cache_result = run_fn([ytdlp, "--rm-cache-dir"], cwd=config.output_dir, label="yt-dlp cache cleanup")
     failed = _run_failed(cache_result, "yt-dlp cache cleanup")
     if failed:
         return failed
     log("INFO", "Resolving video title via yt-dlp...", stage="download")
-    emit_event("stage_progress", stage="download", percent=2, detail="解析视频标题…")
+    emit_stage_progress("download", 2, detail="解析视频标题…")
     title_result = capture_fn(
         [ytdlp, "--no-playlist", *net_args, *cookie_args, "--get-title", url],
         cwd=config.output_dir,
+        timeout=90,
     )
     if title_result.returncode != 0:
         err_lines = [
@@ -361,6 +381,7 @@ def download_video(url: str, config: ProjectConfig) -> StageResult:
         return StageResult.fail(1, "yt-dlp returned an empty video title", title_result.args)
     folder_name = _safe_folder_name(title_lines[-1])
     log("INFO", f"Resolved video title: {folder_name}", stage="download")
+    emit_stage_progress("download", 4, detail=f"开始下载：{folder_name[:40]}")
     folder = config.output_dir / folder_name
     folder.mkdir(parents=True, exist_ok=True)
     existing = _find_existing_original_video(folder, folder_name)

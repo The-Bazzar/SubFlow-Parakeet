@@ -12,6 +12,7 @@ from .config import (
     resolve_mfa_enabled,
     resolve_semantic_backend,
 )
+from .events import emit_stage_finish, emit_stage_start
 from .notifications import emit_bell
 from .project_logging import log, project_run
 from .stages import StageResult, burn_video, download_video, prepare_video, transcribe_video
@@ -146,12 +147,16 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print("[DRY RUN] Python pipeline stages:")
         print(f"  {' -> '.join(pipeline_stage_plan(args))}")
         return 0
+    first_stage = "prepare" if args.skip_download else "download"
+    emit_stage_start(first_stage, detail="校验运行环境…")
+    log("INFO", "Preflight: verifying MFA/Harness runtime...", stage="pipeline")
     if getattr(args, "mfa", False) and not args.skip_translate:
         from .mfa import MfaRuntime
 
         try:
-            MfaRuntime.for_project(config.project_dir, config.values)
+            MfaRuntime.for_project(config.project_dir, config.values, fast=True)
         except (OSError, ValueError) as error:
+            emit_stage_finish(first_stage, status="failed", detail=f"MFA preflight failed: {error}")
             log("ERROR", f'Error: MFA preflight failed: {error}')
             return 2
     if getattr(args, "semantic_backend", "api") == "harness" and not args.skip_translate:
@@ -160,6 +165,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         try:
             preflight_harness(config)
         except (OSError, ValueError) as error:
+            emit_stage_finish(first_stage, status="failed", detail=f"harness preflight failed: {error}")
             log("ERROR", f'Error: harness preflight failed: {error}')
             return 2
     if args.skip_download:

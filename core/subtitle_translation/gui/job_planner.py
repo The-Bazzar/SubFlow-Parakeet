@@ -6,15 +6,20 @@ import argparse
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import threading
+import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from ..config import ProjectConfig, resolve_harness_provider, resolve_mfa_enabled, resolve_semantic_backend
 from ..events import parse_event_line
+from ..process import terminate_process_tree
 from .env_schema import is_secret_key, validate_env_updates
 
 ALLOWED_COMMANDS = frozenset({
@@ -513,34 +518,148 @@ def apply_job_output(job: dict[str, Any], out_key: str, out_val: str) -> bool:
     return True
 
 
-def drain_event_file(event_file: Path, offset_box: list[int]) -> list[dict[str, Any]]:
+def drain_event_file(
+    event_file: Path,
+    offset_box: list[int],
+    lock: threading.Lock | None = None,
+) -> list[dict[str, Any]]:
     """Read complete newly-appended JSONL events from ``event_file`` advancing ``offset_box``."""
-    if not event_file.is_file():
-        return []
+    def _read_unlocked() -> list[dict[str, Any]]:
+        if not event_file.is_file():
+            return []
+        try:
+            with event_file.open("rb") as handle:
+                handle.seek(offset_box[0])
+                chunk = handle.read()
+        except OSError:
+            return []
+        if not chunk:
+            return []
+        last_nl = chunk.rfind(b"\n")
+        if last_nl < 0:
+            return []
+        complete = chunk[: last_nl + 1]
+        offset_box[0] += len(complete)
+        parsed: list[dict[str, Any]] = []
+        for raw_line in complete.decode("utf-8", errors="replace").splitlines():
+            ev = parse_event_line(raw_line)
+            if ev is not None:
+                parsed.append(ev)
+        return parsed
+
+    if lock is None:
+        return _read_unlocked()
+    with lock:
+        return _read_unlocked()
+
+
+def start_job_heartbeat_monitor(
+    stop_event: threading.Event,
+    *,
+    on_drain: Callable[[], None],
+    on_heartbeat: Callable[[], None],
+    poll_interval: float = 0.4,
+    heartbeat_interval: float = 2.0,
+) -> threading.Thread:
+    """Poll structured JSONL events and emit periodic live-elapsed heartbeats even when stdout is silent."""
+    def _loop() -> None:
+        last_hb = time.monotonic()
+        while not stop_event.wait(timeout=poll_interval):
+            on_drain()
+            now = time.monotonic()
+            if now - last_hb >= heartbeat_interval:
+                last_hb = now
+                on_heartbeat()
+
+    worker = threading.Thread(target=_loop, name="subtitle-gui-job-heartbeat", daemon=True)
+    worker.start()
+    return worker
+
+
+def send_graceful_interrupt(process: subprocess.Popen) -> None:
+    """Send a cross-platform interrupt signal to a running job process tree, falling back to hard kill."""
     try:
-        with event_file.open("rb") as handle:
-            handle.seek(offset_box[0])
-            chunk = handle.read()
-    except OSError:
-        return []
-    if not chunk:
-        return []
-    last_nl = chunk.rfind(b"\n")
-    if last_nl < 0:
-        return []
-    complete = chunk[: last_nl + 1]
-    offset_box[0] += len(complete)
-    parsed: list[dict[str, Any]] = []
-    for raw_line in complete.decode("utf-8", errors="replace").splitlines():
-        ev = parse_event_line(raw_line)
-        if ev is not None:
-            parsed.append(ev)
-    return parsed
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            os.killpg(process.pid, signal.SIGINT)
+    except (OSError, ProcessLookupError, ValueError):
+        terminate_process_tree(process)
+
+
+def schedule_stop_escalation(
+    job_id: str,
+    process: subprocess.Popen,
+    *,
+    shutdown_event: threading.Event,
+    is_still_active: Callable[[], bool],
+    grace_seconds: float = GRACEFUL_STOP_ESCALATION_SECONDS,
+) -> threading.Thread:
+    """Escalate a stuck graceful stop to full process-tree termination after a short grace period."""
+    def _watch() -> None:
+        deadline = time.monotonic() + grace_seconds
+        while time.monotonic() < deadline:
+            if process.poll() is not None or shutdown_event.is_set():
+                return
+            time.sleep(0.2)
+        if process.poll() is None and is_still_active():
+            terminate_process_tree(process)
+
+    worker = threading.Thread(target=_watch, name=f"job-stop-escalate-{job_id}", daemon=True)
+    worker.start()
+    return worker
+
+
+def apply_log_output_markers(job: dict[str, Any], entry: Mapping[str, Any]) -> bool:
+    """Extract output markers or run-log parent directory from a parsed log line."""
+    marker = OUTPUT_MARKER_RE.match(str(entry.get("text") or "").strip())
+    if marker:
+        return apply_job_output(job, marker.group(1), marker.group(2))
+    if not job.get("output_dir"):
+        run_log_match = RUN_LOG_PATH_RE.search(str(entry.get("message") or ""))
+        if run_log_match:
+            try:
+                log_target = Path(run_log_match.group(1).strip())
+            except OSError:
+                return False
+            if log_target.name == "subtitle-translation.log":
+                job["output_dir"] = str(log_target.parent)
+                return True
+    return False
+
+
+def clone_public_job(job: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a shallow-safe public snapshot copy of an internal job dict."""
+    snap = dict(job)
+    snap["outputs"] = dict(snap.get("outputs") or {})
+    snap["env_overrides"] = dict(snap.get("env_overrides") or {})
+    snap["params"] = dict(snap.get("params") or {})
+    prog = snap.get("progress")
+    if isinstance(prog, dict):
+        snap["progress"] = {
+            **prog,
+            "stages": [dict(s) for s in (prog.get("stages") or [])],
+        }
+    return snap
+
+
+def build_worker_env(
+    project_dir: str,
+    event_file: Path,
+    event_env_var: str,
+    raw_overrides: Mapping[str, str],
+) -> dict[str, str]:
+    """Build subprocess environment variables for a worker CLI run."""
+    env = dict(os.environ)
+    env["SUBTITLE_TRANSLATION_PROJECT_DIR"] = project_dir
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    env[event_env_var] = str(event_file)
+    env.update(raw_overrides)
+    return env
 
 
 def build_worker_popen_kwargs(workspace_dir: str, env: dict[str, str]) -> dict[str, Any]:
-    import subprocess
-
     popen_kwargs: dict[str, Any] = {
         "cwd": workspace_dir,
         "env": env,

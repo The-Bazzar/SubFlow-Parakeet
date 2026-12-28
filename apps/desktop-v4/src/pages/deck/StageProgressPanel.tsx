@@ -75,6 +75,11 @@ export function StageProgressPanel({
         )}
         {hasProgress ? (
           <>
+            {isRunning && progress?.current_elapsed_label ? (
+              <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums shrink-0">
+                已用时 {progress.current_elapsed_label}
+              </span>
+            ) : null}
             <span className="font-mono text-xs text-ink-muted tabular-nums shrink-0">
               {progress?.completed_stages || 0}/{progress?.total_stages || 0} 环节
             </span>

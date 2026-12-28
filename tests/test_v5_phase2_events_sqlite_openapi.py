@@ -304,8 +304,70 @@ class SqliteJobStoreAndApiTests(unittest.TestCase):
             '"/api/jobs/telemetry"',
             '"/api/jobs/{job_id}/events"',
             '"/api/jobs/{job_id}/metrics"',
+            "current_elapsed_label?: string;",
         ):
             self.assertIn(expected, content)
+
+    def test_heartbeat_monitor_drains_events_and_ticks_while_stdout_is_silent(self) -> None:
+        import threading
+
+        from subtitle_translation.events import EVENT_LOG_ENV_VAR, emit_stage_progress, emit_stage_start
+        from subtitle_translation.gui.job_planner import drain_event_file, start_job_heartbeat_monitor
+        from subtitle_translation.gui.progress_tracker import StageProgressTracker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ev_file = Path(tmp) / "silent.events.jsonl"
+            offset_box = [0]
+            lock = threading.Lock()
+            seen_events: list[dict] = []
+            heartbeats = [0]
+            stop = threading.Event()
+
+            tracker = StageProgressTracker("pipeline", ["download", "prepare"])
+            snap0 = tracker.snapshot(job_status="running")
+            self.assertEqual(snap0["current_label"], "启动中")
+            self.assertTrue(snap0["current_elapsed_label"])
+
+            def _drain() -> None:
+                for ev in drain_event_file(ev_file, offset_box, lock):
+                    seen_events.append(ev)
+                    tracker.feed_event(ev)
+
+            def _hb() -> None:
+                heartbeats[0] += 1
+
+            mon = start_job_heartbeat_monitor(
+                stop,
+                on_drain=_drain,
+                on_heartbeat=_hb,
+                poll_interval=0.05,
+                heartbeat_interval=0.12,
+            )
+            try:
+                old_env = os.environ.get(EVENT_LOG_ENV_VAR)
+                os.environ[EVENT_LOG_ENV_VAR] = str(ev_file)
+                try:
+                    emit_stage_start("download", detail="解析视频标题…")
+                    emit_stage_progress("download", 2, detail="解析视频标题…")
+                finally:
+                    if old_env is None:
+                        os.environ.pop(EVENT_LOG_ENV_VAR, None)
+                    else:
+                        os.environ[EVENT_LOG_ENV_VAR] = old_env
+
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and (len(seen_events) < 2 or heartbeats[0] < 1):
+                    time.sleep(0.03)
+            finally:
+                stop.set()
+                mon.join(timeout=1.5)
+
+            self.assertGreaterEqual(len(seen_events), 2)
+            self.assertGreaterEqual(heartbeats[0], 1)
+            snap1 = tracker.snapshot(job_status="running")
+            self.assertEqual(snap1["current_stage"], "download")
+            self.assertEqual(snap1["current_percent"], 2)
+            self.assertTrue(snap1["current_elapsed_label"])
 
 
 if __name__ == "__main__":

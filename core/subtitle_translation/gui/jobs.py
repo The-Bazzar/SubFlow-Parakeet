@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import queue
-import signal
 import subprocess
 import threading
 import time
@@ -36,8 +34,11 @@ from .job_planner import (
     _job_summary,
     _str_param,
     apply_job_output,
+    apply_log_output_markers,
     build_command_argv,
+    build_worker_env,
     build_worker_popen_kwargs,
+    clone_public_job,
     default_gui_state_dir,
     drain_event_file,
     parse_log_line,
@@ -45,6 +46,9 @@ from .job_planner import (
     read_log_file_entries,
     resolve_worker_python_executable,
     sanitize_env_overrides,
+    schedule_stop_escalation,
+    send_graceful_interrupt,
+    start_job_heartbeat_monitor,
     strip_ansi,
     utc_now_iso,
 )
@@ -129,17 +133,7 @@ class JobManager:
             self.store.upsert_job(row)
 
     def _public_job_unlocked(self, job_id: str) -> dict[str, Any]:
-        job = dict(self._jobs[job_id])
-        job["outputs"] = dict(job.get("outputs") or {})
-        job["env_overrides"] = dict(job.get("env_overrides") or {})
-        job["params"] = dict(job.get("params") or {})
-        prog = job.get("progress")
-        if isinstance(prog, dict):
-            job["progress"] = {
-                **prog,
-                "stages": [dict(s) for s in (prog.get("stages") or [])],
-            }
-        return job
+        return clone_public_job(self._jobs[job_id])
 
     def _broadcast(self, event_type: str, data: dict[str, Any]) -> None:
         message = {"event": event_type, "data": data}
@@ -443,36 +437,18 @@ class JobManager:
             if do_force:
                 terminate_process_tree(process_to_signal)
             else:
-                self._send_graceful_interrupt(process_to_signal)
-                self._schedule_stop_escalation(job_id, process_to_signal)
+                send_graceful_interrupt(process_to_signal)
+                schedule_stop_escalation(
+                    job_id,
+                    process_to_signal,
+                    shutdown_event=self._shutdown,
+                    is_still_active=lambda: self._is_active_process(job_id, process_to_signal),
+                )
         return public_job
 
-    def _schedule_stop_escalation(self, job_id: str, process: subprocess.Popen) -> None:
-        """Escalate a stuck graceful stop to full process-tree termination after a short grace period."""
-        def _watch() -> None:
-            deadline = time.monotonic() + GRACEFUL_STOP_ESCALATION_SECONDS
-            while time.monotonic() < deadline:
-                if process.poll() is not None or self._shutdown.is_set():
-                    return
-                time.sleep(0.2)
-            if process.poll() is not None:
-                return
-            with self._lock:
-                still_same = self._active_job_id == job_id and self._active_process is process
-            if still_same:
-                terminate_process_tree(process)
-
-        threading.Thread(target=_watch, name=f"job-stop-escalate-{job_id}", daemon=True).start()
-
-    @staticmethod
-    def _send_graceful_interrupt(process: subprocess.Popen) -> None:
-        try:
-            if os.name == "nt":
-                process.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                os.killpg(process.pid, signal.SIGINT)
-        except (OSError, ProcessLookupError, ValueError):
-            terminate_process_tree(process)
+    def _is_active_process(self, job_id: str, process: subprocess.Popen) -> bool:
+        with self._lock:
+            return self._active_job_id == job_id and self._active_process is process
 
     def _worker_loop(self) -> None:
         while not self._shutdown.is_set():
@@ -516,36 +492,31 @@ class JobManager:
         self._broadcast("job_updated", public_job)
         self._broadcast("queue_updated", {"active_job_id": job_id, "queued_ids": queued_ids})
 
-        env = dict(os.environ)
-        env["SUBTITLE_TRANSLATION_PROJECT_DIR"] = project_dir
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUNBUFFERED"] = "1"
-        env[EVENT_LOG_ENV_VAR] = str(event_file)
-        env.update(raw_overrides)
-
-        cmd = [
-            self.python_executable,
-            "-m",
-            self.runner_module,
-            "--project-dir",
-            project_dir,
-            *argv,
-        ]
+        env = build_worker_env(project_dir, event_file, EVENT_LOG_ENV_VAR, raw_overrides)
+        cmd = [self.python_executable, "-m", self.runner_module, "--project-dir", project_dir, *argv]
         popen_kwargs = build_worker_popen_kwargs(workspace_dir, env)
 
         error_text: str | None = None
         event_offset = [0]
+        event_lock = threading.Lock()
+        monitor_stop = threading.Event()
+        monitor_thread: threading.Thread | None = None
         try:
             process = subprocess.Popen(cmd, **popen_kwargs)
             with self._lock:
                 self._active_process = process
+            monitor_thread = start_job_heartbeat_monitor(
+                monitor_stop,
+                on_drain=lambda: self._drain_event_file(job_id, event_file, event_offset, event_lock),
+                on_heartbeat=lambda: self._emit_heartbeat(job_id),
+            )
             with log_file.open("w", encoding="utf-8", errors="replace") as log_handle:
                 assert process.stdout is not None
                 try:
                     for line in _iter_stream_lines(process.stdout):
                         log_handle.write(line + "\n")
                         log_handle.flush()
-                        self._drain_event_file(job_id, event_file, event_offset)
+                        self._drain_event_file(job_id, event_file, event_offset, event_lock)
                         self._record_log_line(job_id, line)
                 finally:
                     process.stdout.close()
@@ -558,7 +529,11 @@ class JobManager:
             error_text = f"任务执行异常: {type(error).__name__}: {error}"
             self._record_log_line(job_id, error_text)
             returncode = 1
-        self._drain_event_file(job_id, event_file, event_offset)
+        finally:
+            monitor_stop.set()
+            if monitor_thread is not None:
+                monitor_thread.join(timeout=1.5)
+        self._drain_event_file(job_id, event_file, event_offset, event_lock)
 
         with self._lock:
             job = self._jobs.get(job_id)
@@ -586,9 +561,25 @@ class JobManager:
         self._persist_job(job_id)
         self._broadcast("job_updated", public_job)
 
-    def _drain_event_file(self, job_id: str, event_file: Path, offset_box: list[int]) -> None:
-        for event in drain_event_file(event_file, offset_box):
+    def _drain_event_file(self, job_id: str, event_file: Path, offset_box: list[int], lock: threading.Lock | None = None) -> None:
+        for event in drain_event_file(event_file, offset_box, lock):
             self._record_structured_event(job_id, event)
+
+    def _emit_heartbeat(self, job_id: str) -> None:
+        public_job: dict[str, Any] | None = None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            tracker = self._trackers.get(job_id)
+            now = time.monotonic()
+            if job is None or tracker is None or job.get("status") != "running":
+                return
+            if now - self._last_progress_emit.get(job_id, 0.0) < 1.8:
+                return
+            self._last_progress_emit[job_id] = now
+            job["progress"] = tracker.snapshot(job_status="running")
+            public_job = self._public_job_unlocked(job_id)
+        if public_job is not None:
+            self._broadcast("job_updated", public_job)
 
     def _update_tracker_unlocked(
         self,
@@ -657,17 +648,7 @@ class JobManager:
                 tr_st, tr_pr = tracker.feed_entry(entry)
                 st_chg, progress_emit = self._update_tracker_unlocked(job_id, job, tr_st, tr_pr, 0.35)
                 stage_changed = stage_changed or st_chg
-            marker = OUTPUT_MARKER_RE.match(entry["text"].strip())
-            if marker:
-                output_changed = apply_job_output(job, marker.group(1), marker.group(2))
-            elif not job.get("output_dir"):
-                run_log_match = RUN_LOG_PATH_RE.search(entry.get("message") or "")
-                if run_log_match:
-                    with contextlib.suppress(OSError):
-                        log_target = Path(run_log_match.group(1).strip())
-                        if log_target.name == "subtitle-translation.log":
-                            job["output_dir"] = str(log_target.parent)
-                            output_changed = True
+            output_changed = apply_log_output_markers(job, entry)
             public_job = self._public_job_unlocked(job_id) if (stage_changed or output_changed or progress_emit) else None
 
         self._broadcast("job_log", {"job_id": job_id, "entry": entry})

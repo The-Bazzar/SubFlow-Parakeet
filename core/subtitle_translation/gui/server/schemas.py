@@ -46,6 +46,7 @@ class JobProgressModel(_OpenModel):
     current_label: str = ""
     current_percent: int = 0
     current_detail: str = ""
+    current_elapsed_label: str = ""
     completed_stages: int = 0
     total_stages: int = 0
     stages: list[StageItemModel] = Field(default_factory=list)

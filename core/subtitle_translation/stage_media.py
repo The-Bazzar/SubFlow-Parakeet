@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .audio_select import resolve_audio_selection
 from .config import ProjectConfig
+from .events import emit_artifact, emit_stage_progress
 from .facade_compat import resolve_module_compat
 from .hdr_ass import probe_video_stream
 from .process import child_environment, run_command
@@ -111,6 +112,8 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
         if out_stat is not None and orig_stat is not None and out_stat.st_size > 0 and out_stat.st_mtime >= orig_stat.st_mtime:
             if probe_fn(output, ffprobe=_ffprobe_path(ffmpeg)) is not None:
                 log("INFO", f"prepare-video: reusing existing edit video {output.name}")
+                emit_stage_progress("prepare", 95, detail=f"复用已有代理视频 {output.name}")
+                emit_artifact("OUTPUT_VIDEO", output.resolve(), stage="prepare")
                 return StageResult.ok(edit_video=str(output.resolve()))
             log("WARNING", f"prepare-video: existing {output.name} failed ffprobe validation; re-encoding")
     temporary = output.with_name(f".{output.stem}.prepare.{uuid.uuid4().hex}.mkv")
@@ -143,10 +146,12 @@ def prepare_video(original_video: str | Path, config: ProjectConfig, *, reuse_ex
             if temporary.exists():
                 temporary.unlink()
             log("INFO", f'prepare-video: {encoder}')
+            emit_stage_progress("prepare", 4, detail=f"使用 {encoder} 稳轴转码…")
             result = run_fn([ffmpeg, *command], cwd=original.parent, label="ffmpeg")
             last_code = result.returncode
             if last_code == 0 and temporary.is_file() and temporary.stat().st_size > 0:
                 temporary.replace(output)
+                emit_artifact("OUTPUT_VIDEO", output.resolve(), stage="prepare")
                 return StageResult.ok(edit_video=str(output.resolve()))
             if encoder.endswith("_nvenc") and len(attempts) > 1:
                 log("WARNING", f"prepare-video: {encoder} failed with exit code {last_code}; falling back to CPU encoder")
@@ -232,6 +237,8 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
         return StageResult.fail(1, f"video file not found: {video_path}")
     json_path = video_path.with_suffix(".json")
     if json_path.is_file():
+        emit_stage_progress("whisper", 95, detail=f"复用已有听录 {json_path.name}")
+        emit_artifact("OUTPUT_JSON", json_path.resolve(), stage="whisper")
         return StageResult.ok(json=str(json_path))
     ffmpeg = config.resolve_tool("FFMPEG_PATH_WIN" if os.name == "nt" else "FFMPEG_PATH_LINUX", "ffmpeg")
     if not ffmpeg:
@@ -271,6 +278,7 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
         preferred_language=config.get("SOURCE_LANG", ""),
     )
     map_args = ["-map", audio_sel.map_spec] if audio_sel.stream_index is not None else []
+    emit_stage_progress("whisper", 5, detail="提取 16kHz 单声道音频…")
     ffmpeg_result = run_fn(
         [ffmpeg, "-i", str(video_path), "-vn", *map_args, "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", str(wav_path), "-y", "-loglevel", "error"],
         cwd=video_path.parent,
@@ -297,6 +305,7 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
                 "INFO",
                 f"ASR: Qwen3-ASR ({qwen_settings.model}) backend={qwen_settings.backend_name} lang={asr_plan.language}",
             )
+            emit_stage_progress("whisper", 12, detail=f"启动 Qwen3-ASR ({qwen_settings.model})…")
             transcript = transcribe_wav_with_provider(
                 str(wav_path),
                 qwen_settings,
@@ -308,8 +317,10 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
                 bool(seg.get("words")) for seg in transcript.get("segments", [])
             )
             atomic_write_json(json_path, transcript)
+            emit_artifact("OUTPUT_JSON", json_path.resolve(), stage="whisper")
             return StageResult.ok(json=str(json_path.resolve()))
         if asr_plan.engine == "parakeet":
+            emit_stage_progress("whisper", 12, detail=f"加载 Parakeet ({asr_plan.model})…")
             ok, detail = transcribe_wav_with_parakeet(
                 wav_path,
                 json_path,
@@ -319,6 +330,7 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
                 project_dir=config.project_dir,
             )
             if ok:
+                emit_artifact("OUTPUT_JSON", json_path.resolve(), stage="whisper")
                 return StageResult.ok(json=str(json_path.resolve()))
             if not parakeet_settings.fallback_whisperx or not whisperx:
                 return StageResult.fail(1, detail)
@@ -354,12 +366,14 @@ def transcribe_video(video: str | Path, config: ProjectConfig, *, model: str = "
         ]
         if align_model:
             command += ["--align_model", align_model]
+        emit_stage_progress("whisper", 12, detail=f"运行 WhisperX ({model})…")
         result = run_fn(command, cwd=video_path.parent, env=env, label="whisperx")
         failed = _run_failed(result, "whisperx")
         if failed:
             return failed
         if not json_path.is_file():
             return StageResult.fail(1, f"WhisperX did not create {json_path}")
+        emit_artifact("OUTPUT_JSON", json_path.resolve(), stage="whisper")
         return StageResult.ok(json=str(json_path.resolve()))
     finally:
         try:

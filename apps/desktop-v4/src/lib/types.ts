@@ -93,6 +93,7 @@ export interface JobProgress {
   current_label?: string;
   current_percent?: number;
   current_detail?: string;
+  current_elapsed_label?: string;
   completed_stages?: number;
   total_stages?: number;
   stages?: StageItem[];

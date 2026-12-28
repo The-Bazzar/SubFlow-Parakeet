@@ -170,6 +170,7 @@ export interface JobPreviewResponse {
 export interface JobProgressModel {
   completed_stages?: number;
   current_detail?: string;
+  current_elapsed_label?: string;
   current_label?: string;
   current_percent?: number;
   current_stage?: string;

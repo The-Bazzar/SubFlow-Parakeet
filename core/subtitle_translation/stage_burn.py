@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .audio_select import resolve_audio_selection
 from .config import ProjectConfig
+from .events import emit_artifact, emit_stage_progress
 from .facade_compat import resolve_module_compat
 from .hdr_ass import build_hdr_burn_ass, ffmpeg_color_passthrough_args, is_hdr_video, probe_video_stream
 from .process import capture_command, run_command
@@ -206,11 +207,13 @@ def burn_video(
         if dry_run:
             log("INFO", '[DRY RUN] ' + ' '.join(command))
             return StageResult.ok()
+        emit_stage_progress("burn", 5, detail=f"使用 {normalized_backend} ({ovc}) 硬压字幕…")
         result = run_fn(command, cwd=video_path.parent, label=f"{normalized_backend} burn")
         if result.returncode != 0:
             return StageResult.fail(result.returncode, f"{normalized_backend} subtitle burn failed", result.args)
         if not output_path.is_file() or output_path.stat().st_size == 0:
             return StageResult.fail(1, f"ffmpeg did not create a non-empty output: {output_path}", result.args)
+        emit_artifact("OUTPUT_BURNED", output_path.resolve(), stage="burn")
         return StageResult.ok(burned_video=str(output_path.resolve()))
     finally:
         if temp_hdr_ass is not None and temp_hdr_ass.exists():

@@ -205,6 +205,7 @@ class StageProgressTracker:
         ]
         self._stage_start_mono: dict[str, float] = {}
         self._stage_start_ts: dict[str, float] = {}
+        self._job_start_mono: float = time.monotonic()
         self._last_log_ts: float | None = None
         self._current_key: str | None = None
         self._media_duration_sec: float = 0.0
@@ -661,9 +662,21 @@ class StageProgressTracker:
             overall_pct = 0
 
         cur_key = current_stage["key"] if current_stage else (self._current_key or "")
-        cur_label = current_stage["label"] if current_stage else stage_label(job_status if job_status != "running" else cur_key)
-        cur_pct = int(current_stage["percent"]) if current_stage else (100 if job_status == "succeeded" else 0)
-        cur_detail = str(current_stage.get("detail") or "") if current_stage else ""
+        if current_stage:
+            cur_label = current_stage["label"]
+            cur_pct = int(current_stage["percent"])
+            cur_detail = str(current_stage.get("detail") or "")
+            cur_elapsed_label = str(current_stage.get("elapsed_label") or "")
+        elif job_status == "running":
+            cur_label = stage_label(cur_key) if cur_key else "启动中"
+            cur_pct = 0
+            cur_detail = "正在初始化任务环境…"
+            cur_elapsed_label = format_duration_short(max(0.0, now - self._job_start_mono))
+        else:
+            cur_label = stage_label(job_status)
+            cur_pct = 100 if job_status == "succeeded" else 0
+            cur_detail = ""
+            cur_elapsed_label = ""
 
         done_count = sum(1 for s in stages_out if s["status"] in {"done", "skipped"})
         return {
@@ -672,6 +685,7 @@ class StageProgressTracker:
             "current_label": cur_label,
             "current_percent": cur_pct,
             "current_detail": cur_detail,
+            "current_elapsed_label": cur_elapsed_label,
             "completed_stages": done_count,
             "total_stages": len(stages_out),
             "stages": stages_out,

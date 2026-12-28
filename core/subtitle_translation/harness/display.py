@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifacts import atomic_write_text
+from ..events import emit_metric
 from ..project_logging import log
 
 THINK_SUMMARY_MAX_CHARS = 160
@@ -121,10 +122,19 @@ def _extract_gate_json(output_text: str) -> dict[str, Any] | None:
 class HarnessStreamDisplay:
     """Emit human-readable live logs and persist a full Markdown trace inside job_dir."""
 
-    def __init__(self, provider: str, job_dir: Path, *, trace_filename: str = "trace.md") -> None:
+    def __init__(
+        self,
+        provider: str,
+        job_dir: Path,
+        *,
+        trace_filename: str = "trace.md",
+        model: str = "",
+    ) -> None:
         self.provider = provider
         self.job_dir = job_dir.resolve()
         self.trace_path = self.job_dir / trace_filename
+        self._model = str(model or "").strip()
+        self._emitted_step_calls = 0
         self._last_plan_key: tuple[int, int, str] | None = None
         self._trace_lines: list[str] = [f"# Harness Execution Trace ({provider})\n"]
 
@@ -140,6 +150,8 @@ class HarnessStreamDisplay:
             self._trace_lines.append(f"- **{level}**: {cleaned}\n")
 
     def on_start(self, *, model: str = "", conversation_id: str = "", resumed: bool = False) -> None:
+        if model and model.strip():
+            self._model = model.strip()
         mode = "Resume" if resumed else "Start"
         if conversation_id.startswith("session-") and len(conversation_id) > 8:
             short_id = conversation_id[:16]
@@ -314,9 +326,48 @@ class HarnessStreamDisplay:
 
         self._emit("DEBUG", f"[Tool] {tool_name} ({duration_seconds:.1f}s)")
 
-    def on_step_usage(self, step_index: int, usage: dict[str, Any]) -> None:
+    def _emit_usage_metric(
+        self,
+        usage: dict[str, Any],
+        *,
+        duration_seconds: float = 0.0,
+        step_index: int | None = None,
+    ) -> bool:
+        if not usage:
+            return False
+        inp = max(0, int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0))
+        out = max(0, int(usage.get("output_tokens") or usage.get("completion_tokens") or 0))
+        think = max(0, int(usage.get("thinking_tokens") or usage.get("reasoning_tokens") or 0))
+        cached = max(0, int(usage.get("cache_read_tokens") or usage.get("cached_input_tokens") or 0))
+        total = max(0, int(usage.get("total_tokens") or 0)) or (inp + out)
+        if total <= 0 and inp <= 0 and out <= 0 and cached <= 0:
+            return False
+        payload: dict[str, Any] = {
+            "provider": self.provider,
+            "model": self._model,
+            "prompt_tokens": inp,
+            "completion_tokens": out,
+            "total_tokens": total,
+            "thinking_tokens": think,
+            "cache_read_tokens": cached,
+            "latency_ms": round(max(0.0, float(duration_seconds)) * 1000.0, 1),
+        }
+        if step_index is not None:
+            payload["step_index"] = int(step_index)
+        emit_metric("llm_usage", stage="harness", data=payload)
+        return True
+
+    def on_step_usage(
+        self,
+        step_index: int,
+        usage: dict[str, Any],
+        *,
+        duration_seconds: float = 0.0,
+    ) -> None:
         if not usage:
             return
+        if self._emit_usage_metric(usage, duration_seconds=duration_seconds, step_index=step_index):
+            self._emitted_step_calls += 1
         self._emit(
             "DEBUG",
             f"[Tokens] step={step_index} in={usage.get('input_tokens', 0)} "
@@ -333,6 +384,8 @@ class HarnessStreamDisplay:
         denied_actions: list[dict[str, Any]],
         usage: dict[str, Any],
     ) -> None:
+        if self._emitted_step_calls == 0 and usage:
+            self._emit_usage_metric(usage, duration_seconds=duration_seconds)
         self._emit(
             "INFO",
             f"[Done] exit={exit_code} duration={duration_seconds:.1f}s tools={tool_count} "

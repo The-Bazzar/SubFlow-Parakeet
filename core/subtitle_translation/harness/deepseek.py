@@ -328,6 +328,7 @@ class DeepSeekStreamConsumer:
         self._pending_tools: dict[str, tuple[str, dict[str, Any], float]] = {}
         self._turn_index = 0
         self._step_index = 0
+        self._turn_started_mono = time.monotonic()
 
     def _ensure_started(self) -> None:
         if self.display is not None and not self._started:
@@ -401,6 +402,9 @@ class DeepSeekStreamConsumer:
         self.usage["cache_read_tokens"] += cached
         self.usage["thinking_tokens"] += think
         self.usage["total_tokens"] += total
+        now_mono = time.monotonic()
+        turn_dur = max(0.0, now_mono - self._turn_started_mono)
+        self._turn_started_mono = now_mono
         if self.display is not None:
             self.display.on_step_usage(
                 max(1, step_label),
@@ -409,7 +413,9 @@ class DeepSeekStreamConsumer:
                     "output_tokens": out,
                     "thinking_tokens": think,
                     "cache_read_tokens": cached,
+                    "total_tokens": total,
                 },
+                duration_seconds=turn_dur,
             )
 
     def feed_stderr_line(self, raw_line: str) -> None:
@@ -827,7 +833,7 @@ class DeepSeekHarnessAdapter:
             supports_stdin=supports_stdin,
         )
 
-        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
+        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename, model=model)
 
         def _persist_session(cid: str) -> None:
             if supports_session:

@@ -117,6 +117,7 @@ class JobManager:
             self._order.append(item["id"])
             if changed:
                 self.store.upsert_job(item)
+        self.store.backfill_harness_metrics_from_logs(self._jobs.values())
 
     def _persist_job(self, job_id: str, *, seq: int | None = None) -> None:
         with self._lock:

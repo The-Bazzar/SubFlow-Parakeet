@@ -369,6 +369,152 @@ class SqliteJobStoreAndApiTests(unittest.TestCase):
             self.assertEqual(snap1["current_percent"], 2)
             self.assertTrue(snap1["current_elapsed_label"])
 
+    def test_harness_display_emits_live_llm_usage_and_avoids_double_counting(self) -> None:
+        from subtitle_translation.harness.antigravity import AntigravityStreamConsumer
+        from subtitle_translation.harness.display import HarnessStreamDisplay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ev_file = root / "harness.events.jsonl"
+            job_dir = root / "job"
+            job_dir.mkdir()
+
+            with mock.patch.dict(os.environ, {events.EVENT_LOG_ENV_VAR: str(ev_file)}, clear=False):
+                display = HarnessStreamDisplay("antigravity", job_dir, model="gemini-4-carbon-high")
+                consumer = AntigravityStreamConsumer(display=display)
+                consumer.feed_line(
+                    json.dumps(
+                        {
+                            "event": "init",
+                            "init": {"conversation_id": "abc12345", "model": "gemini-4-carbon-high"},
+                        }
+                    )
+                )
+                consumer.feed_line(
+                    json.dumps(
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "step_index": 1,
+                                "step_type": "agent_response",
+                                "state": "DONE",
+                                "duration_seconds": 12.5,
+                                "text_delta": "done",
+                                "usage": {
+                                    "input_tokens": 1200,
+                                    "output_tokens": 450,
+                                    "thinking_tokens": 200,
+                                    "cache_read_tokens": 8000,
+                                    "total_tokens": 1650,
+                                },
+                            },
+                        }
+                    )
+                )
+                consumer.feed_line(
+                    json.dumps(
+                        {
+                            "event": "result",
+                            "result": {
+                                "conversation_id": "abc12345",
+                                "duration_seconds": 14.0,
+                                "usage": {
+                                    "input_tokens": 1200,
+                                    "output_tokens": 450,
+                                    "thinking_tokens": 200,
+                                    "cache_read_tokens": 8000,
+                                    "total_tokens": 1650,
+                                },
+                            },
+                        }
+                    )
+                )
+                # Calling on_finish after per-step emission must not double-count
+                display.on_finish(
+                    exit_code=0,
+                    duration_seconds=14.0,
+                    tool_count=2,
+                    denied_actions=[],
+                    usage=consumer.usage,
+                )
+
+                # Fallback path when no per-step usage arrived
+                fallback_display = HarnessStreamDisplay("codex", job_dir, trace_filename="trace2.md", model="gpt-5")
+                fallback_display.on_finish(
+                    exit_code=0,
+                    duration_seconds=30.0,
+                    tool_count=1,
+                    denied_actions=[],
+                    usage={"input_tokens": 500, "output_tokens": 300, "cache_read_tokens": 1000, "total_tokens": 800},
+                )
+
+            rows = events.read_event_log(ev_file)
+            metric_rows = [r for r in rows if r["kind"] == "metric"]
+            self.assertEqual(len(metric_rows), 2)
+            first = metric_rows[0]["data"]
+            self.assertEqual(first["provider"], "antigravity")
+            self.assertEqual(first["model"], "gemini-4-carbon-high")
+            self.assertEqual(first["prompt_tokens"], 1200)
+            self.assertEqual(first["completion_tokens"], 450)
+            self.assertEqual(first["total_tokens"], 1650)
+            self.assertEqual(first["cache_read_tokens"], 8000)
+            self.assertEqual(first["thinking_tokens"], 200)
+            self.assertEqual(first["latency_ms"], 12500.0)
+            second = metric_rows[1]["data"]
+            self.assertEqual(second["provider"], "codex")
+            self.assertEqual(second["total_tokens"], 800)
+            self.assertEqual(second["cache_read_tokens"], 1000)
+
+    def test_job_store_backfills_historical_harness_metrics_from_logs_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "hist01.log"
+            log_file.write_text(
+                "\n".join(
+                    [
+                        "2026-12-28 22:05:36.433 +08:00 | INFO | - | harness | [Start] provider=antigravity model=gemini-4-carbon-high session=483ec9f8",
+                        "2026-12-28 22:05:54.121 +08:00 | INFO | - | harness | [Think] (10.0s, thinking_tokens=500) reasoning",
+                        "2026-12-28 22:06:14.121 +08:00 | INFO | - | harness | [Think] (20.0s, thinking_tokens=700) reasoning",
+                        "2026-12-28 22:16:04.005 +08:00 | INFO | demo | harness | [Done] exit=0 duration=625.3s tools=20 denied=0 tokens=168425 cache_read=496919",
+                        "2026-12-28 22:16:10.728 +08:00 | INFO | - | harness | [Start] provider=antigravity model=gemini-4-carbon-high session=9e1a3fa6",
+                        "2026-12-28 22:16:40.728 +08:00 | INFO | - | harness | [Think] (30.0s, thinking_tokens=1000) reasoning",
+                        "2026-12-28 22:25:36.112 +08:00 | INFO | demo | harness | [Done] exit=0 duration=562.9s tools=20 denied=0 tokens=171722 cache_read=492879",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            store = JobStore(root / "jobs.sqlite3")
+            try:
+                job = {
+                    "id": "hist01",
+                    "command": "pipeline",
+                    "status": "succeeded",
+                    "stage": "done",
+                    "created_at": "2026-12-28T21:56:10+08:00",
+                    "finished_at": "2026-12-28T22:27:05+08:00",
+                    "log_file": str(log_file),
+                }
+                store.upsert_job(job, seq=1)
+                self.assertEqual(store.backfill_harness_metrics_from_logs([job]), 2)
+                # Second call must be strictly idempotent
+                self.assertEqual(store.backfill_harness_metrics_from_logs([job]), 0)
+
+                metrics = store.get_job_metrics("hist01")
+                self.assertEqual(metrics["llm_calls"], 2)
+                self.assertEqual(metrics["total_tokens"], 340147)
+                self.assertEqual(metrics["cache_read_tokens"], 989798)
+                self.assertEqual(metrics["thinking_tokens"], 2200)
+                self.assertEqual(metrics["avg_latency_ms"], 22500.0)
+                self.assertEqual(metrics["models"], ["gemini-4-carbon-high"])
+
+                summary = store.get_telemetry_summary()
+                self.assertEqual(summary["total_tokens"], 340147)
+                self.assertEqual(summary["cache_read_tokens"], 989798)
+                self.assertEqual(summary["avg_latency_ms"], 22500.0)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

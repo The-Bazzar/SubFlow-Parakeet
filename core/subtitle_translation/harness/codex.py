@@ -206,6 +206,7 @@ class CodexStreamConsumer:
         }
         self._started = False
         self._turn_index = 0
+        self._turn_started_mono: float | None = None
         self._item_started_at: dict[str, float] = {}
         self._last_error_message = ""
 
@@ -273,10 +274,17 @@ class CodexStreamConsumer:
 
         if etype == "turn.started":
             self._turn_index += 1
+            self._turn_started_mono = time.monotonic()
             self._ensure_started()
             return
 
         if etype == "turn.completed":
+            turn_dur = (
+                max(0.0, time.monotonic() - self._turn_started_mono)
+                if self._turn_started_mono is not None
+                else 0.0
+            )
+            self._turn_started_mono = None
             raw_usage = event.get("usage")
             if isinstance(raw_usage, dict):
                 inp = int(raw_usage.get("input_tokens") or 0)
@@ -304,7 +312,9 @@ class CodexStreamConsumer:
                             "output_tokens": out,
                             "thinking_tokens": think,
                             "cache_read_tokens": cached,
+                            "total_tokens": inp + out,
                         },
+                        duration_seconds=turn_dur,
                     )
             return
 
@@ -643,7 +653,7 @@ class CodexAdapter:
                 "-",
             ]
 
-        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
+        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename, model=model)
 
         def _persist_session(cid: str) -> None:
             save_harness_session_state(job_dir, provider=self.provider, conversation_id=cid, model=model)

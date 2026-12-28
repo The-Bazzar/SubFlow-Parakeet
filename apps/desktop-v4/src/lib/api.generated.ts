@@ -141,6 +141,7 @@ export interface JobLogsResponse {
 
 export interface JobMetricsResponse {
   avg_latency_ms?: number;
+  cache_read_tokens?: number;
   completion_tokens?: number;
   job_id: string;
   llm_by_stage?: Record<string, StageLlmMetricModel>;
@@ -148,6 +149,7 @@ export interface JobMetricsResponse {
   models?: string[];
   prompt_tokens?: number;
   stage_durations_sec?: Record<string, number>;
+  thinking_tokens?: number;
   total_latency_ms?: number;
   total_tokens?: number;
 }
@@ -405,12 +407,14 @@ export interface SystemFontsResponseModel {
 export interface TelemetrySummaryResponse {
   avg_latency_ms?: number;
   avg_stage_durations_sec?: Record<string, number>;
+  cache_read_tokens?: number;
   completion_tokens?: number;
   llm_calls?: number;
   models?: string[];
   prompt_tokens?: number;
   status_counts?: Record<string, number>;
   success_rate?: number;
+  thinking_tokens?: number;
   total_jobs?: number;
   total_tokens?: number;
 }

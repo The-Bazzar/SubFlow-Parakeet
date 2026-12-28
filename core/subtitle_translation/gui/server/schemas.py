@@ -157,6 +157,8 @@ class JobMetricsResponse(_OpenModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cache_read_tokens: int = 0
+    thinking_tokens: int = 0
     avg_latency_ms: float = 0.0
     total_latency_ms: float = 0.0
     models: list[str] = Field(default_factory=list)
@@ -172,6 +174,8 @@ class TelemetrySummaryResponse(_OpenModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cache_read_tokens: int = 0
+    thinking_tokens: int = 0
     avg_latency_ms: float = 0.0
     models: list[str] = Field(default_factory=list)
     avg_stage_durations_sec: dict[str, float] = Field(default_factory=dict)

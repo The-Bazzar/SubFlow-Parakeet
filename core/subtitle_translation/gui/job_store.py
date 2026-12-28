@@ -4,15 +4,38 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from ..artifacts import read_json_object
 
 SCHEMA_VERSION = 1
+
+_HARNESS_START_RE = re.compile(r"\[(?:Start|Resume)\]\s+provider=(\S+)\s+model=(\S+)")
+_HARNESS_THINK_RE = re.compile(r"\[Think\]\s+\(([0-9.]+)s(?:,\s*thinking_tokens=(\d+))?\)")
+_HARNESS_DONE_RE = re.compile(
+    r"\[Done\]\s+exit=\d+\s+duration=([0-9.]+)s\s+tools=\d+\s+denied=\d+\s+tokens=(\d+)\s+cache_read=(\d+)"
+)
+_TERMINAL_JOB_STATUSES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
+
+
+def _parse_metric_extras(data_json: str | None) -> tuple[int, int]:
+    """Extract (cache_read_tokens, thinking_tokens) from a job_metrics.data_json blob."""
+    if not data_json:
+        return 0, 0
+    try:
+        parsed = json.loads(str(data_json))
+    except ValueError:
+        return 0, 0
+    if not isinstance(parsed, dict):
+        return 0, 0
+    cached = max(0, int(parsed.get("cache_read_tokens") or 0))
+    thinking = max(0, int(parsed.get("thinking_tokens") or 0))
+    return cached, thinking
 
 
 class JobStore:
@@ -310,11 +333,101 @@ class JobStore:
             "events": events,
         }
 
+    def backfill_harness_metrics_from_logs(self, jobs: Iterable[Mapping[str, Any]]) -> int:
+        """Backfill ``llm_usage`` rows from existing Harness job logs for terminal jobs with zero metrics."""
+        candidates: list[Mapping[str, Any]] = [
+            job
+            for job in jobs
+            if str(job.get("status") or "") in _TERMINAL_JOB_STATUSES and str(job.get("log_file") or "").strip()
+        ]
+        if not candidates:
+            return 0
+
+        with self._lock:
+            existing_rows = self._conn.execute(
+                "SELECT DISTINCT job_id FROM job_metrics WHERE metric_name = 'llm_usage'"
+            ).fetchall()
+            already_populated = {str(r["job_id"]) for r in existing_rows}
+
+        inserted = 0
+        for job in candidates:
+            job_id = str(job.get("id") or "")
+            if not job_id or job_id in already_populated:
+                continue
+            log_path = Path(str(job.get("log_file") or ""))
+            if not log_path.is_file():
+                continue
+            try:
+                text = log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "[Done]" not in text or "tokens=" not in text:
+                continue
+
+            provider = ""
+            model = ""
+            think_durs: list[float] = []
+            think_tokens = 0
+            records: list[dict[str, Any]] = []
+            for line in text.splitlines():
+                m_start = _HARNESS_START_RE.search(line)
+                if m_start:
+                    provider = m_start.group(1).strip()
+                    model = m_start.group(2).strip()
+                    think_durs.clear()
+                    think_tokens = 0
+                    continue
+                m_think = _HARNESS_THINK_RE.search(line)
+                if m_think:
+                    with contextlib.suppress(ValueError):
+                        think_durs.append(float(m_think.group(1)))
+                    if m_think.group(2):
+                        with contextlib.suppress(ValueError):
+                            think_tokens += int(m_think.group(2))
+                    continue
+                m_done = _HARNESS_DONE_RE.search(line)
+                if m_done:
+                    dur_sec = float(m_done.group(1))
+                    tokens = int(m_done.group(2))
+                    cache_read = int(m_done.group(3))
+                    if tokens > 0 or cache_read > 0:
+                        avg_turn_ms = (
+                            round((sum(think_durs) / len(think_durs)) * 1000.0, 1)
+                            if think_durs
+                            else 0.0
+                        )
+                        records.append(
+                            {
+                                "metric": "llm_usage",
+                                "provider": provider or "harness",
+                                "model": model,
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                                "total_tokens": tokens,
+                                "thinking_tokens": think_tokens,
+                                "cache_read_tokens": cache_read,
+                                "latency_ms": avg_turn_ms,
+                                "session_duration_sec": round(dur_sec, 1),
+                                "backfilled": True,
+                            }
+                        )
+                    think_durs.clear()
+                    think_tokens = 0
+
+            if not records:
+                continue
+            ts = str(job.get("finished_at") or job.get("created_at") or "")
+            with self._lock, self._conn:
+                for rec in records:
+                    self._insert_metric_unlocked(job_id, {"ts": ts, "stage": "harness"}, rec)
+                    inserted += 1
+        return inserted
+
     def get_job_metrics(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             metric_rows = self._conn.execute(
                 """
-                SELECT stage, metric_name, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms
+                SELECT stage, metric_name, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, data_json
                 FROM job_metrics
                 WHERE job_id = ?
                 ORDER BY id ASC
@@ -335,7 +448,10 @@ class JobStore:
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
+        cache_read_tokens = 0
+        thinking_tokens = 0
         total_latency_ms = 0.0
+        latency_samples = 0
         models_used: set[str] = set()
         by_stage: dict[str, dict[str, Any]] = {}
 
@@ -346,10 +462,15 @@ class JobStore:
                 c = int(row["completion_tokens"] or 0)
                 t = int(row["total_tokens"] or (p + c))
                 lat = float(row["latency_ms"] or 0.0)
+                cr, th = _parse_metric_extras(row["data_json"])
                 prompt_tokens += p
                 completion_tokens += c
                 total_tokens += t
-                total_latency_ms += lat
+                cache_read_tokens += cr
+                thinking_tokens += th
+                if lat > 0.0:
+                    total_latency_ms += lat
+                    latency_samples += 1
                 model = str(row["model"] or "").strip()
                 if model:
                     models_used.add(model)
@@ -376,7 +497,9 @@ class JobStore:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
-            "avg_latency_ms": round(total_latency_ms / llm_calls, 1) if llm_calls else 0.0,
+            "cache_read_tokens": cache_read_tokens,
+            "thinking_tokens": thinking_tokens,
+            "avg_latency_ms": round(total_latency_ms / latency_samples, 1) if latency_samples else 0.0,
             "total_latency_ms": round(total_latency_ms, 1),
             "models": sorted(models_used),
             "llm_by_stage": by_stage,
@@ -399,7 +522,10 @@ class JobStore:
             prompt_tokens = 0
             completion_tokens = 0
             total_tokens = 0
+            cache_read_tokens = 0
+            thinking_tokens = 0
             total_latency_ms = 0.0
+            latency_samples = 0
             models_used: set[str] = set()
             stage_totals: dict[str, list[float]] = {}
 
@@ -407,7 +533,7 @@ class JobStore:
                 placeholders = ",".join("?" for _ in job_ids)
                 m_rows = self._conn.execute(
                     f"""
-                    SELECT model, prompt_tokens, completion_tokens, total_tokens, latency_ms
+                    SELECT model, prompt_tokens, completion_tokens, total_tokens, latency_ms, data_json
                     FROM job_metrics
                     WHERE metric_name = 'llm_usage' AND job_id IN ({placeholders})
                     """,
@@ -418,7 +544,13 @@ class JobStore:
                     prompt_tokens += int(row["prompt_tokens"] or 0)
                     completion_tokens += int(row["completion_tokens"] or 0)
                     total_tokens += int(row["total_tokens"] or 0)
-                    total_latency_ms += float(row["latency_ms"] or 0.0)
+                    lat = float(row["latency_ms"] or 0.0)
+                    cr, th = _parse_metric_extras(row["data_json"])
+                    cache_read_tokens += cr
+                    thinking_tokens += th
+                    if lat > 0.0:
+                        total_latency_ms += lat
+                        latency_samples += 1
                     model = str(row["model"] or "").strip()
                     if model:
                         models_used.add(model)
@@ -455,7 +587,9 @@ class JobStore:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
-            "avg_latency_ms": round(total_latency_ms / llm_calls, 1) if llm_calls else 0.0,
+            "cache_read_tokens": cache_read_tokens,
+            "thinking_tokens": thinking_tokens,
+            "avg_latency_ms": round(total_latency_ms / latency_samples, 1) if latency_samples else 0.0,
             "models": sorted(models_used),
             "avg_stage_durations_sec": avg_stage_durations,
         }

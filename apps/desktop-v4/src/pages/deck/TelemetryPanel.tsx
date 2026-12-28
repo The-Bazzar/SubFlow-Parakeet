@@ -13,10 +13,25 @@ function formatTokens(n: number | undefined): string {
   return String(val);
 }
 
+function formatLatency(ms: number | undefined): string {
+  const val = Number(ms || 0);
+  if (val <= 0) return "—";
+  if (val < 1_000) return `${Math.round(val)} ms`;
+  const sec = val / 1_000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${mins}m${String(rem).padStart(2, "0")}s`;
+}
+
 export function TelemetryPanel() {
   const api = useWorkbenchStore((s) => s.api);
   const jobsCount = useWorkbenchStore((s) => s.jobs.length);
   const selectedJobId = useWorkbenchStore((s) => s.selectedJobId);
+  const selectedJobStatus = useWorkbenchStore((s) => {
+    const target = s.jobs.find((j) => j.id === s.selectedJobId);
+    return `${target?.status || ""}:${target?.stage || ""}`;
+  });
 
   const [expanded, setExpanded] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
@@ -42,7 +57,7 @@ export function TelemetryPanel() {
 
   React.useEffect(() => {
     if (expanded) void loadTelemetry();
-  }, [expanded, jobsCount, selectedJobId, loadTelemetry]);
+  }, [expanded, jobsCount, selectedJobId, selectedJobStatus, loadTelemetry]);
 
   const stageEntries = Object.entries(summary?.avg_stage_durations_sec || {});
   const maxStageSec = stageEntries.reduce((mx, [, s]) => Math.max(mx, s), 1);
@@ -90,13 +105,18 @@ export function TelemetryPanel() {
               <div className="mt-0.5 font-mono text-[15px] font-semibold text-ink tabular-nums">
                 {formatTokens(summary?.total_tokens)}
               </div>
+              {(summary?.cache_read_tokens ?? 0) > 0 ? (
+                <div className="mt-0.5 text-[10.5px] font-mono text-ink-subtle tabular-nums">
+                  缓存命中 {formatTokens(summary?.cache_read_tokens)}
+                </div>
+              ) : null}
             </div>
             <div className="rounded-lg border border-line/80 bg-canvas/60 px-3 py-2">
               <div className="text-[11px] text-ink-subtle flex items-center gap-1">
                 <Clock className="size-3" /> 平均 LLM 延迟
               </div>
               <div className="mt-0.5 font-mono text-[15px] font-semibold text-ink tabular-nums">
-                {summary?.avg_latency_ms ? `${Math.round(summary.avg_latency_ms)} ms` : "—"}
+                {formatLatency(summary?.avg_latency_ms)}
               </div>
             </div>
             <div className="rounded-lg border border-line/80 bg-canvas/60 px-3 py-2">
@@ -104,6 +124,11 @@ export function TelemetryPanel() {
               <div className="mt-0.5 font-mono text-[15px] font-semibold text-ink tabular-nums">
                 {jobMetrics ? `${formatTokens(jobMetrics.total_tokens)} (${jobMetrics.llm_calls ?? 0} 次)` : "—"}
               </div>
+              {(jobMetrics?.cache_read_tokens ?? 0) > 0 ? (
+                <div className="mt-0.5 text-[10.5px] font-mono text-ink-subtle tabular-nums">
+                  缓存命中 {formatTokens(jobMetrics?.cache_read_tokens)}
+                </div>
+              ) : null}
             </div>
           </div>
 

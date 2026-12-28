@@ -332,7 +332,7 @@ class AntigravityStreamConsumer:
                         )
                         if reply_text.strip():
                             self.display.on_reply(reply_text, duration_seconds=dur)
-                        self.display.on_step_usage(step_index, step_usage)
+                        self.display.on_step_usage(step_index, step_usage, duration_seconds=dur)
                 elif state == "ERROR":
                     self._thought_buffers.pop(step_index, None)
                     self._reply_buffers.pop(step_index, None)
@@ -587,7 +587,7 @@ class AntigravityAdapter:
             ]
         )
 
-        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename)
+        display = HarnessStreamDisplay(self.provider, job_dir, trace_filename=trace_filename, model=model)
 
         def _persist_session(cid: str) -> None:
             save_harness_session_state(job_dir, provider=self.provider, conversation_id=cid, model=model)

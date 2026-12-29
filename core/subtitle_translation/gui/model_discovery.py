@@ -606,7 +606,7 @@ def test_provider_connection(
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
             last_error_code = "network_error"
-            logger.warning("Provider connection probe failed for %s (%s): %s", pname, endpoint, err)
+            logger.warning("Provider connection probe failed (%s)", type(err).__name__)
             if isinstance(err, TimeoutError):
                 last_error = "连接超时，请检查网络或代理设置。"
             elif is_local:

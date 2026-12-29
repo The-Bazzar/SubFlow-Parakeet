@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,6 +26,7 @@ from .path_guard import validate_local_file
 from .state import ServerState
 
 router = APIRouter(tags=["config"])
+logger = logging.getLogger(__name__)
 _TOOL_UPDATE_LOCK = threading.Lock()
 _ACTIVE_TOOL_UPDATES: set[str] = set()
 
@@ -629,13 +632,15 @@ def test_proxy(payload: ProxyTestPayload) -> dict[str, Any]:
 @router.post("/api/tools/cookies-test", response_model=schemas.CookiesTestResponseModel)
 def test_cookies(payload: CookiesTestPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
-    checked_cookies_file = payload.cookies_file
-    if (payload.mode or "").strip().lower() == "file" and (payload.cookies_file or "").strip():
+    norm_mode = (payload.mode or "auto").strip().lower()
+    resolved_cookies_path: Path | None = None
+    if norm_mode == "file" and (payload.cookies_file or "").strip():
         try:
-            checked_cookies_file = str(
-                validate_local_file(payload.cookies_file, allowed_exts={".txt", ".cookies"})
+            resolved_cookies_path = validate_local_file(
+                payload.cookies_file, allowed_exts={".txt", ".cookies"}
             )
         except ValueError as exc:
+            logger.warning("Rejected invalid cookies file path: %s", exc)
             return {
                 "ok": False,
                 "mode": "file",
@@ -643,15 +648,16 @@ def test_cookies(payload: CookiesTestPayload, request: Request) -> dict[str, Any
                 "cookie_count": 0,
                 "youtube_cookie_count": 0,
                 "error_code": "invalid_path",
-                "summary": f"Cookies 文件路径无效：{exc}",
+                "summary": "Cookies 文件路径无效，请选择本机有效的 .txt 格式 Netscape Cookies 文件。",
                 "hint": "请选择本机有效的 .txt 格式 Netscape Cookies 文件。",
             }
     return tool_updater.test_ytdlp_cookies(
         st.project_dir,
         st.workspace_dir,
-        mode=payload.mode,
+        mode=norm_mode,
         browser=payload.browser,
-        cookies_file=checked_cookies_file,
+        cookies_file="",
+        resolved_cookies_path=resolved_cookies_path,
     )
 
 

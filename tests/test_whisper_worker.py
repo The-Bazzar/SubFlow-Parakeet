@@ -490,6 +490,19 @@ class WorkerProtocolTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.root = pathlib.Path(self.temp_dir.name)
         self.log_path = self.root / "worker.log"
+        # Ensure spawned multiprocessing workers can always import tests.test_whisper_worker
+        # even when pytest is invoked via a console-script entrypoint (`uv run pytest`).
+        orig_pythonpath = os.environ.get("PYTHONPATH")
+        root_str = str(ROOT)
+        existing_parts = [p for p in (orig_pythonpath or "").split(os.pathsep) if p]
+        if root_str not in existing_parts:
+            os.environ["PYTHONPATH"] = os.pathsep.join([root_str, *existing_parts])
+            def _restore_pythonpath() -> None:
+                if orig_pythonpath is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = orig_pythonpath
+            self.addCleanup(_restore_pythonpath)
         self.config = AsrWorkerConfig(
             model="fake-model",
             device="cpu",
@@ -538,11 +551,21 @@ class WorkerProtocolTests(unittest.TestCase):
         )
 
     def controller(self, **overrides):
-        return AsrWorkerController(
+        ctrl = AsrWorkerController(
             self.config,
             backend_factory="tests.test_whisper_worker:FakeBackend",
             **overrides,
         )
+        started = [False]
+        orig_start = ctrl.start
+
+        def _tracked_start():
+            started[0] = True
+            return orig_start()
+
+        ctrl.start = _tracked_start
+        self.addCleanup(lambda: ctrl.close() if started[0] else None)
+        return ctrl
 
     def test_worker_command_values_are_stable(self):
         self.assertEqual(

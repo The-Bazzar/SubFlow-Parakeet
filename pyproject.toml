@@ -69,7 +69,7 @@ subtitle_translation = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["core"]
+pythonpath = [".", "core"]
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers"]
 

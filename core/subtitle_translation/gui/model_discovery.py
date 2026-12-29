@@ -9,6 +9,7 @@ Tier 3: Offline local fallback to ``providers.json`` ``default_model`` + ``model
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ProjectConfig
+
+logger = logging.getLogger(__name__)
 
 _MODEL_CATALOG_LOCK = threading.RLock()
 _OPENROUTER_PUBLIC_MODELS_URL = "https://openrouter.ai/api/v1/models"
@@ -603,12 +606,13 @@ def test_provider_connection(
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
             last_error_code = "network_error"
-            reason = getattr(err, "reason", None)
-            detail = str(reason or err).strip() or type(err).__name__
-            if is_local:
-                last_error = f"无法连接本地服务（{base_url}）：{detail}"
+            logger.warning("Provider connection probe failed for %s (%s): %s", pname, endpoint, err)
+            if isinstance(err, TimeoutError):
+                last_error = "连接超时，请检查网络或代理设置。"
+            elif is_local:
+                last_error = f"无法连接本地服务（{base_url}），请确认服务已启动。"
             else:
-                last_error = f"网络或代理不可达（{detail}），请检查网络或代理设置。"
+                last_error = "网络或代理不可达，请检查网络、DNS 或代理设置。"
         except ValueError:
             last_latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
             last_error_code = "invalid_response"

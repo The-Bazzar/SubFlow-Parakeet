@@ -713,6 +713,19 @@ class AsrWaveSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = pathlib.Path(self.temp_dir.name)
+        # Ensure spawned worker subprocesses can always import tests.test_whisper_worker
+        # when pytest runs via console-script entrypoints such as `uv run pytest`.
+        orig_pythonpath = os.environ.get("PYTHONPATH")
+        repo_root = str(pathlib.Path(__file__).resolve().parents[1])
+        existing_parts = [p for p in (orig_pythonpath or "").split(os.pathsep) if p]
+        if repo_root not in existing_parts:
+            os.environ["PYTHONPATH"] = os.pathsep.join([repo_root, *existing_parts])
+            def _restore_pythonpath() -> None:
+                if orig_pythonpath is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = orig_pythonpath
+            self.addCleanup(_restore_pythonpath)
         cwd_patch = mock.patch("batch_scheduler.Path.cwd", return_value=self.root)
         cwd_patch.start()
         self.addCleanup(cwd_patch.stop)

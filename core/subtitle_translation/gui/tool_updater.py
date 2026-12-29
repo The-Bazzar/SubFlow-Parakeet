@@ -9,9 +9,11 @@ binary downloads when a tool is missing or standalone mode is requested.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
+import string
 import subprocess
 import time
 import urllib.error
@@ -25,6 +27,8 @@ from typing import Any
 from .. import __version__
 from ..config import ProjectConfig, resolve_standard_tool_candidates
 from ..process import capture_command
+
+logger = logging.getLogger(__name__)
 
 USER_AGENT = f"SubFlow-Parakeet-Workbench/{__version__} (+https://github.com/yt-dlp/yt-dlp)"
 YTDLP_CHANNELS = ("stable", "nightly", "master")
@@ -543,7 +547,52 @@ def test_proxy_connectivity(proxy_url: str, *, enabled: bool = True, timeout: fl
 
 
 _EXTRACTED_COOKIES_RE = re.compile(r"Extracted\s+(\d+)\s+cookies?\s+from\b", re.IGNORECASE)
-_BROWSER_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_+:.\\/\- ]{0,160}$")
+_VIDEO_COOKIE_DOMAINS: tuple[str, ...] = ("youtube.com", "youtu.be", "bilibili.com")
+_ALLOWED_COOKIE_BROWSERS: dict[str, str] = {
+    "brave": "brave",
+    "chrome": "chrome",
+    "chromium": "chromium",
+    "edge": "edge",
+    "firefox": "firefox",
+    "opera": "opera",
+    "safari": "safari",
+    "vivaldi": "vivaldi",
+    "whale": "whale",
+}
+_SAFE_PROFILE_CHAR_MAP: dict[str, str] = {
+    ch: ch for ch in (string.ascii_letters + string.digits + " _.-")
+}
+
+
+def _is_video_cookie_domain(raw_domain: str) -> bool:
+    """Return True only for exact video platform hosts or their proper subdomains."""
+    host = raw_domain.removeprefix("#HttpOnly_").strip().lower().lstrip(".")
+    if not host:
+        return False
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in _VIDEO_COOKIE_DOMAINS)
+
+
+def _sanitize_browser_cookie_spec(raw_browser: str) -> str | None:
+    """Reconstruct a validated yt-dlp ``browser[:profile]`` token from strict allowlists."""
+    cleaned = (raw_browser or "chrome").strip()
+    if not cleaned or cleaned.startswith("-"):
+        return None
+    raw_name, has_sep, raw_profile = cleaned.partition(":")
+    safe_name = _ALLOWED_COOKIE_BROWSERS.get(raw_name.strip().lower())
+    if safe_name is None:
+        return None
+    if not has_sep:
+        return safe_name
+    prof = raw_profile.strip()
+    if not prof or len(prof) > 80 or prof.startswith("-") or ".." in prof:
+        return None
+    rebuilt_chars: list[str] = []
+    for ch in prof:
+        mapped = _SAFE_PROFILE_CHAR_MAP.get(ch)
+        if mapped is None:
+            return None
+        rebuilt_chars.append(mapped)
+    return f"{safe_name}:{''.join(rebuilt_chars)}"
 
 
 def _count_netscape_cookies(path: Path) -> tuple[int, int]:
@@ -559,8 +608,7 @@ def _count_netscape_cookies(path: Path) -> tuple[int, int]:
         if len(cols) < 7:
             continue
         total += 1
-        domain = cols[0].removeprefix("#HttpOnly_").lower()
-        if "youtube.com" in domain or "youtu.be" in domain or "bilibili.com" in domain:
+        if _is_video_cookie_domain(cols[0]):
             youtube += 1
     return total, youtube
 
@@ -649,6 +697,7 @@ def test_ytdlp_cookies(
     mode: str = "auto",
     browser: str = "chrome",
     cookies_file: str = "",
+    resolved_cookies_path: Path | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Verify yt-dlp cookie extraction (browser, custom file, workspace auto, or disabled) without leaking secrets."""
@@ -657,11 +706,11 @@ def test_ytdlp_cookies(
         return {
             "ok": False,
             "mode": norm_mode,
-            "browser": browser,
+            "browser": "",
             "cookie_count": 0,
             "youtube_cookie_count": 0,
             "error_code": "invalid_mode",
-            "summary": f"不支持的 Cookies 模式：{norm_mode}",
+            "summary": "不支持的 Cookies 模式，请选择 auto / browser / file / none。",
             "hint": "请选择 auto / browser / file / none。",
         }
 
@@ -678,11 +727,29 @@ def test_ytdlp_cookies(
         }
 
     if norm_mode in {"file", "auto"}:
-        target = (
-            Path(cookies_file).expanduser()
-            if norm_mode == "file" and (cookies_file or "").strip()
-            else Path(workspace_dir) / "cookies.txt"
-        )
+        target: Path
+        if norm_mode == "file" and resolved_cookies_path is not None:
+            target = resolved_cookies_path
+        elif norm_mode == "file" and (cookies_file or "").strip():
+            from .server.path_guard import validate_local_file
+
+            try:
+                target = validate_local_file(cookies_file, allowed_exts={".txt", ".cookies"})
+            except ValueError as exc:
+                logger.warning("Rejected cookies file path in test_ytdlp_cookies: %s", exc)
+                return {
+                    "ok": False,
+                    "mode": norm_mode,
+                    "browser": "",
+                    "cookie_count": 0,
+                    "youtube_cookie_count": 0,
+                    "error_code": "file_missing",
+                    "summary": "未找到有效的本地 Cookies 文件。",
+                    "hint": "请先点击「浏览」选择导出的 .txt 格式 cookies.txt，或点击「编辑 cookies.txt」粘贴 Netscape 格式内容。",
+                }
+        else:
+            target = Path(workspace_dir) / "cookies.txt"
+
         if not target.is_file():
             return {
                 "ok": False,
@@ -691,12 +758,13 @@ def test_ytdlp_cookies(
                 "cookie_count": 0,
                 "youtube_cookie_count": 0,
                 "error_code": "file_missing",
-                "summary": f"未找到 Cookies 文件：{target}",
+                "summary": f"未找到 Cookies 文件：{target.name}",
                 "hint": "请先点击「浏览」选择导出的 cookies.txt，或点击「编辑 cookies.txt」粘贴 Netscape 格式内容。",
             }
         try:
             total, yt_count = _count_netscape_cookies(target)
         except OSError as exc:
+            logger.warning("Failed to read cookies file %s: %s", target, exc)
             return {
                 "ok": False,
                 "mode": norm_mode,
@@ -704,7 +772,7 @@ def test_ytdlp_cookies(
                 "cookie_count": 0,
                 "youtube_cookie_count": 0,
                 "error_code": "file_unreadable",
-                "summary": f"无法读取 Cookies 文件：{exc}",
+                "summary": "无法读取 Cookies 文件，请检查文件权限或编码格式。",
                 "hint": "请检查文件权限或编码格式。",
             }
         if total == 0:
@@ -731,12 +799,12 @@ def test_ytdlp_cookies(
         }
 
     # norm_mode == "browser"
-    spec = (browser or "chrome").strip()
-    if not spec or spec.startswith("-") or not _BROWSER_SPEC_RE.match(spec):
+    safe_spec = _sanitize_browser_cookie_spec(browser)
+    if safe_spec is None:
         return {
             "ok": False,
             "mode": "browser",
-            "browser": spec,
+            "browser": "",
             "cookie_count": 0,
             "youtube_cookie_count": 0,
             "error_code": "invalid_browser",
@@ -750,7 +818,7 @@ def test_ytdlp_cookies(
         return {
             "ok": False,
             "mode": "browser",
-            "browser": spec,
+            "browser": safe_spec,
             "cookie_count": 0,
             "youtube_cookie_count": 0,
             "error_code": "ytdlp_missing",
@@ -761,7 +829,7 @@ def test_ytdlp_cookies(
     cmd = [
         ytdlp_path,
         "--cookies-from-browser",
-        spec,
+        safe_spec,
         "--simulate",
         "--skip-download",
         "http://127.0.0.1:1/",
@@ -782,27 +850,28 @@ def test_ytdlp_cookies(
         return {
             "ok": False,
             "mode": "browser",
-            "browser": spec,
+            "browser": safe_spec,
             "cookie_count": 0,
             "youtube_cookie_count": 0,
             "error_code": "timeout",
-            "summary": f"读取 {spec} Cookies 超时（>{int(timeout)}s）。",
+            "summary": f"读取 {safe_spec} Cookies 超时（>{int(timeout)}s）。",
             "hint": "可能系统正在弹出钥匙串授权窗口，或浏览器数据库体积过大/被锁定。",
         }
     except OSError as exc:
+        logger.warning("Failed to launch yt-dlp for browser cookie probe: %s", exc)
         return {
             "ok": False,
             "mode": "browser",
-            "browser": spec,
+            "browser": safe_spec,
             "cookie_count": 0,
             "youtube_cookie_count": 0,
             "error_code": "exec_failed",
-            "summary": f"启动 yt-dlp 失败：{exc}",
+            "summary": "启动 yt-dlp 失败，请检查 yt-dlp 路径配置是否正确。",
             "hint": "请检查 yt-dlp 路径配置是否正确。",
         }
 
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-    return _classify_browser_cookie_output(spec, combined)
+    return _classify_browser_cookie_output(safe_spec, combined)
 
 
 def _download_with_progress(

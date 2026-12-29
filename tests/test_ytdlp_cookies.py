@@ -65,37 +65,45 @@ class YtdlpCookiesTests(unittest.TestCase):
             cookie_file.write_text(
                 "# Netscape HTTP Cookie File\n"
                 ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tplaceholder_val\n"
+                "evil-youtube.com.example.org\tTRUE\t/\tTRUE\t1893456000\tFAKE\tval\n"
+                "notbilibili.com\tTRUE\t/\tTRUE\t1893456000\tFAKE2\tval\n"
+                ".bilibili.com\tTRUE\t/\tTRUE\t1893456000\tSESSDATA\tplaceholder_val3\n"
                 "#HttpOnly_.google.com\tTRUE\t/\tTRUE\t1893456000\tNID\tplaceholder_val2\n",
                 encoding="utf-8",
             )
             res_auto = tool_updater.test_ytdlp_cookies(root, root, mode="auto")
             self.assertTrue(res_auto["ok"])
-            self.assertEqual(res_auto["cookie_count"], 2)
-            self.assertEqual(res_auto["youtube_cookie_count"], 1)
+            self.assertEqual(res_auto["cookie_count"], 5)
+            self.assertEqual(res_auto["youtube_cookie_count"], 2)
 
     def test_test_ytdlp_cookies_classifies_browser_success_and_windows_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_tools = [{"id": "ytdlp", "installed": True, "path": "yt-dlp"}]
 
-            # Reject CLI flag injection
-            bad = tool_updater.test_ytdlp_cookies(root, root, mode="browser", browser="--exec calc")
-            self.assertFalse(bad["ok"])
-            self.assertEqual(bad["error_code"], "invalid_browser")
+            # Reject CLI flag injection, unknown browsers, and path traversal profiles
+            for bad_browser in ("--exec calc", "calc", "chrome:../../etc/passwd", "firefox:foo;rm"):
+                bad = tool_updater.test_ytdlp_cookies(root, root, mode="browser", browser=bad_browser)
+                self.assertFalse(bad["ok"], bad_browser)
+                self.assertEqual(bad["error_code"], "invalid_browser", bad_browser)
 
             with mock.patch.object(tool_updater, "inspect_local_tools", return_value=fake_tools):
-                # Success extraction
+                # Success extraction (including profile spec)
                 proc_ok = subprocess.CompletedProcess(
                     args=[],
                     returncode=1,
                     stdout="Extracting cookies from firefox\nExtracted 318 cookies from firefox\n",
                     stderr="ERROR: Unable to download webpage: Connection refused",
                 )
-                with mock.patch.object(tool_updater.subprocess, "run", return_value=proc_ok):
+                with mock.patch.object(tool_updater.subprocess, "run", return_value=proc_ok) as run_mock:
                     ok_res = tool_updater.test_ytdlp_cookies(root, root, mode="browser", browser="firefox")
                     self.assertTrue(ok_res["ok"])
                     self.assertEqual(ok_res["cookie_count"], 318)
                     self.assertIn("318", ok_res["summary"])
+
+                    prof_res = tool_updater.test_ytdlp_cookies(root, root, mode="browser", browser="chrome:Profile 1")
+                    self.assertTrue(prof_res["ok"])
+                    self.assertEqual(run_mock.call_args.args[0][2], "chrome:Profile 1")
 
                 # Chrome locked DB
                 proc_locked = subprocess.CompletedProcess(

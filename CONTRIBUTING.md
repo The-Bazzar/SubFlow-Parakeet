@@ -18,7 +18,7 @@
 
 ## 本地验证门禁（提交 PR 前必跑）
 
-推荐使用跨平台统一门禁脚本一键跑齐全部 6 项检查（Python / 前端 / Rust）：
+推荐使用跨平台统一门禁脚本一键跑齐全部 11 项检查（Python / OpenAPI 契约 / 前端 / Rust）：
 
 ```powershell
 # Windows
@@ -34,12 +34,14 @@
 # 1. AST 代码健康棘轮（禁止新增宽泛 except Exception / 静默 except: pass / 测试私有属性补丁）
 .venv/Scripts/python.exe scripts/check_code_health.py
 
-# 2. 核心文档相对路径巡检 & Ruff 静态错误检查
+# 2. 核心文档相对路径巡检、Ruff、Pyright 与 OpenAPI TS 契约校验
 .venv/Scripts/python.exe scripts/check_agents_md.py
 .venv/Scripts/python.exe -m ruff check core scripts tests
+.venv/Scripts/python.exe -m pyright
+.venv/Scripts/python.exe scripts/export_openapi.py --check
 
 # 3. 单元测试套件
-.venv/Scripts/python.exe -m unittest discover -s tests
+.venv/Scripts/python.exe -m pytest -q
 
 # 4. v4 桌面前端类型检查与单测
 cd apps/desktop-v4 && pnpm run typecheck && pnpm run test

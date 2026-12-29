@@ -105,6 +105,32 @@ export function isCueEnglishCleaned(c: CueRow): boolean {
   return c.displayEn.trim() !== "" && c.displayEn.trim() !== c.rawEn.trim();
 }
 
+const CJK_BOUNDARY_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+/**
+ * Join split cue translations back into a segment-level sentence without inserting
+ * spurious ASCII spaces between CJK characters (while keeping spaces between Latin words).
+ */
+export function joinCueTranslations(parts: string[]): string {
+  let out = "";
+  for (const raw of parts) {
+    const piece = raw.trim();
+    if (!piece) continue;
+    if (!out) {
+      out = piece;
+      continue;
+    }
+    const prevChar = out[out.length - 1];
+    const nextChar = piece[0];
+    if (CJK_BOUNDARY_RE.test(prevChar) || CJK_BOUNDARY_RE.test(nextChar)) {
+      out += piece;
+    } else {
+      out += ` ${piece}`;
+    }
+  }
+  return out;
+}
+
 function flattenSegments(doc: SubtitleDocument): CueRow[] {
   const rows: CueRow[] = [];
   for (const seg of doc.segments || []) {
@@ -452,7 +478,7 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
       if (!list.some(isCueDirty)) continue;
       patches.push({
         id: segId,
-        translation: list.map((c) => c.zh.trim()).filter(Boolean).join(" "),
+        translation: joinCueTranslations(list.map((c) => c.zh)),
         split_events: list.map((c) => ({
           id: c.eventId,
           zh: c.zh.trim(),
@@ -476,8 +502,6 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
         doc: res,
         cues: refreshedCues,
         docSaving: false,
-        undoStack: [],
-        redoStack: [],
       });
       toast.success(
         reexport

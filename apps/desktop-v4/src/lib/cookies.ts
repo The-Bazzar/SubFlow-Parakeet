@@ -4,7 +4,7 @@ export interface CookieBrowserOption {
 }
 
 export const COOKIE_BROWSERS: CookieBrowserOption[] = [
-  { value: "firefox", label: "Firefox（推荐 · 无需关浏览器）" },
+  { value: "firefox", label: "Firefox（推荐）" },
   { value: "chrome", label: "Google Chrome" },
   { value: "edge", label: "Microsoft Edge" },
   { value: "brave", label: "Brave" },

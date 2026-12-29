@@ -1,9 +1,9 @@
 import * as React from "react";
 import { MotionConfig } from "framer-motion";
 import { AlertCircle } from "lucide-react";
-import { Toaster } from "sonner";
+import { AmbientBackdrop } from "@/components/shell/AmbientBackdrop";
 import { GlobalDropVeil } from "@/components/shell/GlobalDropVeil";
-import { NavRail } from "@/components/shell/NavRail";
+import { LiquidToaster } from "@/components/shell/LiquidToaster";
 import { QuitConfirmDialog } from "@/components/shell/QuitConfirmDialog";
 import { RuntimeBootstrapScreen } from "@/components/shell/RuntimeBootstrapScreen";
 import { TelemetryBar } from "@/components/shell/TelemetryBar";
@@ -40,41 +40,37 @@ function TabFallback() {
   return (
     <div className="flex h-full w-full flex-col gap-4 p-6 animate-pulse">
       <div className="h-6 w-48 rounded-lg bg-subtle" />
-      <div className="h-32 w-full rounded-xl bg-surface border border-line" />
-      <div className="flex-1 w-full rounded-xl bg-surface border border-line" />
+      <div className="sf-glass-card h-36 w-full rounded-2xl" />
+      <div className="sf-glass-card flex-1 w-full rounded-2xl" />
     </div>
   );
 }
 
 function BootSkeleton() {
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="w-[180px] shrink-0 border-r border-line bg-chrome p-3 flex flex-col gap-2">
-        <div className="h-8 w-full rounded-lg bg-subtle/80 animate-pulse" />
-        <div className="h-8 w-full rounded-lg bg-subtle/60 animate-pulse" />
-        <div className="h-8 w-full rounded-lg bg-subtle/50 animate-pulse" />
-        <div className="mt-auto h-8 w-full rounded-lg bg-subtle/50 animate-pulse" />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
-        <div className="flex-1 px-6 py-5">
-          <div className="mx-auto flex max-w-[1040px] flex-col gap-4">
-            <div className="h-44 rounded-2xl border border-line bg-surface p-5 flex flex-col gap-4">
-              <div className="h-5 w-32 rounded bg-subtle animate-pulse" />
-              <div className="h-10 w-full rounded-xl bg-subtle/70 animate-pulse" />
-              <div className="h-4 w-64 rounded bg-subtle/60 animate-pulse" />
-            </div>
-            <div className="h-52 rounded-2xl border border-line bg-surface p-5 flex flex-col gap-3">
-              <div className="h-4 w-24 rounded bg-subtle animate-pulse" />
-              <div className="h-10 w-full rounded-lg bg-subtle/50 animate-pulse" />
-              <div className="h-10 w-full rounded-lg bg-subtle/40 animate-pulse" />
-            </div>
+    <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-1">
+      <div className="sf-glass-stage flex-1 overflow-hidden rounded-2xl px-6 py-6">
+        <div className="mx-auto flex max-w-[960px] flex-col gap-5">
+          <div className="sf-glass-card h-36 rounded-2xl p-5 flex flex-col gap-4">
+            <div className="h-5 w-36 rounded-lg bg-subtle animate-pulse" />
+            <div className="h-11 w-full rounded-xl bg-subtle/70 animate-pulse" />
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="sf-glass-card h-20 rounded-2xl animate-pulse" />
+            ))}
+          </div>
+          <div className="sf-glass-card h-64 rounded-2xl p-5 flex flex-col gap-3">
+            <div className="h-4 w-32 rounded bg-subtle animate-pulse" />
+            <div className="h-10 w-full rounded-xl bg-subtle/50 animate-pulse" />
+            <div className="h-10 w-full rounded-xl bg-subtle/40 animate-pulse" />
           </div>
         </div>
-        <div className="h-7 shrink-0 border-t border-line bg-chrome px-3 flex items-center gap-3">
-          <div className="h-3 w-20 rounded bg-subtle/80 animate-pulse" />
-          <div className="h-3 w-16 rounded bg-subtle/70 animate-pulse" />
-          <div className="h-3 w-24 rounded bg-subtle/60 animate-pulse" />
-        </div>
+      </div>
+      <div className="h-7.5 shrink-0 px-2 flex items-center gap-3">
+        <div className="h-3 w-20 rounded bg-subtle/80 animate-pulse" />
+        <div className="h-3 w-16 rounded bg-subtle/70 animate-pulse" />
+        <div className="h-3 w-24 rounded bg-subtle/60 animate-pulse" />
       </div>
     </div>
   );
@@ -86,7 +82,7 @@ export function App() {
   const bootstrap = useWorkbenchStore((s) => s.bootstrap);
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const effectiveTheme = useWorkbenchStore((s) => s.effectiveTheme);
-  const setTab = useWorkbenchStore((s) => s.setTab);
+  const navigateTab = useWorkbenchStore((s) => s.navigateTab);
   const setCommandOpen = useWorkbenchStore((s) => s.setCommandOpen);
   const setShortcutsOpen = useWorkbenchStore((s) => s.setShortcutsOpen);
   const setOnboardingOpen = useWorkbenchStore((s) => s.setOnboardingOpen);
@@ -113,7 +109,19 @@ export function App() {
   const onboardingEvaluatedRef = React.useRef(false);
   const sawBootstrapRef = React.useRef(false);
 
-  // Subscribe to first-run zero-Python runtime bootstrap events (only active on fresh installer machines)
+  // Track native window focus to softly attenuate chrome when unfocused (macOS/Win11 desktop polish)
+  React.useEffect(() => {
+    document.documentElement.dataset.windowFocused = "true";
+    const plat = getPlatform();
+    const unlisten = plat.onWindowFocusChange?.((focused) => {
+      document.documentElement.dataset.windowFocused = focused ? "true" : "false";
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  // Subscribe to first-run zero-Python runtime bootstrap events
   React.useEffect(() => {
     const plat = getPlatform();
     const handleProg = (prog: BootstrapProgress) => {
@@ -157,7 +165,7 @@ export function App() {
     if (onboardingOpen) setMountedOnboarding(true);
   }, [onboardingOpen]);
 
-  // Smart non-intrusive first-run onboarding check: silently skip for returning configured users
+  // Smart non-intrusive first-run onboarding check
   React.useEffect(() => {
     if (!ready || onboardingEvaluatedRef.current) return;
     const decision = evaluateOnboardingTrigger({
@@ -196,8 +204,8 @@ export function App() {
     }, 600);
     return () => window.clearTimeout(timer);
   }, [ready]);
+
   React.useEffect(() => {
-    // Close any open Radix popover/select portal cleanly before hiding previous tab
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     setVisitedTabs((prev) => {
       if (prev.has(activeTab)) return prev;
@@ -211,7 +219,7 @@ export function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Unified window close guard (covers BOTH Titlebar X button AND Alt+F4 / taskbar close)
+  // Unified window close guard (covers Titlebar X, Alt+F4, and taskbar close)
   React.useEffect(() => {
     const plat = getPlatform();
     return plat.onCloseRequested(() => {
@@ -248,16 +256,16 @@ export function App() {
         setShortcutsOpen(!useWorkbenchStore.getState().shortcutsOpen);
       } else if (key === "1") {
         e.preventDefault();
-        setTab("deck");
+        navigateTab("deck");
       } else if (key === "2") {
         e.preventDefault();
-        setTab("monitor");
+        navigateTab("monitor");
       } else if (key === "3") {
         e.preventDefault();
-        setTab("modules");
+        navigateTab("modules");
       } else if (key === "4") {
         e.preventDefault();
-        setTab("settings");
+        navigateTab("settings");
       } else if (key === "=" || key === "+") {
         e.preventDefault();
         void zoomIn();
@@ -283,7 +291,6 @@ export function App() {
         if (el?.closest(".cm-editor")) return;
         const isEditableField =
           el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-        // Never hijack Ctrl+Z inside search/replace/other inputs — only cue editor inputs or canvas/body
         if (isEditableField && el.dataset.cueInput !== "true") return;
         if (
           useWorkbenchStore.getState().activeTab === "monitor" &&
@@ -310,35 +317,38 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setTab, setCommandOpen, setShortcutsOpen, zoomIn, zoomOut, resetZoom]);
+  }, [navigateTab, setCommandOpen, setShortcutsOpen, zoomIn, zoomOut, resetZoom]);
 
   return (
     <MotionConfig reducedMotion="user">
-      <TooltipProvider delayDuration={300}>
-        <div className="flex h-full w-full flex-col overflow-hidden bg-canvas text-ink">
-          <Titlebar />
+      <TooltipProvider delayDuration={280}>
+        <div className="relative flex h-full w-full flex-col overflow-hidden bg-base text-ink">
+          <AmbientBackdrop />
 
-          {showBootstrapScreen && bootstrapProgress ? (
-            <RuntimeBootstrapScreen progress={bootstrapProgress} onRetry={handleRetryBootstrap} />
-          ) : bootError ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <div className="flex size-12 items-center justify-center rounded-2xl bg-danger-soft text-danger">
-                <AlertCircle className="size-6" />
+          <div className="relative z-10 flex h-full w-full flex-col overflow-hidden">
+            <Titlebar />
+
+            {showBootstrapScreen && bootstrapProgress ? (
+              <RuntimeBootstrapScreen progress={bootstrapProgress} onRetry={handleRetryBootstrap} />
+            ) : bootError ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3.5 p-8 text-center">
+                <div className="sf-glass-overlay flex max-w-md flex-col items-center gap-3.5 rounded-2xl p-6 shadow-[var(--shadow-modal)]">
+                  <div className="flex size-12 items-center justify-center rounded-2xl bg-danger-soft text-danger">
+                    <AlertCircle className="size-6" />
+                  </div>
+                  <div className="text-[15.5px] font-semibold text-ink">无法连接本地 Python 工作台服务</div>
+                  <div className="font-mono text-xs text-ink-muted break-all">{bootError}</div>
+                  <Button variant="primary" size="sm" onClick={() => window.location.reload()}>
+                    重新连接
+                  </Button>
+                </div>
               </div>
-              <div className="text-[15px] font-semibold text-ink">无法连接本地 Python 工作台服务</div>
-              <div className="max-w-md font-mono text-xs text-ink-muted break-all">{bootError}</div>
-              <Button variant="primary" size="sm" onClick={() => window.location.reload()}>
-                重新连接
-              </Button>
-            </div>
-          ) : !ready ? (
-            <BootSkeleton />
-          ) : (
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              <NavRail />
-
-              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-                <main className="relative min-h-0 flex-1 overflow-hidden bg-canvas">
+            ) : !ready ? (
+              <BootSkeleton />
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5">
+                {/* Symmetric Full-Width Floating Glass Stage (zero left sidebar!) */}
+                <main className="sf-glass-stage relative min-h-0 flex-1 overflow-hidden rounded-2xl">
                   {visitedTabs.has("deck") ? (
                     <div
                       className={activeTab === "deck" ? "sf-tab-enter h-full w-full overflow-hidden" : "hidden"}
@@ -381,8 +391,8 @@ export function App() {
 
                 <TelemetryBar />
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {mountedCommand ? (
             <React.Suspense fallback={null}>
@@ -403,19 +413,7 @@ export function App() {
           <UnsavedConfirmDialog />
           <GlobalDropVeil />
 
-          <Toaster
-            position="bottom-right"
-            offset={{ bottom: 38, right: 14 }}
-            theme={effectiveTheme}
-            richColors
-            closeButton
-            toastOptions={{
-              style: {
-                fontFamily: "var(--font-sans-stack)",
-                fontSize: "13px",
-              },
-            }}
-          />
+          <LiquidToaster theme={effectiveTheme} />
         </div>
       </TooltipProvider>
     </MotionConfig>

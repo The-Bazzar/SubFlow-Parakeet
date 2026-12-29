@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, CheckCircle2, Cookie, FolderOpen, Globe, Loader2, Save, ShieldCheck, Wifi } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cookie, FolderOpen, Globe, Loader2, ShieldCheck, Wifi } from "lucide-react";
 import { toast } from "sonner";
 import { FloatingSaveBar } from "@/components/settings/FloatingSaveBar";
 import { Button } from "@/components/ui/button";
@@ -153,9 +153,9 @@ export function DownloadBurnSection() {
   };
 
   return (
-    <div className="flex flex-col gap-5 pb-8">
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">下载代理与 yt-dlp 策略</h3>
+    <div className="flex flex-col gap-6 pb-10">
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">下载代理与 yt-dlp 策略</h3>
         <Card className="divide-y divide-line">
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
@@ -228,26 +228,24 @@ export function DownloadBurnSection() {
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-ink">
                   <Cookie className="size-4 text-ink-subtle shrink-0" />
-                  <span>Cookies 登录态获取方式</span>
+                  <span>Cookies 登录态</span>
                 </div>
-                <div className="text-xs text-ink-muted">
-                  用于会员、年龄限制与 YouTube 403 防风控下载（支持直接从浏览器自动读取）
-                </div>
+                <div className="text-xs text-ink-muted">会员、年龄限制与防风控下载</div>
               </div>
               <div className="flex items-center gap-2 w-full @[560px]:w-auto shrink-0">
                 <Select
                   value={cookiesMode}
                   onValueChange={(v) => setKey("YTDLP_COOKIES_MODE", v)}
                 >
-                  <SelectTrigger className="flex-1 min-w-0 @[560px]:w-56 @[560px]:flex-initial">
+                  <SelectTrigger className="flex-1 min-w-0 @[560px]:w-52 @[560px]:flex-initial">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value="browser">从浏览器自动读取（推荐）</SelectItem>
-                      <SelectItem value="auto">自动检测工作区 cookies.txt</SelectItem>
-                      <SelectItem value="file">从指定 cookies.txt 文件加载</SelectItem>
-                      <SelectItem value="none">关闭（匿名下载）</SelectItem>
+                      <SelectItem value="browser">浏览器自动读取（推荐）</SelectItem>
+                      <SelectItem value="auto">工作区 cookies.txt</SelectItem>
+                      <SelectItem value="file">指定 cookies.txt 文件</SelectItem>
+                      <SelectItem value="none">关闭（匿名）</SelectItem>
                     </SelectGroup>
                   </SelectContent>
                 </Select>
@@ -269,7 +267,7 @@ export function DownloadBurnSection() {
             </div>
 
             {cookiesMode === "browser" ? (
-              <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-canvas/60 p-3">
+              <div key="cookies-browser" className="sf-tab-enter flex flex-col gap-2.5 rounded-xl border border-line bg-canvas/60 p-3">
                 <div className="flex flex-col @[560px]:flex-row @[560px]:items-center gap-2.5">
                   <div className="flex flex-1 flex-col gap-1">
                     <span className="text-[11.5px] font-medium text-ink-muted">目标浏览器</span>
@@ -291,28 +289,24 @@ export function DownloadBurnSection() {
                   </div>
                   <div className="flex flex-1 flex-col gap-1">
                     <span className="text-[11.5px] font-medium text-ink-muted">
-                      配置档案 Profile（可选）
+                      配置档案（可选）
                     </span>
                     <Input
                       mono
                       value={cookieProfile}
                       onChange={(e) => setKey("YTDLP_COOKIES_BROWSER", formatBrowserSpec(cookieBrowser, e.target.value))}
-                      placeholder="留空用默认档案，如 Profile 1"
+                      placeholder="留空用默认，如 Profile 1"
                     />
                   </div>
                 </div>
-                <div className="text-[11.5px] leading-relaxed text-ink-muted">
-                  与 ytdlp-interface 一致，下载时自动传入{" "}
-                  <code className="rounded bg-subtle px-1 py-0.5 font-mono text-[11px] text-ink">
-                    --cookies-from-browser {formatBrowserSpec(cookieBrowser, cookieProfile)}
-                  </code>
-                  。Windows 下 <strong>Firefox</strong> 开着浏览器也能直读最稳；Chrome / Edge 127+ 若遇锁库或 DPAPI 加密限制，点上方「测试读取」可立即排查。
+                <div className="text-[11.5px] text-ink-subtle">
+                  Firefox 无需关闭浏览器即可直读；Chrome / Edge 若受限可点「测试读取」排查。
                 </div>
               </div>
             ) : null}
 
             {cookiesMode === "file" ? (
-              <div className="flex flex-col gap-2 rounded-xl border border-line bg-canvas/60 p-3">
+              <div key="cookies-file" className="sf-tab-enter flex flex-col gap-2 rounded-xl border border-line bg-canvas/60 p-3">
                 <div className="flex items-center gap-2">
                   <Input
                     mono
@@ -339,9 +333,9 @@ export function DownloadBurnSection() {
             ) : null}
 
             {cookiesMode === "auto" ? (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/60 px-3 py-2">
+              <div key="cookies-auto" className="sf-tab-enter flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/60 px-3 py-2">
                 <span className="text-[12px] text-ink-muted">
-                  自动检测当前工作区根目录的 <code className="font-mono text-ink">cookies.txt</code>，不存在时匿名下载。
+                  自动读取工作区 <code className="font-mono text-ink">cookies.txt</code>，不存在时匿名下载。
                 </span>
                 <Button
                   variant="tonal"
@@ -380,8 +374,8 @@ export function DownloadBurnSection() {
         </Card>
       </section>
 
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">稳轴转码与字幕硬压编码</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">稳轴转码与字幕硬压编码</h3>
         <Card className="divide-y divide-line">
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">硬压渲染后端</span>
@@ -396,7 +390,7 @@ export function DownloadBurnSection() {
             </Select>
           </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
-            <span className="text-[13.5px] font-medium text-ink">硬压视频编码器 (BURN_OVC)</span>
+            <span className="text-[13.5px] font-medium text-ink">硬压视频编码器</span>
             <Select value={vals.BURN_OVC || "hevc_nvenc"} onValueChange={(v) => setKey("BURN_OVC", v)}>
               <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -410,7 +404,7 @@ export function DownloadBurnSection() {
             </Select>
           </div>
           <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[13.5px] font-medium text-ink">稳轴代理视频编码器 (PREPARE_VIDEO_ENCODER)</span>
+            <span className="text-[13.5px] font-medium text-ink">稳轴代理视频编码器</span>
             <Select
               value={vals.PREPARE_VIDEO_ENCODER || "auto"}
               onValueChange={(v) => setKey("PREPARE_VIDEO_ENCODER", v)}
@@ -429,8 +423,8 @@ export function DownloadBurnSection() {
           </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div className="text-[13.5px] font-medium text-ink">稳轴代理质量系数 (PREPARE_VIDEO_CQ)</div>
-              <div className="text-xs text-ink-muted">数值越小画质越高、体积越大（推荐 20–24）</div>
+              <div className="text-[13.5px] font-medium text-ink">稳轴代理质量系数 (CQ)</div>
+              <div className="text-xs text-ink-muted">数值越小画质越高（推荐 20–24）</div>
             </div>
             <Input
               value={vals.PREPARE_VIDEO_CQ || "22"}
@@ -440,7 +434,7 @@ export function DownloadBurnSection() {
             />
           </div>
           <div className="flex flex-col @[500px]:flex-row @[500px]:items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[13.5px] font-medium text-ink">稳轴代理音频编码 (PREPARE_AUDIO_CODEC)</span>
+            <span className="text-[13.5px] font-medium text-ink">稳轴代理音频编码</span>
             <Select
               value={vals.PREPARE_AUDIO_CODEC || "aac"}
               onValueChange={(v) => setKey("PREPARE_AUDIO_CODEC", v)}
@@ -457,13 +451,6 @@ export function DownloadBurnSection() {
           </div>
         </Card>
       </section>
-
-      <div className="flex justify-end">
-        <Button variant="primary" size="sm" disabled={saving || !isDirty} onClick={() => void save()}>
-          <Save className="size-3.5" />
-          {isDirty ? "保存下载与压制设置 *" : "已同步"}
-        </Button>
-      </div>
 
       <FloatingSaveBar
         visible={isDirty}

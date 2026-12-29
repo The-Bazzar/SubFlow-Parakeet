@@ -273,3 +273,45 @@ def validate_local_directory(raw_path: str) -> Path:
             raise ValueError("所选目录不存在或无法访问")
         cur = nxt
     return cur.resolve()
+
+
+def validate_local_file(raw_path: str, *, allowed_exts: set[str] | None = None) -> Path:
+    """Validate and resolve a user-chosen local file without allowing traversal or UNC paths."""
+    cleaned = raw_path.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("文件路径无效")
+    if ".." in Path(cleaned).parts:
+        raise ValueError("文件路径不能包含相对上级目录")
+
+    expanded = os.path.normpath(os.path.abspath(os.path.expanduser(cleaned)))
+    matched_root: Path | None = None
+    rest = ""
+    for anchor in _local_fs_roots():
+        if os.name == "nt":
+            if expanded.upper().startswith(anchor):
+                matched_root = Path(anchor)
+                rest = expanded[len(anchor) :]
+                break
+        else:
+            if expanded.startswith(anchor):
+                matched_root = Path(anchor)
+                rest = expanded[len(anchor) :]
+                break
+
+    if matched_root is None:
+        raise ValueError("仅支持本机磁盘文件")
+
+    parts = [p for p in rest.split(os.sep) if p and p != "."]
+    if not parts:
+        raise ValueError("文件路径无效")
+    cur = matched_root
+    for idx, part in enumerate(parts):
+        is_last = idx == len(parts) - 1
+        nxt = _match_child_entry(cur, part, want_dir=not is_last)
+        if nxt is None:
+            raise ValueError("所选文件不存在或无法访问")
+        cur = nxt
+    resolved = cur.resolve()
+    if allowed_exts is not None and resolved.suffix.lower() not in allowed_exts:
+        raise ValueError("不支持的文件扩展名")
+    return resolved

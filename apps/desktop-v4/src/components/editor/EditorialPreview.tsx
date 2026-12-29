@@ -232,7 +232,7 @@ export function EditorialPreview({ filename, content, onSeekVideo }: EditorialPr
               <PopoverPrimitive.Content
                 align="end"
                 sideOffset={6}
-                className="sf-popover-content z-50 w-64 rounded-xl bg-elevated p-2 shadow-[var(--shadow-popover)] space-y-0.5 max-h-72 overflow-y-auto outline-none"
+                className="sf-popover-content sf-glass-overlay z-50 w-64 rounded-2xl p-2 shadow-[var(--shadow-popover)] space-y-0.5 max-h-72 overflow-y-auto outline-none"
               >
                 {headings.map((h) => (
                   <button

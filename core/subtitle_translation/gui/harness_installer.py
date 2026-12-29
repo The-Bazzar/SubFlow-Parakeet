@@ -577,37 +577,44 @@ class HarnessInstallManager:
                         launched.wait(timeout=3)
                     rc = 124
 
+                needs_probe_clear = False
+                path_key = meta["path_env_win"] if plat == "windows" else meta["path_env_posix"]
                 with self._lock:
                     cancelled = session.id in self._cancelled_ids
                     if cancelled:
                         session.status = "cancelled"
                         session.message = "已取消安装"
+                        session.finished_at = _utc_now_iso()
                     elif rc == 0:
-                        # Clear any stale invalid custom path override in .env so the freshly installed CLI is picked up immediately
-                        path_key = meta["path_env_win"] if plat == "windows" else meta["path_env_posix"]
-                        if config.get(path_key, "").strip():
-                            fresh_probe = inspect_harness_account(project_dir, workspace_dir, canonical, include_models=False)
-                            if not fresh_probe["installed"]:
-                                with contextlib.suppress(OSError, ValueError):
-                                    config_api.save_env_values(project_dir, updates={path_key: ""})
-                                    _append_log(f"[Config] 已自动清除失效的 {path_key} 自定义覆盖，改为自动探测")
-                        session.status = "succeeded"
-                        session.message = f"{meta['display_name']} 安装完成，正在刷新检测..."
+                        needs_probe_clear = bool(config.get(path_key, "").strip())
                     elif rc == 124:
                         session.status = "failed"
-                        session.message = "安装超时（超过 5 分钟），请检查网络连接或代理设置"
+                        session.message = f"安装超时（超过 {max(1, _INSTALL_TIMEOUT_SEC // 60)} 分钟），请检查网络连接或代理设置"
+                        session.finished_at = _utc_now_iso()
                     else:
                         session.status = "failed"
                         session.message = f"安装进程退出异常（退出码 {rc}），请查看下方日志或尝试手动命令"
-                    session.finished_at = _utc_now_iso()
-            except urllib.error.URLError:
-                _append_log("[Error] 下载官方安装脚本失败，请检查网络或代理设置")
+                        session.finished_at = _utc_now_iso()
+
+                if not cancelled and rc == 0:
+                    if needs_probe_clear:
+                        fresh_probe = inspect_harness_account(project_dir, workspace_dir, canonical, include_models=False)
+                        if not fresh_probe["installed"]:
+                            with contextlib.suppress(OSError, ValueError):
+                                config_api.save_env_values(project_dir, updates={path_key: ""})
+                                _append_log(f"[Config] 已自动清除失效的 {path_key} 自定义覆盖，改为自动探测")
+                    with self._lock:
+                        session.status = "succeeded"
+                        session.message = f"{meta['display_name']} 安装完成，正在刷新检测..."
+                        session.finished_at = _utc_now_iso()
+            except urllib.error.URLError as exc:
+                _append_log(f"[Error] 下载官方安装脚本失败：{exc}")
                 with self._lock:
                     session.status = "failed"
                     session.message = "下载官方安装脚本失败，请检查网络连接或在「下载与压制」中开启代理"
                     session.finished_at = _utc_now_iso()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                _append_log("[Error] 安装命令执行失败")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                _append_log(f"[Error] 安装命令执行失败：{type(exc).__name__}: {exc}")
                 with self._lock:
                     session.status = "failed"
                     session.message = "启动或执行安装命令失败，请参考下方手动安装命令"

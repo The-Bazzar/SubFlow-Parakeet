@@ -41,9 +41,13 @@ def lint_bundle_deliverables(
     *,
     source_lang_code: str,
     target_lang_code: str,
+    glossary_markdown: str = "",
 ) -> list[dict[str, Any]]:
     """Return non-blocking display quality warnings on verified subtitle deliverables."""
+    from ..subtitle_qa import audit_bilingual_rows
+
     warnings: list[dict[str, Any]] = []
+    qa_rows: list[dict[str, Any]] = []
     check_en = (source_lang_code or "").strip().lower().startswith("en")
     check_en_target = (target_lang_code or "").strip().lower().startswith("en")
     check_zh = (target_lang_code or "").strip().lower().startswith("zh")
@@ -214,6 +218,22 @@ def lint_bundle_deliverables(
                 "message": f"Rendered English display track has an odd number of double quotes ({total_en_quotes})",
             }
         )
+
+    for sid in sorted(parsed_rows):
+        row = parsed_rows[sid]
+        seg = segments_by_id.get(sid)
+        src_text = " ".join(row["source_parts"]) if "source_parts" in row else (seg.text if seg is not None else "")
+        tgt_text = str(row.get("whole") or "").strip() or " ".join(str(p) for p in (row.get("target_parts") or []))
+        qa_rows.append({"id": sid, "source": src_text, "target": tgt_text})
+    warnings.extend(
+        audit_bilingual_rows(
+            qa_rows,
+            source_lang=source_lang_code,
+            target_lang=target_lang_code,
+            glossary_markdown=glossary_markdown,
+            max_warnings=MAX_REPORTED_ERRORS,
+        )
+    )
     return warnings[:MAX_REPORTED_ERRORS]
 
 

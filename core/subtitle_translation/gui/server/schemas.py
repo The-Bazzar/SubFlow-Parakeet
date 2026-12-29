@@ -161,6 +161,8 @@ class JobMetricsResponse(_OpenModel):
     thinking_tokens: int = 0
     avg_latency_ms: float = 0.0
     total_latency_ms: float = 0.0
+    estimated_cost_usd: float | None = None
+    cache_savings_usd: float | None = None
     models: list[str] = Field(default_factory=list)
     llm_by_stage: dict[str, StageLlmMetricModel] = Field(default_factory=dict)
     stage_durations_sec: dict[str, float] = Field(default_factory=dict)
@@ -177,6 +179,8 @@ class TelemetrySummaryResponse(_OpenModel):
     cache_read_tokens: int = 0
     thinking_tokens: int = 0
     avg_latency_ms: float = 0.0
+    estimated_cost_usd: float | None = None
+    cache_savings_usd: float | None = None
     models: list[str] = Field(default_factory=list)
     avg_stage_durations_sec: dict[str, float] = Field(default_factory=dict)
 
@@ -298,9 +302,11 @@ class DesktopSettingsModel(_OpenModel):
     project_dir: str
     theme: str = "auto"
     accent_preset: str = "google_blue"
+    surface_material: str = "liquid"
     ui_font: str = "auto"
     mono_font: str = "auto"
     ui_zoom: float = 1.0
+    nav_expanded: bool = True
     minimize_to_tray: bool = False
     auto_scroll_logs: bool = True
     aegisub_path: str = ""

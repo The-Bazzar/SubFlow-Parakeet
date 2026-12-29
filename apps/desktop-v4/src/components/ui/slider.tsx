@@ -14,7 +14,7 @@ export interface SliderProps {
 }
 
 /**
- * Precision Radix UI Slider matching SubFlow v4 design tokens (crisp 4px track + elevated thumb).
+ * Precision Radix UI Slider with luminous Liquid Glass thumb & crisp 5px track.
  */
 export function Slider({
   value,
@@ -45,13 +45,13 @@ export function Slider({
       )}
     >
       <SliderPrimitive.Track className="relative h-[5px] w-full grow overflow-hidden rounded-full bg-subtle ring-1 ring-inset ring-line">
-        <SliderPrimitive.Range className="absolute h-full rounded-full bg-accent transition-[background-color]" />
+        <SliderPrimitive.Range className="absolute h-full rounded-full bg-accent shadow-[0_0_8px_var(--accent-glow)] transition-[background-color]" />
       </SliderPrimitive.Track>
       <SliderPrimitive.Thumb
         className={cn(
-          "block size-3.5 rounded-full border-[2px] border-accent bg-surface shadow-[0_1px_3px_rgba(15,23,42,0.28)]",
-          "transition-transform duration-100 hover:scale-115 active:scale-95",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
+          "block size-4 rounded-full border-[2px] border-accent bg-surface-solid shadow-[0_2px_6px_rgba(12,19,34,0.28),inset_0_1px_0_rgba(255,255,255,0.9)]",
+          "transition-transform duration-120 hover:scale-112 active:scale-95",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
         )}
       />
     </SliderPrimitive.Root>

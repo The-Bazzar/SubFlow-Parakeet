@@ -31,13 +31,47 @@ def read_wav_metadata(wav_path: str | Path) -> tuple[int, int, int, int]:
 
 
 def _frame_rms_profile(wav_path: Path, frame_samples: int) -> list[float]:
-    profile: list[float] = []
+    """Compute per-frame RMS energy profile (NumPy vectorized fast path + stdlib fallback, averaging channels)."""
     with wave.open(str(wav_path), "rb") as handle:
         channels = handle.getnchannels()
         sample_width = handle.getsampwidth()
         if sample_width != 2:
             raise ValueError(f"expected 16-bit PCM WAV, got {sample_width * 8}-bit: {wav_path}")
-        chunk_frames = frame_samples * 50  # 1 second chunks
+
+        try:
+            import numpy as np  # type: ignore[import-not-found]
+        except ImportError:
+            np = None
+
+        profile: list[float] = []
+        chunk_frames = frame_samples * 500  # 10-second chunks for high throughput
+        if np is not None:
+            leftover_np = np.empty(0, dtype=np.float32)
+            while True:
+                raw = handle.readframes(chunk_frames)
+                if not raw:
+                    break
+                pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32)
+                if channels > 1:
+                    usable = (pcm.size // channels) * channels
+                    mono_np = pcm[:usable].reshape(-1, channels).mean(axis=1)
+                else:
+                    mono_np = pcm
+                if leftover_np.size:
+                    mono_np = np.concatenate((leftover_np, mono_np))
+                    leftover_np = np.empty(0, dtype=np.float32)
+                full_blocks = mono_np.size // frame_samples
+                if full_blocks > 0:
+                    blocks = mono_np[: full_blocks * frame_samples].reshape(full_blocks, frame_samples)
+                    rms_vals = np.sqrt(np.mean(blocks * blocks, axis=1))
+                    profile.extend(float(v) for v in rms_vals.tolist())
+                rem = mono_np.size - full_blocks * frame_samples
+                if rem > 0:
+                    leftover_np = mono_np[full_blocks * frame_samples :]
+            if leftover_np.size:
+                profile.append(float(np.sqrt(np.mean(leftover_np * leftover_np))))
+            return profile
+
         leftover = array.array("h")
         while True:
             raw = handle.readframes(chunk_frames)
@@ -47,7 +81,17 @@ def _frame_rms_profile(wav_path: Path, frame_samples: int) -> list[float]:
             samples.frombytes(raw)
             if sys.byteorder != "little":
                 samples.byteswap()
-            mono = array.array("h", samples[::channels]) if channels > 1 else samples
+            if channels > 1:
+                n_frames = len(samples) // channels
+                mono = array.array(
+                    "h",
+                    (
+                        int(sum(samples[i * channels + c] for c in range(channels)) / channels)
+                        for i in range(n_frames)
+                    ),
+                )
+            else:
+                mono = samples
             if leftover:
                 leftover.extend(mono)
                 mono = leftover

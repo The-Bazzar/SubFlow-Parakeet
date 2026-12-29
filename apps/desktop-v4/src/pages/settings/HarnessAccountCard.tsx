@@ -330,12 +330,6 @@ export function HarnessAccountCard({ provider, envVals, onEnvUpdated }: HarnessA
           >
             <RefreshCw className={cn("size-3.5", loading ? "animate-spin" : "")} />
           </Button>
-          {cliInstalled ? (
-            <Button variant="outline" size="xs" onClick={() => openHarnessWizard(canonical)}>
-              <Wand2 className="size-3" />
-              安装向导
-            </Button>
-          ) : null}
           <Button variant="ghost" size="xs" onClick={() => openSettingsSection("advanced", { envSearch: "HARNESS" })}>
             <ExternalLink className="size-3" />
             参数

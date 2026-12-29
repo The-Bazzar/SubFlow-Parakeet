@@ -58,7 +58,9 @@ class DesktopSettingsTests(unittest.TestCase):
                         workspace_dir=str(ws_saved),
                         theme="dark",
                         accent_preset="teal",
+                        surface_material="frosted",
                         ui_zoom=1.25,
+                        nav_expanded=False,
                         minimize_to_tray=False,
                         window_maximized=True,
                         monitor_splitter=[300, 900],
@@ -67,7 +69,9 @@ class DesktopSettingsTests(unittest.TestCase):
                 loaded = desktop_settings.load_desktop_settings()
                 self.assertEqual(loaded.theme, "dark")
                 self.assertEqual(loaded.accent_preset, "teal")
+                self.assertEqual(loaded.surface_material, "frosted")
                 self.assertEqual(loaded.ui_zoom, 1.25)
+                self.assertFalse(loaded.nav_expanded)
                 self.assertFalse(loaded.minimize_to_tray)
                 self.assertTrue(loaded.window_maximized)
                 self.assertEqual(loaded.monitor_splitter, [300, 900])

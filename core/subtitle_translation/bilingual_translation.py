@@ -60,8 +60,22 @@ def _batch_prompt(style, protocol, ctx):
             + "\n\n" + t.render_prompt_template(protocol, ctx))
 
 
+_TYPO_EQUIV_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201b": "'",
+    "\u02bc": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2212": "-",
+})
+
+
 def source_ranges(source: str, parts: list[str], language: str) -> list[tuple[int, int]]:
-    """Locate excerpts locally; the model never computes character coordinates."""
+    """Locate excerpts locally; tolerates smart-quote/dash typographic equivalents while slicing frozen source."""
+    norm_source = source.translate(_TYPO_EQUIV_TRANS)
     ranges, cursor = [], 0
     for part in parts:
         if not isinstance(part, str) or not part.strip():
@@ -69,8 +83,9 @@ def source_ranges(source: str, parts: list[str], language: str) -> list[tuple[in
         begin = cursor
         while cursor < len(source) and source[cursor].isspace():
             cursor += 1
-        pattern = r"\s+".join(re.escape(word) for word in part.split())
-        match = re.compile(pattern).match(source, cursor)
+        norm_part = part.translate(_TYPO_EQUIV_TRANS)
+        pattern = r"\s+".join(re.escape(word) for word in norm_part.split())
+        match = re.compile(pattern).match(norm_source, cursor)
         if not match:
             raise ValueError("source excerpts cannot be located in the frozen text")
         cursor = match.end()

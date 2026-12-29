@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Check, Copy, Download, FolderOpen, Minus, Plus, RotateCcw, Sparkles } from "lucide-react";
+import { Check, Copy, Download, FolderOpen, Layers, Minus, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,13 +7,14 @@ import { Card } from "@/components/ui/card";
 import { FontPicker } from "@/components/ui/font-picker";
 import { Switch } from "@/components/ui/switch";
 import { getPlatform } from "@/lib/platform";
-import { ACCENT_PRESETS } from "@/lib/theme";
+import { ACCENT_PRESETS, MATERIAL_PRESETS, normalizeSurfaceMaterial } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 export function AppearanceSection() {
   const api = useWorkbenchStore((s) => s.api);
   const settings = useWorkbenchStore((s) => s.settings);
+  const appVersion = useWorkbenchStore((s) => s.appVersion);
   const localFonts = useWorkbenchStore((s) => s.localFonts);
   const fontsLoading = useWorkbenchStore((s) => s.fontsLoading);
   const updateSettings = useWorkbenchStore((s) => s.updateSettings);
@@ -30,6 +31,7 @@ export function AppearanceSection() {
   }, [api]);
 
   const themeMode = settings?.theme || "auto";
+  const materialMode = normalizeSurfaceMaterial(settings?.surface_material);
   const accent = settings?.accent_preset || "google_blue";
   const zoomPct = Math.round((settings?.ui_zoom ?? 1.0) * 100);
 
@@ -48,19 +50,21 @@ export function AppearanceSection() {
     if (!api) return;
     const fresh = await api.resetUi();
     await updateSettings(fresh, true);
-    toast.success("已重置外观、字体与 100% 缩放");
+    toast.success("已重置外观、材质、字体与 100% 缩放");
   };
 
+  const displayVersion = String(appInfo?.version || appVersion || "6.0.0").split("-")[0];
+
   return (
-    <div className="flex flex-col gap-5 pb-8">
+    <div className="flex flex-col gap-6 pb-10">
       {/* Theme Mode Cards */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">主题模式</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">主题模式</h3>
         <div className="grid grid-cols-3 gap-3.5">
           {[
-            { key: "auto" as const, title: "跟随系统", split: true, dark: false },
-            { key: "light" as const, title: "浅色外观", split: false, dark: false },
-            { key: "dark" as const, title: "深色外观", split: false, dark: true },
+            { key: "auto" as const, title: "跟随系统", desc: "自动同步 Windows 深浅色", split: true, dark: false },
+            { key: "light" as const, title: "浅色外观", desc: "云瓷通透光学玻璃", split: false, dark: false },
+            { key: "dark" as const, title: "深色外观", desc: "深空曜石暗房玻璃", split: false, dark: true },
           ].map((item) => {
             const active = themeMode === item.key;
             return (
@@ -69,47 +73,109 @@ export function AppearanceSection() {
                 type="button"
                 onClick={() => void updateSettings({ theme: item.key }, true)}
                 className={cn(
-                  "group flex flex-col gap-2.5 rounded-xl bg-surface p-3 text-left transition-all duration-150 cursor-pointer active:scale-[0.985]",
+                  "sf-glass-card group flex flex-col gap-2.5 rounded-2xl p-3 text-left transition-all duration-160 cursor-pointer active:scale-[0.985]",
                   active
-                    ? "ring-2 ring-accent shadow-sm"
-                    : "shadow-[var(--shadow-card)] hover:ring-1 hover:ring-line-strong"
+                    ? "ring-2 ring-accent shadow-[var(--shadow-card-hover)]"
+                    : "hover:ring-1 hover:ring-line-strong"
                 )}
               >
                 <div
                   className={cn(
-                    "relative h-20 w-full overflow-hidden rounded-lg border",
-                    item.dark ? "bg-[#12151d] border-[#293040]" : "bg-[#f3f5f8] border-[#dde2ea]"
+                    "relative h-22 w-full overflow-hidden rounded-xl border",
+                    item.dark ? "bg-[#0a0e16] border-white/10" : "bg-[#eaf0f8] border-[#d6e0ee]"
                   )}
                 >
-                  {item.split ? <div className="absolute inset-y-0 right-0 w-1/2 bg-[#12151d]" /> : null}
+                  {/* Ambient preview orb */}
+                  <div
+                    className="absolute -left-4 -top-4 size-16 rounded-full blur-md opacity-55"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  />
+                  {item.split ? (
+                    <div className="absolute inset-y-0 right-0 w-1/2 bg-[#0a0e16]/95 border-l border-white/10" />
+                  ) : null}
+                  {/* Sidebar glass preview */}
                   <div
                     className={cn(
-                      "absolute left-2 top-2.5 bottom-2.5 w-6 rounded",
-                      item.dark ? "bg-[#1e2330]" : "bg-[#e3e8f0]"
+                      "absolute left-2 top-2.5 bottom-2.5 w-6.5 rounded-lg border backdrop-blur-sm",
+                      item.dark
+                        ? "bg-white/10 border-white/12"
+                        : "bg-white/75 border-white/90"
                     )}
                   />
-                  <div className="absolute left-10 right-3 top-2.5 h-3.5 rounded bg-accent opacity-85" />
+                  {/* Floating glass header pill */}
+                  <div
+                    className="absolute left-10.5 right-3 top-2.5 h-3.5 rounded-full opacity-90 shadow-xs"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  />
                   <div
                     className={cn(
-                      "absolute left-10 right-8 top-8 h-2.5 rounded",
-                      item.dark ? "bg-[#262c3b]" : "bg-[#dce2ec]"
+                      "absolute left-10.5 right-7 top-8.5 h-3 rounded-md border",
+                      item.dark
+                        ? "bg-white/10 border-white/10"
+                        : "bg-white/80 border-white/90"
                     )}
                   />
                   <div
                     className={cn(
-                      "absolute left-10 right-14 top-12.5 h-2 rounded",
-                      item.dark ? "bg-[#1e2330]" : "bg-[#e3e8f0]"
+                      "absolute left-10.5 right-14 top-13.5 h-2.5 rounded-md",
+                      item.dark ? "bg-white/8" : "bg-slate-400/25"
                     )}
                   />
                   {active ? (
-                    <span className="absolute right-1.5 bottom-1.5 flex size-5 items-center justify-center rounded-full bg-accent text-accent-fg shadow-xs">
+                    <span className="absolute right-1.5 bottom-1.5 flex size-5 items-center justify-center rounded-full bg-accent text-accent-fg shadow-sm">
                       <Check className="size-3" />
                     </span>
                   ) : null}
                 </div>
-                <span className={cn("text-[13px] font-semibold", active ? "text-accent-ink" : "text-ink")}>
-                  {item.title}
-                </span>
+                <div>
+                  <div className={cn("text-[13px] font-semibold", active ? "text-accent-ink" : "text-ink")}>
+                    {item.title}
+                  </div>
+                  <div className="text-[11px] text-ink-muted">{item.desc}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Surface Material Intensity (Liquid Glass / Frosted / Solid) */}
+      <section className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+          <div className="flex items-center gap-2 shrink-0">
+            <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted whitespace-nowrap">玻璃材质与光学层次</h3>
+            <Badge tone="accent" className="shrink-0">v5</Badge>
+          </div>
+          <span className="text-[11.5px] text-ink-subtle whitespace-nowrap">实时生效 · 正文编辑区保持锐利</span>
+        </div>
+        <div className="grid grid-cols-1 @[500px]:grid-cols-3 gap-3">
+          {MATERIAL_PRESETS.map((mat) => {
+            const active = materialMode === mat.key;
+            return (
+              <button
+                key={mat.key}
+                type="button"
+                data-material-option={mat.key}
+                onClick={() => void updateSettings({ surface_material: mat.key }, true)}
+                className={cn(
+                  "sf-glass-card flex min-w-0 flex-col gap-2 rounded-2xl p-3.5 text-left transition-all duration-160 cursor-pointer active:scale-[0.985]",
+                  active
+                    ? "ring-2 ring-accent shadow-[var(--shadow-card-hover)]"
+                    : "hover:ring-1 hover:ring-line-strong"
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-ink whitespace-nowrap">
+                    <Layers className={cn("size-3.5 shrink-0", active ? "text-accent" : "text-ink-subtle")} />
+                    <span>{mat.label}</span>
+                  </span>
+                  {active ? (
+                    <span className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
+                      <Check className="size-2.5" />
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-[11.5px] text-ink-muted leading-relaxed">{mat.desc}</p>
               </button>
             );
           })}
@@ -117,10 +183,10 @@ export function AppearanceSection() {
       </section>
 
       {/* Accent Palette */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">主题强调色</h3>
-        <Card className="p-4">
-          <div className="flex flex-wrap gap-2.5">
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">主题强调色</h3>
+        <Card className="p-3.5">
+          <div className="flex flex-wrap gap-2">
             {ACCENT_PRESETS.map((preset) => {
               const active = accent === preset.key;
               const swatchHex =
@@ -131,17 +197,17 @@ export function AppearanceSection() {
                   type="button"
                   onClick={() => void updateSettings({ accent_preset: preset.key }, true)}
                   className={cn(
-                    "inline-flex h-9.5 items-center gap-2 rounded-full border px-3.5 text-[13px] transition-all duration-120 active:scale-[0.97] cursor-pointer",
+                    "inline-flex h-8.5 items-center gap-1.5 rounded-full border px-3 text-[12.5px] whitespace-nowrap transition-all duration-140 active:scale-[0.97] cursor-pointer",
                     active
-                      ? "border-accent bg-accent-soft text-accent-ink font-semibold"
+                      ? "border-accent bg-accent-soft text-accent-ink font-semibold shadow-[inset_0_1px_0_var(--glass-rim-soft)]"
                       : "border-line-strong bg-canvas/60 text-ink hover:bg-subtle"
                   )}
                 >
                   <span
-                    className="flex size-4.5 items-center justify-center rounded-full shadow-xs"
+                    className="flex size-4 items-center justify-center rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.45),0_1px_3px_rgba(0,0,0,0.2)]"
                     style={{ backgroundColor: swatchHex }}
                   >
-                    {active ? <Check className="size-3 text-white" /> : null}
+                    {active ? <Check className="size-2.5 text-white" /> : null}
                   </span>
                   <span>{preset.label}</span>
                 </button>
@@ -152,12 +218,12 @@ export function AppearanceSection() {
       </section>
 
       {/* Dual-Source Typography System */}
-      <section className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-semibold text-ink">排版与字体</h3>
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">排版与字体</h3>
           <Badge tone="neutral">本机 {localFonts.length} 款字体</Badge>
         </div>
-        <Card className="divide-y divide-line">
+        <Card className="divide-y divide-line overflow-hidden">
           <div className="flex flex-col @[560px]:flex-row @[560px]:items-center justify-between gap-3 px-4 py-3.5">
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-medium text-ink">界面字体</div>
@@ -190,7 +256,7 @@ export function AppearanceSection() {
           </div>
 
           {/* Real-time Typography Live Preview Strip */}
-          <div className="bg-canvas/60 px-4 py-3.5 flex flex-col gap-1.5">
+          <div className="bg-canvas/55 px-4 py-3.5 flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
               <Sparkles className="size-3 text-accent" />
               <span>实时预览</span>
@@ -200,7 +266,7 @@ export function AppearanceSection() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-muted">
               <span>支持 Parakeet TDT 词级时间戳、MFA 声学对轴与 AI 术语一致性校对。</span>
-              <span className="font-mono text-xs tabular-nums rounded bg-surface border border-line px-2 py-0.5 text-accent-ink">
+              <span className="font-mono text-xs tabular-nums rounded-full bg-surface border border-line px-2.5 py-0.5 text-accent-ink">
                 01:24.850 → 01:28.120 · ASR_ENGINE=parakeet
               </span>
             </div>
@@ -209,8 +275,8 @@ export function AppearanceSection() {
       </section>
 
       {/* Native Optical UI Zoom */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">界面缩放</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">界面缩放</h3>
         <Card className="flex flex-col @[660px]:flex-row @[660px]:items-center justify-between gap-3 px-4 py-3.5">
           <div className="min-w-0 flex-1">
             <div className="text-[13.5px] font-medium text-ink">全局缩放比例</div>
@@ -226,7 +292,7 @@ export function AppearanceSection() {
                   type="button"
                   onClick={() => void updateSettings({ ui_zoom: z }, true)}
                   className={cn(
-                    "h-7 rounded-md border px-2 font-mono text-[11.5px] tabular-nums transition-colors cursor-pointer",
+                    "h-7 rounded-full border px-2.5 font-mono text-[11.5px] tabular-nums transition-colors cursor-pointer",
                     active
                       ? "border-accent bg-accent-soft text-accent-ink font-semibold"
                       : "border-line bg-canvas/70 text-ink-muted hover:bg-subtle hover:text-ink"
@@ -267,8 +333,8 @@ export function AppearanceSection() {
       </section>
 
       {/* Desktop Behavior */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">桌面行为</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">桌面行为</h3>
         <Card className="divide-y divide-line">
           <div className="flex items-center justify-between px-4 py-3">
             <div>
@@ -291,23 +357,22 @@ export function AppearanceSection() {
       </section>
 
       {/* Maintenance & About */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">维护与关于</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">维护与关于</h3>
         <Card className="p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-[14px] font-semibold text-ink">烤肉工作台 · SubFlow Parakeet v4</div>
+              <div className="text-[14px] font-semibold text-ink">烤肉工作台 · SubFlow Parakeet v6</div>
               <div className="text-xs text-ink-muted font-mono">
                 {(() => {
                   const runtime = getPlatform().runtime;
                   const shellLabel = runtime === "tauri" ? "Tauri 2 (WebView2)" : "Web";
-                  const ver = String(appInfo?.version || "4.2.0");
                   const commit =
                     appInfo?.git_commit && appInfo.git_commit !== "unknown"
                       ? ` (${appInfo.git_commit}${appInfo.git_dirty ? "*" : ""})`
                       : "";
                   const pyVer = appInfo?.python_version ? ` · Python ${appInfo.python_version}` : "";
-                  return `v${ver}${commit} · ${shellLabel} · React 19 · FastAPI${pyVer}`;
+                  return `v${displayVersion}${commit} · ${shellLabel} · React 19 · FastAPI${pyVer}`;
                 })()}
               </div>
             </div>
@@ -317,11 +382,11 @@ export function AppearanceSection() {
               onClick={async () => {
                 const runtime = getPlatform().runtime;
                 const shellLabel = runtime === "tauri" ? "Tauri 2 (WebView2)" : "Web";
-                const ver = String(appInfo?.version || "4.2.0");
-                const commit = appInfo?.git_commit && appInfo.git_commit !== "unknown" ? ` (${appInfo.git_commit})` : "";
+                const commit =
+                  appInfo?.git_commit && appInfo.git_commit !== "unknown" ? ` (${appInfo.git_commit})` : "";
                 const pyVer = appInfo?.python_version ? ` · Python ${appInfo.python_version}` : "";
                 await navigator.clipboard.writeText(
-                  `SubFlow Parakeet v${ver}${commit} · ${shellLabel} · React 19 · FastAPI${pyVer}`
+                  `SubFlow Parakeet v${displayVersion}${commit} · ${shellLabel} · React 19 · FastAPI${pyVer}`
                 );
                 toast.success("已复制版本信息");
               }}

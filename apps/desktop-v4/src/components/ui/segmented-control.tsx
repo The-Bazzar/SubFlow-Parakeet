@@ -17,13 +17,14 @@ interface SegmentedControlProps {
 }
 
 /**
- * Rock-solid SegmentedControl using strictly local offsetLeft/offsetWidth geometry inside a
- * `relative overflow-hidden` track. Completely immune to Chromium zoom, PanelResizeHandle drags,
- * CSS `display: none` tab keep-alive, and viewport scrolling (unlike framer-motion `layoutId`).
+ * Liquid Glass SegmentedControl with strictly local geometry + IntersectionObserver visibility recovery.
+ * Immune to Chromium zoom, PanelResizeHandle drags, and CSS `display: none` tab keep-alive (bug #1 fix).
  */
 export function SegmentedControl({ items, value, onChange, size = "md", className }: SegmentedControlProps) {
   const trackRef = React.useRef<HTMLDivElement | null>(null);
   const btnRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
+  const valueRef = React.useRef(value);
+  const animatingUntilRef = React.useRef(0);
   const [indicator, setIndicator] = React.useState<{
     left: number;
     width: number;
@@ -36,53 +37,79 @@ export function SegmentedControl({ items, value, onChange, size = "md", classNam
     animate: false,
   });
 
-  const measure = React.useCallback(() => {
-    const btn = btnRefs.current[value];
+  const itemsSignature = items.map((i) => `${i.key}:${i.label}:${i.badge ?? ""}`).join("|");
+
+  const measure = React.useCallback((allowAnimate = true) => {
+    const btn = btnRefs.current[valueRef.current];
     if (!btn) return;
     const left = btn.offsetLeft;
     const width = btn.offsetWidth;
     if (width <= 0) return;
+    const keepAnimating = allowAnimate || performance.now() < animatingUntilRef.current;
     setIndicator((prev) => {
       if (prev.ready && prev.left === left && prev.width === width) return prev;
-      return { left, width, ready: true, animate: prev.ready };
+      return { left, width, ready: true, animate: keepAnimating && prev.ready };
     });
-  }, [value]);
+  }, []);
 
   React.useLayoutEffect(() => {
-    measure();
-    const raf = requestAnimationFrame(measure);
+    const changed = valueRef.current !== value;
+    valueRef.current = value;
+    if (changed) {
+      animatingUntilRef.current = performance.now() + 260;
+    }
+    measure(changed);
+    const raf = requestAnimationFrame(() => measure(changed));
     return () => cancelAnimationFrame(raf);
-  }, [measure, items]);
+  }, [value, itemsSignature, measure]);
 
   React.useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
+
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(measure);
+      ro = new ResizeObserver(() => measure(false));
       ro.observe(track);
-      const activeBtn = btnRefs.current[value];
-      if (activeBtn) ro.observe(activeBtn);
     }
+
+    // Re-measure cleanly the instant a keep-alive `hidden` tab becomes visible again
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            requestAnimationFrame(() => measure(false));
+          }
+        },
+        { threshold: 0.01 }
+      );
+      io.observe(track);
+    }
+
     let cancelled = false;
-    const fontsReady = typeof document !== "undefined" ? (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready : undefined;
+    const fontsReady =
+      typeof document !== "undefined"
+        ? (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready
+        : undefined;
     if (fontsReady) {
       void fontsReady.then(() => {
-        if (!cancelled) measure();
+        if (!cancelled) measure(false);
       });
     }
     return () => {
       cancelled = true;
       ro?.disconnect();
+      io?.disconnect();
     };
-  }, [measure, value]);
+  }, [measure]);
 
   return (
     <div
       ref={trackRef}
       role="tablist"
       className={cn(
-        "relative inline-flex items-center overflow-hidden rounded-lg bg-subtle p-0.5 border border-line select-none",
+        "relative inline-flex items-center overflow-hidden rounded-xl bg-subtle/90 p-0.5 border border-line shadow-[inset_0_1px_2px_rgba(15,23,42,0.05)] select-none",
         className
       )}
     >
@@ -94,10 +121,10 @@ export function SegmentedControl({ items, value, onChange, size = "md", classNam
             transform: `translate3d(${indicator.left}px, 0, 0)`,
             width: `${indicator.width}px`,
             transition: indicator.animate
-              ? "transform 190ms cubic-bezier(0.2, 0, 0, 1), width 190ms cubic-bezier(0.2, 0, 0, 1)"
+              ? "transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)"
               : "none",
           }}
-          className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-md bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.08),0_0_0_1px_var(--line)]"
+          className="sf-glass-pill pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[9px]"
         />
       ) : null}
 
@@ -114,15 +141,20 @@ export function SegmentedControl({ items, value, onChange, size = "md", classNam
             aria-selected={active}
             onClick={() => onChange(item.key)}
             className={cn(
-              "relative z-10 inline-flex items-center gap-1.5 rounded-md font-medium transition-colors duration-120 cursor-pointer whitespace-nowrap",
-              size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3 text-[13px]",
-              active ? "text-ink" : "text-ink-muted hover:text-ink",
-              !indicator.ready && active ? "bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.08),0_0_0_1px_var(--line)]" : ""
+              "relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-140 cursor-pointer whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+              size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3.5 text-[13px]",
+              active ? "text-ink font-semibold" : "text-ink-muted hover:text-ink",
+              !indicator.ready && active ? "sf-glass-pill" : ""
             )}
           >
             <span>{item.label}</span>
             {item.badge !== undefined && item.badge !== 0 ? (
-              <span className="rounded-full bg-accent-soft px-1.5 py-0 text-[10.5px] font-mono font-semibold text-accent-ink">
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0 text-[10.5px] font-mono font-semibold tabular-nums",
+                  active ? "bg-accent-soft text-accent-ink" : "bg-hover/80 text-ink-muted"
+                )}
+              >
                 {item.badge}
               </span>
             ) : null}

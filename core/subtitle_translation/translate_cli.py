@@ -657,30 +657,37 @@ def _run_harness_translate_command(
             return 1
 
     if args.proofread and not args.no_proofread and env.get("PROOFREAD", "0") != "0":
-        proofread_provider = env.get("PROOFREAD_PROVIDER", "").strip() or env.get("TRANSLATE_PROVIDER", "").strip()
-        if not proofread_provider:
-            log("ERROR", "Error: PROOFREAD=1 in harness mode requires PROOFREAD_PROVIDER or TRANSLATE_PROVIDER")
-            return 1
-        base_llm = translate_llm_from_env(env, args.batch_size) if env.get("TRANSLATE_PROVIDER", "").strip() else None
-        proofread_llm = proofread_llm_from_env(env, base_llm, args.batch_size)
-        proofread_prompt = render_prompt_template(
-            load_prompt("proofread_prompt", _PROOFREAD_PROMPT_FALLBACK), ctx
-        )
-        desc_context = load_description(ctx.desc)
-        glossary_text = load_glossary_prompt_context(args.glossary or ctx.glossary)
-        if desc_context:
-            proofread_prompt += desc_context
-        if glossary_text:
-            proofread_prompt += glossary_text
-        proofread_target_events(
-            transcript,
-            ctx,
-            proofread_llm,
-            proofread_prompt,
-            None,
-            retrieval_top_k=proofread_retrieval_top_k_from_env(env),
-            **admission_kwargs,
-        )
+        if env_flag(env.get("HARNESS_POST_API_PROOFREAD", "0")):
+            proofread_provider = env.get("PROOFREAD_PROVIDER", "").strip() or env.get("TRANSLATE_PROVIDER", "").strip()
+            if not proofread_provider:
+                log("ERROR", "Error: HARNESS_POST_API_PROOFREAD=1 requires PROOFREAD_PROVIDER or TRANSLATE_PROVIDER")
+                return 1
+            base_llm = translate_llm_from_env(env, args.batch_size) if env.get("TRANSLATE_PROVIDER", "").strip() else None
+            proofread_llm = proofread_llm_from_env(env, base_llm, args.batch_size)
+            proofread_prompt = render_prompt_template(
+                load_prompt("proofread_prompt", _PROOFREAD_PROMPT_FALLBACK), ctx
+            )
+            desc_context = load_description(ctx.desc)
+            glossary_text = load_glossary_prompt_context(args.glossary or ctx.glossary)
+            if desc_context:
+                proofread_prompt += desc_context
+            if glossary_text:
+                proofread_prompt += glossary_text
+            proofread_target_events(
+                transcript,
+                ctx,
+                proofread_llm,
+                proofread_prompt,
+                None,
+                retrieval_top_k=proofread_retrieval_top_k_from_env(env),
+                **admission_kwargs,
+            )
+        else:
+            log(
+                "INFO",
+                "Harness mode: Phase 2.5 proofreading handled inside harness session "
+                "(set HARNESS_POST_API_PROOFREAD=1 to run an extra direct-API proofread pass)",
+            )
 
     transcript.raw["subtitle_languages"] = {"source": ctx.source_lang_code, "target": ctx.target_lang_code}
     if args.mfa and mfa_input_sha256 and file_sha256(args.json) != mfa_input_sha256:

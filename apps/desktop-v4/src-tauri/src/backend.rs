@@ -292,8 +292,6 @@ pub fn start_python_daemon(opts: &LaunchOptions) -> Result<BackendHandle, String
         .arg("127.0.0.1")
         .arg("--port")
         .arg(&port)
-        .arg("--token")
-        .arg(&token)
         .arg("--project-dir")
         .arg(&project_dir)
         .arg("--parent-pid")
@@ -321,6 +319,7 @@ pub fn start_python_daemon(opts: &LaunchOptions) -> Result<BackendHandle, String
 
     cmd.current_dir(&project_dir)
         .env("PYTHONUTF8", "1")
+        .env("SUBFLOW_DAEMON_TOKEN", &token)
         .env("SUBTITLE_TRANSLATION_PROJECT_DIR", &project_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！提交前请先在终端运行 `subtitle-translation doctor` 或 `.\dist\SubFlowParakeet-v4.exe --info`，以便快速定位硬件与环境问题。
+        感谢反馈！提交前请先在终端运行 `subtitle-translation doctor` 或 `.\dist\SubFlowParakeet-v6.exe --info`，以便快速定位硬件与环境问题。
         ⚠️ **请勿粘贴 `.env`、`providers.json` 或 `cookies.txt` 中的真实密钥。**
   - type: dropdown
     id: os
@@ -31,8 +31,8 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: "`subtitle-translation doctor` 或 `SubFlowParakeet-v4.exe --info` 输出"
-      description: 也可在桌面端「设置 → 外观与字体 → 维护与关于」一键导出脱敏诊断包后拖拽上传。
+      label: "`subtitle-translation doctor` 或 `SubFlowParakeet-v6.exe --info` 输出"
+      description: 也可在桌面端「设置 → 外观与材质 → 维护与关于」一键导出脱敏诊断包后拖拽上传。
       render: text
   - type: textarea
     id: repro

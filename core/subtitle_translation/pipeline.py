@@ -217,11 +217,16 @@ def _run_project_pipeline(args, config, render_video):
             log("ERROR", f'Error: {translate_result.diagnostics[0]}')
             emit_bell("error")
             return translate_result.exit_code
-        ass_path = Path(args.output).expanduser().resolve() if args.output else Path(translate_result.outputs["ass"])
+        ass_path = (
+            Path(args.output).expanduser().resolve()
+            if args.output and str(args.output).lower().endswith(".ass")
+            else Path(translate_result.outputs["ass"])
+        )
     if args.skip_burn:
         emit_bell("success")
         return 0
-    burn_result = burn_video(render_video, ass_path, config, output=args.output, ovc=args.ovc, ovcopts=args.ovcopts, oac=args.oac, resolution=args.res)
+    burn_output = "" if (args.output and str(args.output).lower().endswith(".ass")) else args.output
+    burn_result = burn_video(render_video, ass_path, config, output=burn_output, ovc=args.ovc, ovcopts=args.ovcopts, oac=args.oac, resolution=args.res)
     if not burn_result.success:
         log("ERROR", f'Error: {burn_result.diagnostics[0]}')
         emit_bell("error")

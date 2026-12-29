@@ -87,9 +87,11 @@ class DesktopSettings:
     project_dir: str = ""
     theme: str = "auto"  # "auto" | "light" | "dark"
     accent_preset: str = "google_blue"
+    surface_material: str = "liquid"  # "liquid" | "frosted" | "solid"
     ui_font: str = "auto"  # "auto" or explicit font family name
     mono_font: str = "auto"  # "auto" or explicit monospace family name
     ui_zoom: float = 1.0  # In-app vector zoom factor [0.75, 1.50]
+    nav_expanded: bool = True
     minimize_to_tray: bool = False
     window_width: int = DEFAULT_WINDOW_WIDTH
     window_height: int = DEFAULT_WINDOW_HEIGHT
@@ -139,6 +141,9 @@ def load_desktop_settings() -> DesktopSettings:
     accent_preset = str(raw.get("accent_preset") or defaults.accent_preset).strip().lower()
     if not accent_preset:
         accent_preset = defaults.accent_preset
+    surface_material = str(raw.get("surface_material") or defaults.surface_material).strip().lower()
+    if surface_material not in {"liquid", "frosted", "solid"}:
+        surface_material = defaults.surface_material
     try:
         width = max(MIN_WINDOW_WIDTH, int(raw.get("window_width", defaults.window_width)))
         height = max(MIN_WINDOW_HEIGHT, int(raw.get("window_height", defaults.window_height)))
@@ -158,9 +163,11 @@ def load_desktop_settings() -> DesktopSettings:
         project_dir=str(raw.get("project_dir") or ""),
         theme=theme,
         accent_preset=accent_preset,
+        surface_material=surface_material,
         ui_font=str(raw.get("ui_font") or defaults.ui_font).strip() or "auto",
         mono_font=str(raw.get("mono_font") or defaults.mono_font).strip() or "auto",
         ui_zoom=clamp_ui_zoom(raw.get("ui_zoom", defaults.ui_zoom), defaults.ui_zoom),
+        nav_expanded=bool(raw.get("nav_expanded", defaults.nav_expanded)),
         minimize_to_tray=bool(raw.get("minimize_to_tray", defaults.minimize_to_tray)),
         window_width=width,
         window_height=height,

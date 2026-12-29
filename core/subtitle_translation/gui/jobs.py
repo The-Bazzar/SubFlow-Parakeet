@@ -252,6 +252,18 @@ class JobManager:
                 return {"job_id": job_id, "total": len(mem_list), "offset": offset, "entries": mem_list[offset : offset + limit]}
         return read_log_file_entries(job_id, log_file, offset=offset, limit=limit, tail=tail)
 
+    def _evict_job_unlocked(self, job_id: str) -> list[Path]:
+        old_job = self._jobs.pop(job_id, None)
+        for store in (self._secret_envs, self._log_buffers, self._event_counts, self._trackers, self._last_progress_emit):
+            store.pop(job_id, None)
+        if old_job is None:
+            return []
+        paths: list[Path] = []
+        if old_job.get("log_file"):
+            paths.append(Path(str(old_job["log_file"])))
+        paths.append(Path(str(old_job.get("event_file") or (self.logs_dir / f"{job_id}.events.jsonl"))))
+        return paths
+
     def submit(
         self,
         command: str,
@@ -274,10 +286,8 @@ class JobManager:
         log_file = self.logs_dir / f"{job_id}.log"
         event_file = self.logs_dir / f"{job_id}.events.jsonl"
         cli_preview = ["subtitle-translation", "--project-dir", str(proj_root), *argv]
-        planned_stages: list[str] | None = None
         try:
-            plan = preview_stage_plan(proj_root, work_root, command, params, raw_env)
-            planned_stages = list(plan.get("stages") or [])
+            planned_stages = list(preview_stage_plan(proj_root, work_root, command, params, raw_env).get("stages") or [])
         except Exception:  # noqa: BLE001
             planned_stages = [command]
         tracker = StageProgressTracker(command, planned_stages)
@@ -309,6 +319,7 @@ class JobManager:
         }
 
         pruned_ids: list[str] = []
+        pruned_files: list[Path] = []
         with self._lock:
             self._jobs[job_id] = job
             self._order.insert(0, job_id)
@@ -320,15 +331,19 @@ class JobManager:
             while len(self._order) > MAX_HISTORY:
                 removed = self._order.pop()
                 if removed != self._active_job_id and removed not in self._queue:
-                    self._jobs.pop(removed, None)
-                    self._log_buffers.pop(removed, None)
-                    self._event_counts.pop(removed, None)
+                    pruned_files.extend(self._evict_job_unlocked(removed))
                     pruned_ids.append(removed)
+                else:
+                    self._order.insert(0, removed)
+                    break
             public_job = self._public_job_unlocked(job_id)
             queued_ids = list(self._queue)
         self.store.upsert_job(public_job, seq=self.store.next_seq())
         for removed in pruned_ids:
             self.store.delete_job(removed)
+        for stale_file in pruned_files:
+            with contextlib.suppress(OSError):
+                stale_file.unlink(missing_ok=True)
         self._broadcast("job_updated", public_job)
         self._broadcast("queue_updated", {"active_job_id": self._active_job_id, "queued_ids": queued_ids})
         self._wake.set()
@@ -339,27 +354,17 @@ class JobManager:
             old = self._jobs.get(job_id)
             if old is None:
                 raise KeyError(job_id)
-            command = old["command"]
-            params = dict(old["params"])
-            project_dir = Path(old["project_dir"])
-            workspace_dir = Path(old["workspace_dir"])
+            command, params = old["command"], dict(old["params"])
+            project_dir, workspace_dir = Path(old["project_dir"]), Path(old["workspace_dir"])
             safe_overrides = {k: v for k, v in (old.get("env_overrides") or {}).items() if not is_secret_key(k)}
-        return self.submit(
-            command,
-            params,
-            project_dir=project_dir,
-            workspace_dir=workspace_dir,
-            env_overrides=safe_overrides,
-        )
+        return self.submit(command, params, project_dir=project_dir, workspace_dir=workspace_dir, env_overrides=safe_overrides)
 
     def reorder(self, queued_ids: Sequence[str]) -> list[dict[str, Any]]:
         with self._lock:
-            current = list(self._queue)
-            if sorted(queued_ids) != sorted(current):
+            if sorted(queued_ids) != sorted(self._queue):
                 raise ValueError("queued_ids must match the exact set of currently queued jobs")
             self._queue = list(queued_ids)
-            updated_queue = list(self._queue)
-            active = self._active_job_id
+            updated_queue, active = list(self._queue), self._active_job_id
             jobs = [self._public_job_unlocked(jid) for jid in self._order if jid in self._jobs]
         self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": updated_queue})
         return jobs
@@ -374,20 +379,11 @@ class JobManager:
             if job_id in self._queue:
                 self._queue.remove(job_id)
             self._order = [jid for jid in self._order if jid != job_id]
-            self._jobs.pop(job_id, None)
-            self._secret_envs.pop(job_id, None)
-            self._log_buffers.pop(job_id, None)
-            self._event_counts.pop(job_id, None)
-            self._trackers.pop(job_id, None)
-            self._last_progress_emit.pop(job_id, None)
-            log_path = Path(job["log_file"])
-            event_path = Path(job.get("event_file") or (self.logs_dir / f"{job_id}.events.jsonl"))
-            queued_ids = list(self._queue)
-            active = self._active_job_id
-        with contextlib.suppress(OSError):
-            log_path.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            event_path.unlink(missing_ok=True)
+            stale_files = self._evict_job_unlocked(job_id)
+            queued_ids, active = list(self._queue), self._active_job_id
+        for stale_file in stale_files:
+            with contextlib.suppress(OSError):
+                stale_file.unlink(missing_ok=True)
         self.store.delete_job(job_id)
         self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": queued_ids})
         return True
@@ -418,20 +414,25 @@ class JobManager:
                 public_job = self._public_job_unlocked(job_id)
                 queued_ids = list(self._queue)
                 active = self._active_job_id
-                self._persist_job(job_id)
-                self._broadcast("job_updated", public_job)
-                self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": queued_ids})
-                return public_job
-
-            if status not in {"running", "stopping"} or self._active_job_id != job_id:
+                cancelled_queued = True
+            elif status not in {"running", "stopping"} or self._active_job_id != job_id:
                 return self._public_job_unlocked(job_id)
+            else:
+                cancelled_queued = False
+                job["stop_requests"] = int(job.get("stop_requests", 0)) + 1
+                do_force = mode == "force" or status == "stopping"
+                job["status"] = "stopping"
+                job["stage"] = "force-stopping" if do_force else "stopping"
+                process_to_signal = self._active_process
+                public_job = self._public_job_unlocked(job_id)
+                queued_ids = []
+                active = self._active_job_id
 
-            job["stop_requests"] = int(job.get("stop_requests", 0)) + 1
-            do_force = mode == "force" or status == "stopping"
-            job["status"] = "stopping"
-            job["stage"] = "force-stopping" if do_force else "stopping"
-            process_to_signal = self._active_process
-            public_job = self._public_job_unlocked(job_id)
+        if cancelled_queued:
+            self._persist_job(job_id)
+            self._broadcast("job_updated", public_job)
+            self._broadcast("queue_updated", {"active_job_id": active, "queued_ids": queued_ids})
+            return public_job
 
         self._broadcast("job_updated", public_job)
         if process_to_signal is not None and process_to_signal.poll() is None:
@@ -504,8 +505,23 @@ class JobManager:
         monitor_thread: threading.Thread | None = None
         try:
             process = subprocess.Popen(cmd, **popen_kwargs)
+            pending_stop_force: bool | None = None
             with self._lock:
                 self._active_process = process
+                cur_job = self._jobs.get(job_id)
+                if cur_job is not None and cur_job.get("status") == "stopping":
+                    pending_stop_force = cur_job.get("stage") == "force-stopping"
+            if pending_stop_force is not None and process.poll() is None:
+                if pending_stop_force:
+                    terminate_process_tree(process)
+                else:
+                    send_graceful_interrupt(process)
+                    schedule_stop_escalation(
+                        job_id,
+                        process,
+                        shutdown_event=self._shutdown,
+                        is_still_active=lambda: self._is_active_process(job_id, process),
+                    )
             monitor_thread = start_job_heartbeat_monitor(
                 monitor_stop,
                 on_drain=lambda: self._drain_event_file(job_id, event_file, event_offset, event_lock),

@@ -191,8 +191,13 @@ def ass_escape(text: str) -> str:
     return " ".join(text.replace("\\N", " ").split())
 
 
+def ass_dialogue_escape(text: str) -> str:
+    """Flatten line breaks and escape literal ``{`` so libass does not eat prose/code braces."""
+    return re.sub(r"(?<!\\)\{", r"\\{", ass_escape(text))
+
+
 def bilingual_ass_text(source_text: str, target_text: str) -> str:
-    return f"{ass_escape(target_text)}\\N{{\\rbi-en}}{ass_escape(source_text)}"
+    return f"{ass_dialogue_escape(target_text)}\\N{{\\rbi-en}}{ass_dialogue_escape(source_text)}"
 
 
 def all_events(transcript: Transcript) -> list[SplitEvent]:
@@ -294,7 +299,7 @@ def write_ass(
             for event in events:
                 assert event.start is not None and event.end is not None
                 raw_text = event.display_source_text() if track.field_name == "en" else getattr(event, track.field_name)
-                text = ass_escape(str(raw_text))
+                text = ass_dialogue_escape(str(raw_text))
                 lines.append(
                     f"Dialogue: 0,{ass_time(event.start)},{ass_time(event.end)},"
                     f"{track.style},,0,0,0,,{text}\n"
@@ -343,19 +348,28 @@ def export_subtitles(
             should_normalize_zh_punctuation,
         )
 
-        if is_chinese_lang(ctx.target_lang_code) and should_normalize_zh_punctuation(env):
-            events = [
-                SplitEvent(
-                    ev.start,
-                    ev.end,
-                    ev.en,
-                    normalize_zh_subtitle_text(ev.zh),
-                    ev.id,
-                    ev.source_range,
-                    ev.display_en,
-                )
-                for ev in events
-            ]
+        if is_chinese_lang(ctx.target_lang_code):
+            normalize_punc = should_normalize_zh_punctuation(env)
+            zh_variant = str(env.get("ZH_VARIANT", "") or "").strip()
+            if normalize_punc or zh_variant:
+                from subtitle_translation.zh_punctuation import convert_zh_variant
+
+                events = [
+                    SplitEvent(
+                        ev.start,
+                        ev.end,
+                        ev.en,
+                        (
+                            normalize_zh_subtitle_text(ev.zh, zh_variant=zh_variant)
+                            if normalize_punc
+                            else convert_zh_variant(ev.zh, zh_variant)
+                        ),
+                        ev.id,
+                        ev.source_range,
+                        ev.display_en,
+                    )
+                    for ev in events
+                ]
     video_info: dict[str, Any] | None = None
     probe_target = video_path or ""
     if probe_target and os.path.isfile(probe_target):

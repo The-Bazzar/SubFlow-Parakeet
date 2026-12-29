@@ -17,6 +17,9 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+
+static BOOTSTRAP_GUARD: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -157,6 +160,66 @@ pub fn copy_runtime_tree(src: &Path, dst: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
+/// Copy `src` cleanly into `dst` and remove stale files/directories that no longer exist in `src`,
+/// preventing orphaned legacy modules from lingering across bundled runtime upgrades.
+pub fn sync_runtime_tree(src: &Path, dst: &Path) -> Result<usize, String> {
+    let copied = copy_runtime_tree(src, dst)?;
+    prune_stale_entries(src, dst);
+    Ok(copied)
+}
+
+fn prune_stale_entries(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(dst) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let src_equiv = src.join(&name);
+        let dst_path = entry.path();
+        if matches!(
+            name_str.as_ref(),
+            "__pycache__" | ".pytest_cache" | ".ruff_cache" | ".mypy_cache"
+        ) || name_str.ends_with(".pyc")
+            || name_str.ends_with(".pyo")
+        {
+            if dst_path.is_dir() {
+                let _ = fs::remove_dir_all(&dst_path);
+            } else {
+                let _ = fs::remove_file(&dst_path);
+            }
+            continue;
+        }
+        if !src_equiv.exists() {
+            if dst_path.is_dir() {
+                let _ = fs::remove_dir_all(&dst_path);
+            } else {
+                let _ = fs::remove_file(&dst_path);
+            }
+        } else if dst_path.is_dir() && src_equiv.is_dir() {
+            prune_stale_entries(&src_equiv, &dst_path);
+        }
+    }
+}
+
+/// Atomically persist `bundle-manifest.json` after `uv sync` + `init` succeed so an interrupted
+/// upgrade never tricks subsequent launches into skipping recovery.
+pub fn commit_bundle_manifest(src_rt: &Path, managed_dir: &Path) -> Result<(), String> {
+    let src_manifest = src_rt.join("bundle-manifest.json");
+    if !src_manifest.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(&src_manifest)
+        .map_err(|e| format!("读取 bundle-manifest.json 失败: {}", e))?;
+    let tmp = managed_dir.join("bundle-manifest.json.tmp");
+    let dst = managed_dir.join("bundle-manifest.json");
+    fs::write(&tmp, &bytes).map_err(|e| format!("写入临时 manifest 失败: {}", e))?;
+    if dst.exists() {
+        let _ = fs::remove_file(&dst);
+    }
+    fs::rename(&tmp, &dst).map_err(|e| format!("原子提交 bundle-manifest.json 失败: {}", e))
+}
+
 /// Parse Windows `reg query` output for active system HTTP/HTTPS proxy.
 pub fn parse_windows_proxy_from_reg_output(raw: &str) -> Option<String> {
     let mut enabled = false;
@@ -250,6 +313,11 @@ pub fn ensure_runtime_ready<F>(
 where
     F: FnMut(BootstrapProgress),
 {
+    let _guard = BOOTSTRAP_GUARD
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "初始化状态锁异常".to_string())?;
+
     // If externally attached backend is configured (QA/dev), skip runtime bootstrap altogether.
     if let (Ok(url), Ok(token)) = (env::var("SUBFLOW_API_URL"), env::var("SUBFLOW_API_TOKEN")) {
         if !url.trim().is_empty() && !token.trim().is_empty() {
@@ -300,11 +368,12 @@ where
     };
     emit(progress.clone());
 
-    // 1. Copy clean core/, pyproject.toml, uv.lock into writable user runtime directory
+    // 1. Sync clean core/, pyproject.toml, uv.lock into writable user runtime directory.
+    //    NOTE: Do NOT copy bundle-manifest.json yet — commit it atomically ONLY AFTER uv sync succeeds!
     fs::create_dir_all(&managed_dir)
         .map_err(|e| format!("无法创建运行环境目录 ({}): {}", managed_dir.display(), e))?;
-    let copied = copy_runtime_tree(&src_rt.join("core"), &managed_dir.join("core"))?;
-    for file_name in ["pyproject.toml", "uv.lock", "bundle-manifest.json"] {
+    let copied = sync_runtime_tree(&src_rt.join("core"), &managed_dir.join("core"))?;
+    for file_name in ["pyproject.toml", "uv.lock"] {
         let s = src_rt.join(file_name);
         if s.is_file() {
             fs::copy(&s, managed_dir.join(file_name))
@@ -312,7 +381,7 @@ where
         }
     }
     if src_rt.join("bin").is_dir() {
-        let _ = copy_runtime_tree(&src_rt.join("bin"), &managed_dir.join("bin"));
+        let _ = sync_runtime_tree(&src_rt.join("bin"), &managed_dir.join("bin"));
     }
     append_log(&mut progress.logs, format!("[Bootstrap] 已部署 {} 个核心文件", copied));
 
@@ -366,6 +435,14 @@ where
         err
     })?;
 
+    // Drain stdout concurrently on a helper thread so Windows 4KB pipe buffers never deadlock
+    let stdout_drain = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for _ in reader.lines().map_while(Result::ok) {}
+        })
+    });
+
     if let Some(stderr) = child.stderr.take() {
         let reader = BufReader::new(stderr);
         for line in reader.lines().map_while(Result::ok) {
@@ -382,6 +459,9 @@ where
             append_log(&mut progress.logs, trimmed);
             emit(progress.clone());
         }
+    }
+    if let Some(handle) = stdout_drain {
+        let _ = handle.join();
     }
     let status = child
         .wait()
@@ -419,6 +499,9 @@ where
     #[cfg(windows)]
     init_cmd.creation_flags(CREATE_NO_WINDOW);
     let _ = init_cmd.status();
+
+    // Commit bundle-manifest.json atomically ONLY after uv sync + init completed cleanly
+    commit_bundle_manifest(&src_rt, &managed_dir)?;
 
     progress.phase = "starting_server".to_string();
     progress.percent = 96;
@@ -537,6 +620,31 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
 
         fs::write(mgr.join("bundle-manifest.json"), b"{\"v\":2}").unwrap();
         assert!(!needs_upgrade_from_bundled(&src, &mgr));
+
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&mgr);
+    }
+
+    #[test]
+    fn sync_runtime_tree_prunes_removed_files_and_commit_manifest_is_atomic() {
+        let src = make_temp_dir("subflow_boot_sync_src");
+        let mgr = make_temp_dir("subflow_boot_sync_mgr");
+        fs::create_dir_all(src.join("core").join("pkg")).unwrap();
+        fs::write(src.join("core").join("pkg").join("new.py"), b"x = 1\n").unwrap();
+        fs::write(src.join("bundle-manifest.json"), b"{\"version\":\"6.0.0\"}").unwrap();
+
+        fs::create_dir_all(mgr.join("core").join("pkg")).unwrap();
+        fs::write(mgr.join("core").join("pkg").join("obsolete.py"), b"old = 0\n").unwrap();
+
+        let copied = sync_runtime_tree(&src.join("core"), &mgr.join("core")).expect("sync tree");
+        assert_eq!(copied, 1);
+        assert!(mgr.join("core").join("pkg").join("new.py").is_file());
+        assert!(!mgr.join("core").join("pkg").join("obsolete.py").exists());
+        assert!(needs_upgrade_from_bundled(&src, &mgr));
+
+        commit_bundle_manifest(&src, &mgr).expect("commit manifest");
+        assert!(!needs_upgrade_from_bundled(&src, &mgr));
+        assert!(!mgr.join("bundle-manifest.json.tmp").exists());
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&mgr);

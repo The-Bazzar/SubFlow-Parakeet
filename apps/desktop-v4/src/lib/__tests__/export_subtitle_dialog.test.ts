@@ -2,9 +2,17 @@ import { describe, expect, it } from "vitest";
 import { EXPORT_FORMAT_SPECS } from "../../pages/monitor/ExportSubtitleDialog";
 
 describe("ExportSubtitleDialog format specs", () => {
-  it("documents all five backend export formats with scenarios and previews", () => {
+  it("documents all seven backend export formats with scenarios and previews", () => {
     const ids = EXPORT_FORMAT_SPECS.map((s) => s.id);
-    expect(ids).toEqual(["vtt", "srt_bilingual", "srt_target", "txt_bilingual", "markdown"]);
+    expect(ids).toEqual([
+      "vtt",
+      "srt_bilingual",
+      "srt_target",
+      "fcpxml",
+      "csv",
+      "txt_bilingual",
+      "markdown",
+    ]);
     for (const spec of EXPORT_FORMAT_SPECS) {
       expect(spec.title.length).toBeGreaterThan(2);
       expect(spec.ext.startsWith(".export.")).toBe(true);

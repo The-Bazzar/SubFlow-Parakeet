@@ -61,9 +61,9 @@ export function NativeCapabilitiesCard() {
   };
 
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-[14px] font-semibold text-ink">原生桌面能力与版本更新</h3>
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center justify-between px-1">
+        <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">原生桌面能力与版本更新</h3>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="xs" onClick={() => void handleTestNotification()}>
             <Bell className="size-3.5" />
@@ -100,8 +100,8 @@ export function NativeCapabilitiesCard() {
               </div>
               <p className="mt-0.5 text-[11.5px] text-ink-subtle">
                 {platform.runtime === "tauri"
-                  ? "已启用 Rust 原生工作区极速扫描、系统密钥库接口与桌面任务完成通知。"
-                  : "当前处于浏览器预览模式，打包或启动 Tauri 桌面壳后将自动启用全部系统级能力。"}
+                  ? "原生工作区扫描、系统密钥库与桌面通知已启用"
+                  : "浏览器预览模式 · 桌面端自动启用全部原生能力"}
               </p>
             </div>
           </div>

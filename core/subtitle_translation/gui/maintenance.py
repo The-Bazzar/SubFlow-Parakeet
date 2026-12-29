@@ -278,8 +278,10 @@ def reset_ui_settings(*, keep_workspace: bool = True, reset_appearance: bool = T
     if not reset_appearance:
         fresh.theme = current.theme
         fresh.accent_preset = current.accent_preset
+        fresh.surface_material = current.surface_material
         fresh.ui_font = current.ui_font
         fresh.mono_font = current.mono_font
+        fresh.nav_expanded = current.nav_expanded
         fresh.minimize_to_tray = current.minimize_to_tray
         fresh.auto_scroll_logs = current.auto_scroll_logs
     save_desktop_settings(fresh)

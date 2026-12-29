@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { SubFlowApiClient } from "@/lib/api";
 import { applyFontVariables } from "@/lib/fonts";
 import { getPlatform } from "@/lib/platform";
+import { invokeSettingsSaver } from "@/lib/settingsSaveBus";
 import { applyThemeAndAccent } from "@/lib/theme";
 import type {
   DesktopSettings,
@@ -58,6 +59,7 @@ interface WorkbenchState {
   quitConfirmOpen: boolean;
   unsavedGuard: UnsavedGuardRequest | null;
   settingsDirty: boolean;
+  settingsResetNonce: number;
 
   settings: DesktopSettings | null;
   effectiveTheme: "light" | "dark";
@@ -81,6 +83,7 @@ interface WorkbenchState {
   jobProgress: Record<string, JobProgress>;
   selectedJobId: string;
   logsByJob: Record<string, LogLine[]>;
+  logTotalsByJob: Record<string, number>;
 
   projects: ProjectSummary[];
   projectsLoading: boolean;
@@ -90,7 +93,9 @@ interface WorkbenchState {
 
   bootstrap: () => Promise<void>;
   setTab: (tab: NavTab) => void;
+  navigateTab: (tab: NavTab) => void;
   openSettingsSection: (sec: SettingsSection, opts?: { envSearch?: string; cfgKey?: string }) => void;
+  navigateSettingsSection: (sec: SettingsSection, opts?: { envSearch?: string; cfgKey?: string }) => void;
   toggleNavExpanded: () => void;
   setCommandOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
@@ -132,14 +137,22 @@ let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsHasConnectedOnce = false;
 let bootstrapInFlight = false;
 const pendingLogBatches = new Map<string, LogLine[]>();
+const pendingProgressUpdates = new Map<string, JobProgress>();
 let pendingLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
 const ENV_SETUP_COMMANDS = new Set(["setup-asr", "setup-mfa", "init"]);
 
 function applyVisualPrefs(settings: DesktopSettings, localFonts: LocalFontEntry[]): "light" | "dark" {
-  const eff = applyThemeAndAccent(settings.theme, settings.accent_preset, settings.windows_accent);
+  const eff = applyThemeAndAccent(
+    settings.theme,
+    settings.accent_preset,
+    settings.windows_accent,
+    settings.surface_material
+  );
   applyFontVariables(settings.ui_font, settings.mono_font, localFonts);
-  void getPlatform().setZoomFactor(settings.ui_zoom || 1.0);
-  void getPlatform().setMinimizeToTray(Boolean(settings.minimize_to_tray));
+  const plat = getPlatform();
+  void plat.setZoomFactor(settings.ui_zoom || 1.0);
+  void plat.setMinimizeToTray(Boolean(settings.minimize_to_tray));
+  void plat.setWindowTheme?.(eff === "dark");
   return eff;
 }
 
@@ -147,7 +160,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   api: null,
   ready: false,
   bootError: null,
-  appVersion: "5.0.0",
+  appVersion: "6.0.0",
   wsConnected: false,
 
   activeTab: "deck",
@@ -159,6 +172,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   quitConfirmOpen: false,
   unsavedGuard: null,
   settingsDirty: false,
+  settingsResetNonce: 0,
 
   settings: null,
   effectiveTheme: "light",
@@ -182,6 +196,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   jobProgress: {},
   selectedJobId: "",
   logsByJob: {},
+  logTotalsByJob: {},
 
   projects: [],
   projectsLoading: false,
@@ -197,7 +212,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const platform = getPlatform();
       const cfg = await platform.getBackendConfig();
       const api = new SubFlowApiClient(cfg.baseUrl, cfg.token);
-      set({ api, appVersion: cfg.version || "5.0.0" });
+      set({ api, appVersion: cfg.version || "6.0.0" });
 
       // Phase 1 (Critical path): only fetch tiny local settings, jobs & cached health so first paint is instant
       const [settings, jobsRes, healthRes] = await Promise.all([
@@ -214,6 +229,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         bootError: null,
         settings,
         effectiveTheme: eff,
+        navExpanded: settings.nav_expanded ?? true,
         jobs: jobsRes.jobs,
         jobProgress: jobsRes.progress,
         selectedJobId: firstJobId,
@@ -381,16 +397,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 const bucket = pendingLogBatches.get(jid);
                 if (bucket) bucket.push(line);
                 else pendingLogBatches.set(jid, [line]);
-                if (!pendingLogFlushTimer) {
-                  pendingLogFlushTimer = setTimeout(() => {
-                    pendingLogFlushTimer = null;
-                    if (pendingLogBatches.size === 0) return;
-                    const snapshot = new Map(pendingLogBatches);
-                    pendingLogBatches.clear();
-                    set((s) => {
+              }
+              if (jid && msg.progress) {
+                pendingProgressUpdates.set(jid, msg.progress as JobProgress);
+              }
+              if ((pendingLogBatches.size > 0 || pendingProgressUpdates.size > 0) && !pendingLogFlushTimer) {
+                pendingLogFlushTimer = setTimeout(() => {
+                  pendingLogFlushTimer = null;
+                  const logSnapshot = pendingLogBatches.size > 0 ? new Map(pendingLogBatches) : null;
+                  const progSnapshot = pendingProgressUpdates.size > 0 ? new Map(pendingProgressUpdates) : null;
+                  pendingLogBatches.clear();
+                  pendingProgressUpdates.clear();
+                  if (!logSnapshot && !progSnapshot) return;
+                  set((s) => {
+                    const patch: Partial<WorkbenchState> = {};
+                    if (logSnapshot) {
                       const nextLogsByJob = { ...s.logsByJob };
-                      let changed = false;
-                      for (const [jobId, incoming] of snapshot.entries()) {
+                      const nextLogTotals = { ...s.logTotalsByJob };
+                      let logsChanged = false;
+                      for (const [jobId, incoming] of logSnapshot.entries()) {
                         const prev = nextLogsByJob[jobId] || [];
                         let lastIdx = prev.length > 0 ? prev[prev.length - 1]?.index : undefined;
                         const fresh: LogLine[] = [];
@@ -404,15 +429,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                         if (fresh.length === 0) continue;
                         const combined = [...prev, ...fresh];
                         nextLogsByJob[jobId] = combined.length > 2500 ? combined.slice(-2000) : combined;
-                        changed = true;
+                        const maxIdx = lastIdx !== undefined ? lastIdx + 1 : combined.length;
+                        nextLogTotals[jobId] = Math.max(nextLogTotals[jobId] || 0, combined.length, maxIdx);
+                        logsChanged = true;
                       }
-                      return changed ? { logsByJob: nextLogsByJob } : {};
-                    });
-                  }, 60);
-                }
-              }
-              if (jid && msg.progress) {
-                set((s) => ({ jobProgress: { ...s.jobProgress, [jid]: msg.progress } }));
+                      if (logsChanged) {
+                        patch.logsByJob = nextLogsByJob;
+                        patch.logTotalsByJob = nextLogTotals;
+                      }
+                    }
+                    if (progSnapshot) {
+                      const nextProgress = { ...s.jobProgress };
+                      for (const [jobId, prog] of progSnapshot.entries()) {
+                        nextProgress[jobId] = prog;
+                      }
+                      patch.jobProgress = nextProgress;
+                    }
+                    return patch;
+                  });
+                }, 80);
               }
             } else if (t === "queue_updated") {
               const inner = msg.data && typeof msg.data === "object" ? msg.data : msg;
@@ -501,7 +536,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         mq.addEventListener("change", () => {
           const curSettings = get().settings;
           if (curSettings && curSettings.theme === "auto") {
-            const nextEff = applyThemeAndAccent("auto", curSettings.accent_preset, curSettings.windows_accent);
+            const nextEff = applyThemeAndAccent(
+              "auto",
+              curSettings.accent_preset,
+              curSettings.windows_accent,
+              curSettings.surface_material
+            );
+            void getPlatform().setWindowTheme?.(nextEff === "dark");
             set({ effectiveTheme: nextEff });
           }
         });
@@ -520,6 +561,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  navigateTab(tab) {
+    if (get().activeTab === tab) return;
+    if (get().activeTab === "settings" && get().settingsDirty) {
+      get().requestUnsavedGuard({
+        title: "离开设置页前是否保存修改？",
+        description: "当前设置分区存在尚未保存的修改（也可直接按 Ctrl+S 快速保存）。",
+        saveLabel: "保存并切换",
+        discardLabel: "放弃并切换",
+        onSave: () => invokeSettingsSaver(),
+        onDiscard: () => {
+          set((s) => ({ settingsDirty: false, settingsResetNonce: s.settingsResetNonce + 1 }));
+          get().setTab(tab);
+        },
+      });
+      return;
+    }
+    get().setTab(tab);
+  },
+
   openSettingsSection(sec, opts) {
     const normalized: SettingsSection =
       sec === "advanced" ? (opts?.cfgKey ? "config_files" : "env_all") : sec;
@@ -531,8 +591,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
+  navigateSettingsSection(sec, opts) {
+    const normalized: SettingsSection =
+      sec === "advanced" ? (opts?.cfgKey ? "config_files" : "env_all") : sec;
+    const curSec = get().settingsSection === "advanced" ? "env_all" : get().settingsSection;
+    const leavingDirtySection =
+      get().activeTab === "settings" && get().settingsDirty && normalized !== curSec;
+    if (leavingDirtySection) {
+      get().requestUnsavedGuard({
+        title: "切换设置分区前是否保存？",
+        description: "当前设置分区存在尚未保存的修改（也可直接按 Ctrl+S 快速保存）。",
+        saveLabel: "保存并切换",
+        discardLabel: "放弃并切换",
+        onSave: () => invokeSettingsSaver(),
+        onDiscard: () => {
+          set((s) => ({ settingsDirty: false, settingsResetNonce: s.settingsResetNonce + 1 }));
+          get().openSettingsSection(normalized, opts);
+        },
+      });
+      return;
+    }
+    get().openSettingsSection(normalized, opts);
+  },
+
   toggleNavExpanded() {
-    set((s) => ({ navExpanded: !s.navExpanded }));
+    const next = !get().navExpanded;
+    set({ navExpanded: next });
+    const api = get().api;
+    if (api && get().settings) {
+      void api
+        .updateSettings({ nav_expanded: next })
+        .then((updated) => {
+          if (updated) set({ settings: updated });
+        })
+        .catch(() => {});
+    }
   },
 
   setCommandOpen(open) {
@@ -718,13 +811,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     set((s) => {
       const nextLogs: Record<string, LogLine[]> = {};
+      const nextTotals: Record<string, number> = {};
       for (const id of validIds) {
         if (s.logsByJob[id]) nextLogs[id] = s.logsByJob[id];
+        if (s.logTotalsByJob[id] !== undefined) nextTotals[id] = s.logTotalsByJob[id];
       }
       return {
         jobs: res.jobs,
         jobProgress: { ...res.progress },
         logsByJob: nextLogs,
+        logTotalsByJob: nextTotals,
         selectedJobId: nextSelected,
       };
     });
@@ -741,20 +837,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const logs = await api.getJobLogs(jobId, 0, 1500, true);
       const fetched = logs.lines ?? logs.entries ?? [];
+      const fetchedTotal = typeof logs.total === "number" ? logs.total : fetched.length;
       set((s) => {
         const existing = s.logsByJob[jobId] || [];
         if (fetched.length === 0) {
-          return existing.length > 0 ? {} : { logsByJob: { ...s.logsByJob, [jobId]: [] } };
+          return existing.length > 0
+            ? {}
+            : {
+                logsByJob: { ...s.logsByJob, [jobId]: [] },
+                logTotalsByJob: { ...s.logTotalsByJob, [jobId]: fetchedTotal },
+              };
         }
         const maxFetchedIdx = fetched[fetched.length - 1]?.index;
         const newerLive =
           maxFetchedIdx !== undefined
             ? existing.filter((l) => l.index !== undefined && l.index > maxFetchedIdx)
             : [];
+        const merged = newerLive.length > 0 ? [...fetched, ...newerLive] : fetched;
+        const maxIdx = merged[merged.length - 1]?.index;
+        const total = Math.max(fetchedTotal, merged.length, maxIdx !== undefined ? maxIdx + 1 : 0);
         return {
           logsByJob: {
             ...s.logsByJob,
-            [jobId]: newerLive.length > 0 ? [...fetched, ...newerLive] : fetched,
+            [jobId]: merged,
+          },
+          logTotalsByJob: {
+            ...s.logTotalsByJob,
+            [jobId]: total,
           },
         };
       });

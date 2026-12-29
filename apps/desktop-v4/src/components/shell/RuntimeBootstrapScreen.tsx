@@ -80,8 +80,8 @@ export function RuntimeBootstrapScreen({ progress, onRetry }: RuntimeBootstrapSc
   const pct = Math.max(0, Math.min(100, Math.round(progress.percent || 0)));
 
   return (
-    <div className="flex flex-1 items-center justify-center overflow-auto bg-canvas p-6">
-      <div className="w-full max-w-[580px] rounded-2xl border border-line bg-surface p-6 shadow-lg">
+    <div className="flex flex-1 items-center justify-center overflow-auto bg-canvas/50 p-6">
+      <div className="sf-glass-overlay w-full max-w-[580px] rounded-3xl p-6 shadow-[var(--shadow-modal)]">
         <div className="flex items-start gap-3.5">
           <div
             className={

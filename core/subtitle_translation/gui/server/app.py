@@ -29,8 +29,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_ORIGIN_REGEX = (
     r"^(?:https?://(?:127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(?::\d{1,5})?"
-    r"|tauri://localhost"
-    r"|null)$"
+    r"|tauri://localhost)$"
 )
 _ALLOWED_ORIGIN_RE = re.compile(_ALLOWED_ORIGIN_REGEX, re.IGNORECASE)
 
@@ -202,7 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.project_dir or os.environ.get("SUBTITLE_TRANSLATION_PROJECT_DIR") or os.getcwd()
     ).expanduser().resolve()
     workspace_dir = Path(args.workspace).expanduser().resolve() if args.workspace else None
-    token = args.token.strip() or secrets.token_urlsafe(32)
+    env_token = os.environ.pop("SUBFLOW_DAEMON_TOKEN", "").strip()
+    token = args.token.strip() or env_token or secrets.token_urlsafe(32)
 
     state = ServerState(project_dir=project_dir, workspace_dir=workspace_dir, token=token)
     app = create_app(state)

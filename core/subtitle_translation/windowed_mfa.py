@@ -360,6 +360,156 @@ def _collect_asr_words(source_transcript: Any) -> list[dict[str, Any]]:
     return collected
 
 
+def _tokens_fuzzy_compatible(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4 or abs(len(a) - len(b)) > 1:
+        return False
+    # Fast Levenshtein <= 1 check
+    i = j = diffs = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            if len(a) > len(b):
+                i += 1
+            elif len(b) > len(a):
+                j += 1
+            else:
+                i += 1
+                j += 1
+    diffs += (len(a) - i) + (len(b) - j)
+    return diffs <= 1
+
+
+def _fuzzy_dp_project_segment(
+    segment: Any,
+    candidates: list[dict[str, Any]],
+    flat_tokens: list[str],
+    token_owner: list[int],
+    target_tokens: list[str],
+    tokenize,
+) -> tuple[list[dict[str, Any]], list[tuple[float, float]]] | None:
+    """Bounded monotonic DP alignment (alass-inspired) for Tier-2 fallback when source_review fixed 1-2 typos.
+
+    Maps target tokens to candidate ASR words monotonically; only accepts if >= 70% of target
+    tokens match and every split event receives monotonic anchored timing inside the coarse span.
+    """
+    n_t = len(target_tokens)
+    n_c = len(flat_tokens)
+    if n_t < 2 or n_c < 2 or n_t * n_c > 40_000:
+        return None
+
+    # Semi-global Smith-Waterman-style alignment: free leading/trailing skips in candidates
+    # Scores: exact=+3, fuzzy=+1, mismatch=-2, gap_t=-2, gap_c=-1
+    dp = [[0] * (n_c + 1) for _ in range(n_t + 1)]
+    bt = [[0] * (n_c + 1) for _ in range(n_t + 1)]  # 1=diag, 2=up(skip target), 3=left(skip cand)
+    for i in range(1, n_t + 1):
+        dp[i][0] = -2 * i
+        bt[i][0] = 2
+
+    for i in range(1, n_t + 1):
+        ti = target_tokens[i - 1]
+        row_dp = dp[i]
+        prev_dp = dp[i - 1]
+        row_bt = bt[i]
+        for j in range(1, n_c + 1):
+            cj = flat_tokens[j - 1]
+            if ti == cj:
+                sub = 3
+            elif _tokens_fuzzy_compatible(ti, cj):
+                sub = 1
+            else:
+                sub = -2
+            diag = prev_dp[j - 1] + sub
+            up = prev_dp[j] - 2
+            left = row_dp[j - 1] - 1
+            if diag >= up and diag >= left:
+                row_dp[j] = diag
+                row_bt[j] = 1
+            elif up >= left:
+                row_dp[j] = up
+                row_bt[j] = 2
+            else:
+                row_dp[j] = left
+                row_bt[j] = 3
+
+    best_j = max(range(1, n_c + 1), key=lambda j: dp[n_t][j])
+    if dp[n_t][best_j] <= 0:
+        return None
+
+    # Backtrack target_index -> candidate_word_index (None if unanchored)
+    anchor_word: list[int | None] = [None] * n_t
+    matched_count = 0
+    i, j = n_t, best_j
+    while i > 0:
+        move = bt[i][j]
+        if move == 1 and j > 0:
+            if target_tokens[i - 1] == flat_tokens[j - 1] or _tokens_fuzzy_compatible(target_tokens[i - 1], flat_tokens[j - 1]):
+                anchor_word[i - 1] = token_owner[j - 1]
+                matched_count += 1
+            i -= 1
+            j -= 1
+        elif move == 2 or j == 0:
+            i -= 1
+        else:
+            j -= 1
+
+    if matched_count / n_t < 0.70:
+        return None
+
+    # Build monotonic display word timings for each token in segment.text
+    event_times: list[tuple[float, float]] = []
+    token_cursor = 0
+    prev_ev_end = 0.0
+    mapped_words: list[dict[str, Any]] = []
+    seg_sa = segment.source_range[0] if segment.source_range is not None else 0
+
+    for event in segment.split_events:
+        ev_toks = tokenize(event.en)
+        if not ev_toks or token_cursor + len(ev_toks) > n_t:
+            return None
+        ev_anchors: list[int] = [
+            w for k in range(token_cursor, token_cursor + len(ev_toks)) if (w := anchor_word[k]) is not None
+        ]
+        if not ev_anchors:
+            return None
+        first_w = candidates[min(ev_anchors)]
+        last_w = candidates[max(ev_anchors)]
+        ev_start, ev_end = float(first_w["start"]), float(last_w["end"])
+        if ev_end <= ev_start or ev_start < prev_ev_end - 0.001:
+            return None
+        # Clamp tiny rounding overlap
+        ev_start = max(ev_start, prev_ev_end)
+        if ev_end <= ev_start:
+            return None
+        event_times.append((ev_start, ev_end))
+        prev_ev_end = ev_end
+
+        left, right = event.source_range
+        for offset_idx, tok in enumerate(ev_toks):
+            w_idx = anchor_word[token_cursor + offset_idx]
+            if w_idx is not None:
+                w = candidates[w_idx]
+                mapped_words.append(
+                    {
+                        "word": tok,
+                        "start": float(w["start"]),
+                        "end": float(w["end"]),
+                        "source_range": [left + seg_sa, right + seg_sa],
+                    }
+                )
+        token_cursor += len(ev_toks)
+
+    if token_cursor != n_t or not mapped_words:
+        return None
+    return mapped_words, event_times
+
+
 def _project_segment_from_asr_words(
     segment: Any,
     asr_words: list[dict[str, Any]],
@@ -367,8 +517,10 @@ def _project_segment_from_asr_words(
 ) -> tuple[list[dict[str, Any]], list[tuple[float, float]]] | None:
     """Tier-2 fallback: match segment and its split_events onto Parakeet/ASR word timing.
 
-    Requires an exact, unique contiguous token-sequence match within the segment's
-    coarse time envelope (±0.75s). Never guesses or interpolates missing words.
+    Prefers an exact, unique contiguous token-sequence match within the segment's
+    coarse time envelope (±0.75s). When ``source_review`` fixed 1–2 ASR typos inside
+    a window that failed MFA, falls back to bounded monotonic DP alignment (>=70%
+    token match, every split event anchored) before giving up to Tier-3 coarse.
     """
     if not asr_words or not segment.split_events:
         return None
@@ -392,22 +544,24 @@ def _project_segment_from_asr_words(
             token_owner.append(idx)
 
     needed = len(target_tokens)
-    if len(flat_tokens) < needed:
-        return None
-
     matches: list[tuple[int, int]] = []
-    for pos in range(len(flat_tokens) - needed + 1):
-        if flat_tokens[pos : pos + needed] != target_tokens:
-            continue
-        # Require match to begin and end cleanly on word boundaries
-        if pos > 0 and token_owner[pos] == token_owner[pos - 1]:
-            continue
-        end_pos = pos + needed
-        if end_pos < len(flat_tokens) and token_owner[end_pos - 1] == token_owner[end_pos]:
-            continue
-        matches.append((token_owner[pos], token_owner[end_pos - 1] + 1))
+    if len(flat_tokens) >= needed:
+        for pos in range(len(flat_tokens) - needed + 1):
+            if flat_tokens[pos : pos + needed] != target_tokens:
+                continue
+            # Require match to begin and end cleanly on word boundaries
+            if pos > 0 and token_owner[pos] == token_owner[pos - 1]:
+                continue
+            end_pos = pos + needed
+            if end_pos < len(flat_tokens) and token_owner[end_pos - 1] == token_owner[end_pos]:
+                continue
+            matches.append((token_owner[pos], token_owner[end_pos - 1] + 1))
 
     if len(matches) != 1:
+        if len(matches) == 0:
+            return _fuzzy_dp_project_segment(
+                segment, candidates, flat_tokens, token_owner, target_tokens, tokenize
+            )
         return None
 
     w_start, w_end = matches[0]
@@ -442,6 +596,9 @@ def _project_segment_from_asr_words(
         for w in mapped:
             w["source_range"] = [p + sa for p in w["source_range"]]
     return mapped, event_times
+
+
+project_segment_from_asr_words = _project_segment_from_asr_words
 
 
 def _prepare_window_entries(

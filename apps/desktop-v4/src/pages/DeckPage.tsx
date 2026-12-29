@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronRight, FolderOpen, Play } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, Play, SlidersHorizontal, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,16 +7,16 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { getPlatform } from "@/lib/platform";
+import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import {
   buildOverridesEnv,
+  countActiveOverrides,
   DeckOverridesCard,
   EMPTY_OVERRIDES,
   type DeckOverridesState,
 } from "./deck/DeckOverridesCard";
-import { LiveLogDrawer } from "./deck/LiveLogDrawer";
 import { TaskQueueCard } from "./deck/TaskQueueCard";
-import { TelemetryPanel } from "./deck/TelemetryPanel";
 
 const STAGE_LABELS: Record<string, string> = {
   download: "下载",
@@ -61,10 +61,12 @@ function buildPipelineParams(
   const trimmed = rawInput.trim();
   if (trimmed) {
     if (/^https?:\/\//i.test(trimmed)) params.url = trimmed;
+    else if (trimmed.toLowerCase().endsWith(".json")) params.json = trimmed;
+    else if (trimmed.toLowerCase().endsWith(".ass")) params.existing_ass = trimmed;
     else params.video = trimmed;
   }
-  if (overrides.jsonPath.trim()) params.json = overrides.jsonPath.trim();
-  if (overrides.assPath.trim()) params.existing_ass = overrides.assPath.trim();
+  if (!params.json && overrides.jsonPath.trim()) params.json = overrides.jsonPath.trim();
+  if (!params.existing_ass && overrides.assPath.trim()) params.existing_ass = overrides.assPath.trim();
   if (overrides.srcLang.trim()) params.source_lang = overrides.srcLang.trim();
   if (overrides.tgtLang.trim()) params.target_lang = overrides.tgtLang.trim();
   return params;
@@ -85,7 +87,8 @@ export function DeckPage() {
   const [batchReport, setBatchReport] = React.useState("");
   const [overrides, setOverrides] = React.useState<DeckOverridesState>({ ...EMPTY_OVERRIDES });
   const [advExpanded, setAdvExpanded] = React.useState(false);
-  const [logExpanded, setLogExpanded] = React.useState(false);
+  const [inspectorOpen, setInspectorOpen] = React.useState(false);
+  const [inspectorTab, setInspectorTab] = React.useState<"logs" | "telemetry">("logs");
   const [submitting, setSubmitting] = React.useState(false);
 
   const [stagePills, setStagePills] = React.useState<{ key: string; label: string; primary?: boolean }[]>([]);
@@ -112,16 +115,30 @@ export function DeckPage() {
     consumePendingDrop();
   }, [pendingDrop, consumePendingDrop]);
 
-  // Debounced pipeline stage plan preview
+  const overrideCount = countActiveOverrides(overrides);
+  const hasDraftInput = Boolean(
+    singleInput.trim() || batchUrls.trim() || overrideCount > 0 || advExpanded || stageError
+  );
+
+  // Debounced pipeline stage plan preview (only query backend when user is actively drafting/configuring)
   React.useEffect(() => {
     if (!api) return;
+    const shouldPreview = Boolean(singleInput.trim() || batchUrls.trim() || overrideCount > 0 || advExpanded);
+    if (!shouldPreview) {
+      setStagePills([]);
+      setStageError("");
+      return;
+    }
     const timer = setTimeout(async () => {
       try {
-        const command = mode === "batch" ? "batch" : "pipeline";
-        const params: Record<string, unknown> =
-          mode === "batch"
-            ? { urls: batchUrls.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) }
-            : buildPipelineParams(singleInput, overrides);
+        const batchItems = batchUrls.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const batchRemoteUrls = batchItems.filter((line) => /^https?:\/\//i.test(line));
+        const batchLocalFirst = batchItems.find((line) => !/^https?:\/\//i.test(line)) || "";
+        const useBatchPreview = mode === "batch" && batchRemoteUrls.length > 0;
+        const command = useBatchPreview ? "batch" : "pipeline";
+        const params: Record<string, unknown> = useBatchPreview
+          ? { urls: batchRemoteUrls }
+          : buildPipelineParams(mode === "batch" ? batchLocalFirst : singleInput, overrides);
         const res = await api.previewStages(command, params, buildOverridesEnv(overrides));
         const pills = (res.stages || []).map((key) => ({
           key,
@@ -133,9 +150,9 @@ export function DeckPage() {
       } catch {
         // ignore transient preview failures
       }
-    }, 180);
+    }, 200);
     return () => clearTimeout(timer);
-  }, [api, mode, singleInput, batchUrls, overrides]);
+  }, [api, mode, singleInput, batchUrls, overrides, overrideCount, advExpanded]);
 
   const pickMedia = async () => {
     const files = await getPlatform().pickFiles({
@@ -167,22 +184,45 @@ export function DeckPage() {
 
     setSubmitting(true);
     try {
-      const command = isBatch ? "batch" : "pipeline";
-      const params: Record<string, unknown> = isBatch
-        ? {
-            urls,
-            ...(batchReport.trim() ? { report: batchReport.trim() } : {}),
-            ...(overrides.srcLang.trim() ? { source_lang: overrides.srcLang.trim() } : {}),
-            ...(overrides.tgtLang.trim() ? { target_lang: overrides.tgtLang.trim() } : {}),
-          }
-        : buildPipelineParams(singleInput, overrides);
-      const res = await api.submitJob(command, params, buildOverridesEnv(overrides));
-      if (isBatch) setBatchUrls("");
-      else setSingleInput("");
-      setLogExpanded(true);
+      const envOverrides = buildOverridesEnv(overrides);
+      let lastJobId = "";
+      let submittedCount = 0;
+
+      if (isBatch) {
+        const remoteUrls = urls.filter((line) => /^https?:\/\//i.test(line));
+        const localPaths = urls.filter((line) => !/^https?:\/\//i.test(line));
+
+        // Remote URLs use native `batch` wave scheduler; local video/JSON/ASS files queue cleanly as individual `pipeline` jobs.
+        if (remoteUrls.length > 0) {
+          const res = await api.submitJob(
+            "batch",
+            {
+              urls: remoteUrls,
+              ...(batchReport.trim() ? { report: batchReport.trim() } : {}),
+              ...(overrides.srcLang.trim() ? { source_lang: overrides.srcLang.trim() } : {}),
+              ...(overrides.tgtLang.trim() ? { target_lang: overrides.tgtLang.trim() } : {}),
+            },
+            envOverrides
+          );
+          if (res.job?.id) lastJobId = res.job.id;
+          submittedCount += remoteUrls.length;
+        }
+        for (const localPath of localPaths) {
+          const res = await api.submitJob("pipeline", buildPipelineParams(localPath, overrides), envOverrides);
+          if (res.job?.id) lastJobId = res.job.id;
+          submittedCount += 1;
+        }
+        setBatchUrls("");
+      } else {
+        const res = await api.submitJob("pipeline", buildPipelineParams(singleInput, overrides), envOverrides);
+        if (res.job?.id) lastJobId = res.job.id;
+        submittedCount = 1;
+        setSingleInput("");
+      }
+
       await refreshJobs();
-      if (res.job?.id) void selectJob(res.job.id);
-      toast.success(isBatch ? `已将 ${urls.length} 个任务加入队列` : "制作任务已加入队列");
+      if (lastJobId) void selectJob(lastJobId);
+      toast.success(isBatch ? `已将 ${submittedCount} 个任务加入队列` : "制作任务已加入队列");
     } catch (err) {
       toast.error(`提交失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -192,117 +232,203 @@ export function DeckPage() {
 
   const apiProvider =
     health?.active_models?.translate?.provider || health?.flags?.translate_provider || "deepseek";
-  const engineLine = [
+  const navigateSettingsSection = useWorkbenchStore((s) => s.navigateSettingsSection);
+  const engineSummaryItems = [
     (health?.flags?.asr_engine || "parakeet").toUpperCase(),
     health?.harness?.backend === "api"
-      ? `API (${apiProvider})`
-      : `HARNESS (${health?.harness?.provider || "antigravity"})`,
-    health?.flags?.mfa_enabled ? "MFA 对轴" : "原生词级时间戳",
+      ? `API · ${apiProvider}`
+      : `Harness · ${HARNESS_PROVIDER_NAMES[(health?.harness?.provider || "antigravity").toLowerCase()] || health?.harness?.provider || "Antigravity"}`,
+    health?.flags?.mfa_enabled ? "MFA 对轴" : "原生词级轴",
     health?.flags?.skip_burn ? "仅出字幕" : "硬压成片",
-  ].join(" · ");
+  ];
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto flex max-w-[1040px] flex-col gap-4">
-        {/* Hero Creation Card (Raycast-inspired Focused Composer) */}
-        <Card className="p-5 flex flex-col gap-4 focus-within:ring-1 focus-within:ring-accent/25 transition-shadow">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-[19px] font-semibold tracking-tight text-ink">开始制作</h1>
-              <p className="mt-0.5 text-[12px] text-ink-muted">{engineLine}</p>
-            </div>
-            <SegmentedControl
-              id="deck-mode"
-              size="sm"
-              value={mode}
-              onChange={(k) => setMode(k as "single" | "batch")}
-              items={[
-                { key: "single", label: "单个视频" },
-                { key: "batch", label: "批量链接" },
-              ]}
-            />
-          </div>
-
-          {mode === "single" ? (
-            <div className="flex items-center gap-2">
-              <Input
-                value={singleInput}
-                onChange={(e) => setSingleInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleSubmit();
-                }}
-                placeholder="粘贴 YouTube / B 站视频链接，或拖入本地视频 / JSON / ASS..."
-                clearable
-                onClear={() => setSingleInput("")}
-                className="flex-1 [&_input]:h-10.5 [&_input]:text-[13.5px]"
-              />
-              <Button variant="outline" size="lg" onClick={() => void pickMedia()} title="选择本地视频、JSON 或 ASS">
-                <FolderOpen className="size-4" />
-              </Button>
-              <Button variant="primary" size="lg" disabled={submitting} onClick={() => void handleSubmit()}>
-                <Play className="size-4 fill-current" />
-                开始制作
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              <textarea
-                value={batchUrls}
-                onChange={(e) => setBatchUrls(e.target.value)}
-                rows={4}
-                placeholder="每行粘贴一个视频链接，或直接拖入多个本地视频..."
-                className="w-full rounded-xl border border-line-strong bg-canvas/70 p-3 text-[13px] text-ink placeholder:text-ink-subtle outline-none focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/20 resize-y"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Input
-                  value={batchReport}
-                  onChange={(e) => setBatchReport(e.target.value)}
-                  placeholder="批量报告文件名（可选）"
-                  className="max-w-xs"
+    <div className="@container relative flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1060px] flex-col gap-4 px-6 py-5 overflow-hidden">
+        {/* Zone 1: Single Sculpted Spotlight Creation Capsule (persistent mode switch + smooth accordion expansion) */}
+        <div className="shrink-0 flex flex-col gap-2">
+          <Card className="overflow-hidden rounded-2xl focus-within:border-accent/45 focus-within:ring-2 focus-within:ring-accent/20 transition-[border-color,box-shadow]">
+            <div className="p-2.5 flex flex-col">
+              {/* Persistent Top Bar: SegmentedControl NEVER unmounts so pill glides smoothly between 单个 / 批量 */}
+              <div className="flex items-center gap-2">
+                <SegmentedControl
+                  id="deck-mode"
+                  size="sm"
+                  value={mode}
+                  onChange={(k) => setMode(k as "single" | "batch")}
+                  items={[
+                    { key: "single", label: "单个" },
+                    { key: "batch", label: "批量" },
+                  ]}
                 />
-                <Button variant="primary" size="md" disabled={submitting} onClick={() => void handleSubmit()}>
-                  <Play className="size-4 fill-current" />
-                  批量加入队列
+
+                {mode === "single" ? (
+                  <div key="deck-single-bar" className="sf-tab-enter flex min-w-0 flex-1 items-center">
+                    <Input
+                      value={singleInput}
+                      onChange={(e) => setSingleInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSubmit();
+                      }}
+                      placeholder="粘贴 YouTube / B 站视频链接，或直接拖入本地视频 / JSON / ASS..."
+                      clearable
+                      onClear={() => setSingleInput("")}
+                      className="flex-1 [&_input]:h-10.5 [&_input]:rounded-xl [&_input]:border-transparent [&_input]:bg-transparent [&_input]:shadow-none [&_input]:text-[13.5px] [&_input]:hover:border-transparent [&_input]:focus:border-transparent [&_input]:focus:bg-transparent [&_input]:focus:ring-0"
+                    />
+                  </div>
+                ) : (
+                  <div
+                    key="deck-batch-bar"
+                    className="sf-tab-enter flex h-10.5 min-w-0 flex-1 items-center px-2.5 text-[12.5px] text-ink-muted select-none"
+                  >
+                    <span className="truncate">批量队列模式 · 每行填写一个视频链接或本地路径</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setAdvExpanded((v) => !v)}
+                  title="展开或收起本次运行参数覆盖"
+                  className={cn(
+                    "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[12px] font-medium transition-colors cursor-pointer select-none",
+                    advExpanded || overrideCount > 0
+                      ? "border-accent/35 bg-accent-soft text-accent-ink"
+                      : "border-transparent text-ink-muted hover:bg-subtle hover:text-ink"
+                  )}
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  <span className="hidden md:inline">参数</span>
+                  {overrideCount > 0 ? (
+                    <span className="rounded-full bg-accent px-1.5 py-0 font-mono text-[10px] font-semibold text-accent-fg leading-4">
+                      {overrideCount}
+                    </span>
+                  ) : null}
+                  <ChevronDown
+                    className={cn("size-3 transition-transform duration-200", advExpanded ? "rotate-180" : "")}
+                  />
+                </button>
+
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-9.5 rounded-xl shrink-0"
+                  onClick={() => void pickMedia()}
+                  title="浏览选择本地视频、听录 JSON 或双语 ASS"
+                  aria-label="浏览本地文件"
+                >
+                  <FolderOpen className="size-4" />
+                </Button>
+
+                <Button
+                  variant="primary"
+                  size="md"
+                  className="h-9.5 rounded-xl px-4 shrink-0"
+                  disabled={submitting}
+                  onClick={() => void handleSubmit()}
+                >
+                  <Play className="size-3.5 fill-current" />
+                  {mode === "batch" ? "批量入队" : "开始制作"}
                 </Button>
               </div>
-            </div>
-          )}
 
-          {/* Live planned stage flow */}
-          {stagePills.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
-              <span className="text-[11.5px] font-medium text-ink-subtle mr-1 shrink-0">预计流程</span>
-              {stagePills.map((st, idx) => (
-                <span key={st.key} className="inline-flex items-center gap-1 whitespace-nowrap">
-                  {idx > 0 ? <ChevronRight className="size-3 text-ink-subtle/70 shrink-0" /> : null}
-                  <Badge tone={st.primary ? "accent" : "neutral"}>{st.label}</Badge>
+              {/* Smooth GPU Accordion for Batch Multi-Line Drawer */}
+              <div className="sf-accordion" data-open={mode === "batch" ? "true" : "false"} data-batch-drawer="true">
+                <div>
+                  <div className="flex flex-col gap-2.5 border-t border-line/65 mt-2 pt-2.5 px-1">
+                    <textarea
+                      value={batchUrls}
+                      onChange={(e) => setBatchUrls(e.target.value)}
+                      rows={3}
+                      placeholder="每行粘贴一个视频链接，或直接拖入多个本地视频..."
+                      className="w-full rounded-xl border border-line-strong bg-canvas/75 p-2.5 text-[13px] text-ink placeholder:text-ink-subtle outline-none transition-[border-color,background-color,box-shadow] focus:border-accent focus:bg-surface-solid focus:ring-2 focus:ring-accent/22 resize-y"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-0.5">
+                      <Input
+                        value={batchReport}
+                        onChange={(e) => setBatchReport(e.target.value)}
+                        placeholder="批量报告文件名（可选）"
+                        className="max-w-xs"
+                      />
+                      <span className="text-[11.5px] text-ink-subtle font-mono tabular-nums">
+                        {batchUrls.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).length} 个待入队链接
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Progressive Disclosure: Planned Stages appear cleanly ONLY when drafting or configuring */}
+              <div className="sf-accordion" data-open={hasDraftInput ? "true" : "false"}>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/65 mt-2 px-2 pt-2 pb-0.5">
+                    {stagePills.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 text-[11.5px]">
+                        <span className="inline-flex items-center gap-1 font-medium text-ink-subtle mr-1 shrink-0">
+                          <Sparkles className="size-3 text-accent" />
+                          预计流程
+                        </span>
+                        {stagePills.map((st, idx) => (
+                          <span key={st.key} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            {idx > 0 ? <ChevronRight className="size-3 text-ink-subtle/45 shrink-0" /> : null}
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1",
+                                st.primary ? "font-medium text-accent-ink" : "text-ink-muted"
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "size-1.5 rounded-full shrink-0",
+                                  st.primary ? "bg-accent" : "bg-ink-subtle/40"
+                                )}
+                              />
+                              <span>{st.label}</span>
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {stageError ? <Badge tone="danger">{stageError}</Badge> : null}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <DeckOverridesCard
+              embedded
+              expanded={advExpanded}
+              onToggle={() => setAdvExpanded((v) => !v)}
+              value={overrides}
+              onChange={setOverrides}
+            />
+          </Card>
+
+          {/* Quiet Whisper Engine Metadata Line (zero borders, zero competing boxes) */}
+          <div className="flex items-center justify-between px-1.5 text-[11.5px] text-ink-subtle">
+            <button
+              type="button"
+              onClick={() => navigateSettingsSection("env")}
+              title="点击前往设置调整默认语音识别、翻译与压制策略"
+              className="inline-flex flex-wrap items-center gap-1.5 hover:text-ink transition-colors cursor-pointer"
+            >
+              {engineSummaryItems.map((item, idx) => (
+                <span key={item} className="inline-flex items-center gap-1.5">
+                  {idx > 0 ? <span className="opacity-45">·</span> : null}
+                  <span className={idx === 1 ? "font-medium text-accent-ink/90" : ""}>{item}</span>
                 </span>
               ))}
-            </div>
-          ) : null}
+            </button>
+            <span className="hidden sm:inline opacity-80">支持直接拖拽视频、JSON 或 ASS 至窗口任意位置</span>
+          </div>
+        </div>
 
-          {stageError ? <Badge tone="danger">{stageError}</Badge> : null}
-
-          {health?.flags?.skip_burn !== false && overrides.skipBurn !== "0" ? (
-            <div className="text-[11.5px] text-ink-muted">
-              当前默认<strong className="font-medium text-ink">仅生成双语字幕文件</strong>
-              ，不会耗时压制视频；可在「字幕审校」检查译文与样式满意后再一键硬压。
-            </div>
-          ) : null}
-        </Card>
-
-        <DeckOverridesCard
-          expanded={advExpanded}
-          onToggle={() => setAdvExpanded((v) => !v)}
-          value={overrides}
-          onChange={setOverrides}
+        {/* Zone 2: Clean Always-Visible Task List Card (inline stage expansion + on-demand Slide-Over Glass Console) */}
+        <TaskQueueCard
+          inspectorOpen={inspectorOpen}
+          onInspectorOpenChange={setInspectorOpen}
+          inspectorTab={inspectorTab}
+          onInspectorTabChange={setInspectorTab}
         />
-
-        <TaskQueueCard />
-
-        <TelemetryPanel />
-
-        <LiveLogDrawer expanded={logExpanded} onToggle={() => setLogExpanded((v) => !v)} />
       </div>
     </div>
   );

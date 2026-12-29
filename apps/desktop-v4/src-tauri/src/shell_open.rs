@@ -114,6 +114,26 @@ mod win_shell {
         true
     }
 
+    pub(crate) fn open_url_shell_execute(url: &str) -> Result<(), String> {
+        let verb = to_wide_null("open");
+        let target = to_wide_null(url);
+        let rc = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err(format!("打开外部链接失败 (ShellExecuteW code {})", rc))
+        }
+    }
+
     fn open_folder_shell_execute(dir: &Path) -> Result<(), String> {
         let verb = to_wide_null("open");
         let target = to_wide_null(&dir.to_string_lossy());
@@ -178,6 +198,54 @@ mod win_shell {
                 .map_err(|_| "打开资源管理器线程异常".to_string())?
             }
         }
+    }
+}
+
+/// Strictly validate an external HTTP(S) URL so control characters, whitespace,
+/// or non-HTTP schemes can never reach OS shell launchers.
+pub fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| "仅允许打开 http:// 或 https:// 外部链接".to_string())?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("外部链接缺少有效主机地址".to_string());
+    }
+    if trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("外部链接包含非法控制字符或空白字符".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// Open a validated HTTP(S) URL using native OS APIs without invoking a shell interpreter
+/// (`ShellExecuteW` on Windows avoids `cmd /C start` metacharacter injection).
+pub fn open_external_url(raw: &str) -> Result<(), String> {
+    let safe_url = validate_external_url(raw)?;
+
+    #[cfg(windows)]
+    {
+        win_shell::open_url_shell_execute(safe_url)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        Command::new("open")
+            .arg(safe_url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::process::Command;
+        Command::new("xdg-open")
+            .arg(safe_url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -270,5 +338,19 @@ mod tests {
         assert!(matches!(fallback, RevealTarget::OpenDir(_)));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_external_urls_strictly_against_injection_and_bad_schemes() {
+        assert_eq!(
+            validate_external_url("  https://github.com/user/repo?a=1&b=2#top  ").unwrap(),
+            "https://github.com/user/repo?a=1&b=2#top"
+        );
+        assert!(validate_external_url("http://127.0.0.1:8080/docs").is_ok());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com & calc.exe").is_err());
+        assert!(validate_external_url("https://example.com\ncalc.exe").is_err());
+        assert!(validate_external_url("https://").is_err());
     }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SubFlow Parakeet",
-  "version": "5.0.0",
+  "version": "6.0.0",
   "identifier": "com.subflow.parakeet",
   "build": {
     "devUrl": "http://127.0.0.1:5174",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "烤肉工作台 · SubFlow Parakeet v5",
+        "title": "烤肉工作台 · SubFlow Parakeet v6",
         "width": 1380,
         "height": 880,
         "minWidth": 960,
@@ -22,7 +22,7 @@
         "decorations": false,
         "visible": false,
         "dragDropEnabled": true,
-        "backgroundColor": "#f7f8fa"
+        "backgroundColor": "#eaf0f7"
       }
     ],
     "security": {

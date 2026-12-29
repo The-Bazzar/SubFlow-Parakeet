@@ -148,6 +148,39 @@ _DECADE_RE = re.compile(r"^(\d{2,4})'?s$", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"^(\d{1,3}(?:,\d{3})*|\d+(?:\.\d+)?)$")
 _ALNUM_SPLIT_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|\d+(?:\.\d+)?")
 _PURE_WORD_RE = re.compile(r"^[a-z]+(?:'[a-z]+)?$")
+_SPOKEN_ABBREVS: dict[str, list[str]] = {
+    "mr.": ["mister"],
+    "mrs.": ["missus"],
+    "ms.": ["miz"],
+    "dr.": ["doctor"],
+    "jr.": ["junior"],
+    "sr.": ["senior"],
+    "vs.": ["versus"],
+    "vs": ["versus"],
+    "etc.": ["et", "cetera"],
+    "e.g.": ["e", "g"],
+    "i.e.": ["i", "e"],
+}
+_SPELLED_INITIALISMS = frozenset({
+    "AI", "AM", "AMD", "API", "AR", "ASR", "BGM", "CD", "CEO", "CFO", "CI", "CIA",
+    "CLI", "COO", "CPL", "CPS", "CPU", "CSS", "CSV", "CTO", "DIY", "DLC", "DM",
+    "DNS", "DP", "DPI", "DPS", "DVD", "ETA", "EU", "FAQ", "FBI", "FOV", "FPS",
+    "FSR", "FYI", "GG", "GPU", "GTX", "HD", "HDD", "HDMI", "HDR", "HLG", "HP",
+    "HR", "HTML", "HTTP", "HTTPS", "HUD", "IBM", "IDE", "IMO", "IO", "IP", "JSON",
+    "KD", "KDA", "LLM", "MFA", "MIT", "MKV", "MMO", "MP", "MP3", "MP4", "NPC",
+    "OCR", "OS", "OST", "PC", "PDF", "PM", "POV", "PR", "PQ", "PVE", "PVP", "QA",
+    "RGB", "RNG", "RPG", "RTS", "RTX", "SDK", "SDR", "SFX", "SQL", "SRT", "SSD",
+    "SSH", "SSL", "TBA", "TBD", "TCP", "TLS", "TSV", "TTS", "TV", "UDP", "UHD",
+    "UI", "UK", "UN", "URI", "URL", "US", "USA", "USB", "UX", "VAD", "VFX", "VIP",
+    "VPN", "VR", "VTT", "WAV", "XML", "XP", "YAML", "YUV",
+})
+_SPECIAL_TECH_TOKENS: dict[str, list[str]] = {
+    "c++": ["c", "plus", "plus"],
+    "c#": ["c", "sharp"],
+    "f#": ["f", "sharp"],
+    "a/b": ["a", "b"],
+}
+_HASH_NUM_RE = re.compile(r"^#(\d+)$")
 
 
 def expand_atom_to_lab_tokens(raw_atom: str) -> list[str]:
@@ -169,8 +202,17 @@ def expand_atom_to_lab_tokens(raw_atom: str) -> list[str]:
     if core == "&":
         return ["and"]
 
+    stripped_outer = normalized.strip(" \"'()[]{}\u201c\u201d,;!?:")
+    if stripped_outer.lower() in _SPOKEN_ABBREVS:
+        return list(_SPOKEN_ABBREVS[stripped_outer.lower()])
+    if core.lower() in _SPECIAL_TECH_TOKENS:
+        return list(_SPECIAL_TECH_TOKENS[core.lower()])
+    m_hash = _HASH_NUM_RE.match(core)
+    if m_hash:
+        return ["number", *_number_token_to_words(m_hash.group(1), allow_year=False)]
+
     # Dotted initials: U.S., U.S.A., Ph.D -> individual letters
-    if _DOTTED_INITIALS_RE.match(normalized.strip(" \"'()[]{}\u201c\u201d,;!?:")):
+    if _DOTTED_INITIALS_RE.match(stripped_outer):
         letters = [ch.lower() for ch in normalized if ch.isalpha()]
         if letters:
             return letters
@@ -238,6 +280,16 @@ def expand_atom_to_lab_tokens(raw_atom: str) -> list[str]:
     # Simple alphabetic word (with optional apostrophe)
     lowered = core.lower()
     if _PURE_WORD_RE.match(lowered):
+        # Expand known initialisms (API, GPU, LLM...) & short consonant-only all-caps acronyms (e.g. "BGP")
+        base_alpha = core.rstrip("'s") if core.endswith("'s") else core
+        if base_alpha.isupper() and (
+            base_alpha in _SPELLED_INITIALISMS
+            or (2 <= len(base_alpha) <= 4 and not any(ch in "AEIOUY" for ch in base_alpha))
+        ):
+            letters = list(base_alpha.lower())
+            if core.endswith("'s"):
+                letters[-1] = letters[-1] + "'s"
+            return letters
         return [lowered]
 
     # Mixed alphanumeric (e.g., 3D, 4K, PS2, v2, H2O, RTX5090)

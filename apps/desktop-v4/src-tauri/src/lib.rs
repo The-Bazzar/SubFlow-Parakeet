@@ -1,4 +1,4 @@
-//! SubFlow Parakeet v5 — Tauri 2 native shell (WebView2 + System Tray + FastAPI sidecar).
+//! SubFlow Parakeet v6 — Tauri 2 native shell (WebView2 + System Tray + FastAPI sidecar).
 
 mod backend;
 mod bootstrap;
@@ -17,19 +17,12 @@ use project_scanner::ProjectScanResponse;
 use updater::AppUpdateInfo;
 use std::env;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::{Color, ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow, WindowEvent};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
 fn attach_parent_console_for_cli() {
@@ -265,30 +258,7 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err("仅允许打开 http:// 或 https:// 外部链接".to_string());
-    }
-    #[cfg(windows)]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(trimmed).spawn().map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open").arg(trimmed).spawn().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    shell_open::open_external_url(&url)
 }
 
 #[tauri::command]
@@ -366,6 +336,16 @@ fn set_zoom_factor(webview: WebviewWindow, factor: f64) -> Result<(), String> {
 #[tauri::command]
 fn set_minimize_to_tray(state: State<'_, AppState>, enabled: bool) {
     state.minimize_to_tray.store(enabled, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_window_background(window: WebviewWindow, dark: bool) -> Result<(), String> {
+    let color = if dark {
+        Color(8, 11, 17, 255)
+    } else {
+        Color(234, 240, 247, 255)
+    };
+    window.set_background_color(Some(color)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -475,11 +455,11 @@ fn restore_saved_window_geometry(window: &WebviewWindow, prefs: &SavedWindowPref
         state.minimize_to_tray.store(tray_pref, Ordering::Relaxed);
     }
 
-    // Match native WebView2 background color to saved theme so dark mode opens with zero white flash
+    // Match native WebView2 background color to saved theme so dark/light opens with zero flash
     if prefs.theme.as_deref() == Some("dark") {
-        let _ = window.set_background_color(Some(Color(17, 20, 25, 255)));
+        let _ = window.set_background_color(Some(Color(8, 11, 17, 255)));
     } else {
-        let _ = window.set_background_color(Some(Color(250, 251, 253, 255)));
+        let _ = window.set_background_color(Some(Color(234, 240, 247, 255)));
     }
 
     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
@@ -549,7 +529,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("烤肉工作台 · SubFlow Parakeet v5")
+        .tooltip("烤肉工作台 · SubFlow Parakeet v6")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -654,6 +634,7 @@ pub fn run() {
             check_app_update,
             set_zoom_factor,
             set_minimize_to_tray,
+            set_window_background,
             set_taskbar_progress,
             force_quit,
         ])

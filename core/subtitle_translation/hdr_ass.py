@@ -27,7 +27,8 @@ _COLOR_SPACE_TO_ASS_MATRIX: dict[str, str] = {
 }
 
 _PURE_WHITE_RE = re.compile(r"^&H(?:[0-9A-F]{2})?FFFFFF$", re.I)
-_OVERRIDE_BLOCK_RE = re.compile(r"\{[^}]*\}")
+_ASS_COLOR_RE = re.compile(r"^&H([0-9A-F]{2})?([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})$", re.I)
+_OVERRIDE_BLOCK_RE = re.compile(r"(?<!\\)\{[^}]*\}")
 _BENIGN_OVERRIDE_RE = re.compile(r"^\{\\(?:i[01]?|fs[1-9][0-9]*|r[^\\}]*)\}$")
 _RESET_STYLE_RE = re.compile(r"\{\\r([^\\}]*)\}")
 
@@ -131,7 +132,7 @@ def _first_line_ending(text: str) -> str:
 def _script_info_bounds(lines: list[str]) -> tuple[int, int] | None:
     start: int | None = None
     for idx, line in enumerate(lines):
-        stripped = line.strip()
+        stripped = line.lstrip("\ufeff").strip()
         if stripped.lower() == "[script info]":
             start = idx
             continue
@@ -201,21 +202,68 @@ def capped_reference_white_nits(video: Mapping[str, Any]) -> float:
     return target
 
 
-def reference_white_code(video: Mapping[str, Any], transfer: str | None = None) -> int:
-    """Compute 8-bit neutral RGB code hitting 203 cd/m² reference white under PQ or HLG."""
-    trc = (transfer or str(video.get("color_transfer") or "smpte2084")).strip().lower()
-    target = capped_reference_white_nits(video)
-    if trc == "arib-std-b67":
-        scene = (target / 1000.0) ** (1.0 / 1.2)
-        signal = math.sqrt(3.0 * scene) if scene <= 1.0 / 12.0 else 0.17883277 * math.log(12.0 * scene - 0.28466892) + 0.55991073
+def _oetf_code_for_nits(nits: float, transfer: str) -> int:
+    """Convert target display luminance (cd/m²) into an 8-bit PQ or HLG code."""
+    clamped = max(0.0, float(nits))
+    if clamped <= 0.0:
+        return 0
+    if transfer == "arib-std-b67":
+        scene = (clamped / 1000.0) ** (1.0 / 1.2)
+        signal = (
+            math.sqrt(3.0 * scene)
+            if scene <= 1.0 / 12.0
+            else 0.17883277 * math.log(12.0 * scene - 0.28466892) + 0.55991073
+        )
     else:
-        lum = (target / 10000.0) ** (2610.0 / 16384.0)
+        lum = (clamped / 10000.0) ** (2610.0 / 16384.0)
         signal = ((3424.0 / 4096.0 + 2413.0 / 128.0 * lum) / (1.0 + 2392.0 / 128.0 * lum)) ** (2523.0 / 32.0)
     return max(0, min(255, math.floor(255.0 * signal)))
 
 
-def _white_styles(lines: list[str]) -> set[str]:
-    white: set[str] = set()
+def reference_white_code(video: Mapping[str, Any], transfer: str | None = None) -> int:
+    """Compute 8-bit neutral RGB code hitting 203 cd/m² reference white under PQ or HLG."""
+    trc = (transfer or str(video.get("color_transfer") or "smpte2084")).strip().lower()
+    target = capped_reference_white_nits(video)
+    return _oetf_code_for_nits(target, trc)
+
+
+def _parse_ass_rgb(color: str) -> tuple[int, int, int] | None:
+    """Parse an ASS ``&H[AA]BBGGRR`` color string into ``(r, g, b)``."""
+    match = _ASS_COLOR_RE.fullmatch((color or "").strip())
+    if not match:
+        return None
+    b = int(match.group(2), 16)
+    g = int(match.group(3), 16)
+    r = int(match.group(4), 16)
+    return (r, g, b)
+
+
+def _is_near_white_sdr_rgb(r: int, g: int, b: int) -> bool:
+    """Identify bright neutral/pastel SDR dialogue fills (e.g. #FFFFFF, #FAFAFA, #D4D4D8, #FFF2CC)
+    while leaving saturated accent/sign colors (e.g. pure yellow #FFFF00) untouched."""
+    hi = max(r, g, b)
+    lo = min(r, g, b)
+    if hi < 180:
+        return False
+    return (hi - lo) / hi <= 0.25
+
+
+def hdr_adapted_color_tag(rgb: tuple[int, int, int], video: Mapping[str, Any]) -> str:
+    """Compute a BT.2408 PQ/HLG ``{\\1c&HBBGGRR&}`` override tag preserving tint at <= 203 nit."""
+    r, g, b = rgb
+    trc = str(video.get("color_transfer") or "smpte2084").strip().lower()
+    target = capped_reference_white_nits(video)
+    if r == 255 and g == 255 and b == 255:
+        code = _oetf_code_for_nits(target, trc)
+        return rf"{{\1c&H{code:02X}{code:02X}{code:02X}&}}"
+    out_r = _oetf_code_for_nits(target * ((r / 255.0) ** 2.2), trc)
+    out_g = _oetf_code_for_nits(target * ((g / 255.0) ** 2.2), trc)
+    out_b = _oetf_code_for_nits(target * ((b / 255.0) ** 2.2), trc)
+    return rf"{{\1c&H{out_b:02X}{out_g:02X}{out_r:02X}&}}"
+
+
+def _adaptable_styles(lines: list[str]) -> dict[str, tuple[int, int, int]]:
+    styles: dict[str, tuple[int, int, int]] = {}
     in_styles = False
     columns: list[str] = []
     for line in lines:
@@ -233,9 +281,10 @@ def _white_styles(lines: list[str]) -> set[str]:
             if len(vals) == len(columns):
                 name = vals[columns.index("name")]
                 color = vals[columns.index("primarycolour")]
-                if _PURE_WHITE_RE.fullmatch(color):
-                    white.add(name)
-    return white
+                rgb = _parse_ass_rgb(color)
+                if rgb is not None and (_PURE_WHITE_RE.fullmatch(color) or _is_near_white_sdr_rgb(*rgb)):
+                    styles[name] = rgb
+    return styles
 
 
 def build_hdr_burn_ass(text: str, video: Mapping[str, Any] | None) -> str:
@@ -245,12 +294,11 @@ def build_hdr_burn_ass(text: str, video: Mapping[str, Any] | None) -> str:
     assert video is not None
     adapted = apply_video_ass_header(text, video)
     lines = adapted.splitlines(keepends=True)
-    white = _white_styles(lines)
-    if not white:
+    style_rgb = _adaptable_styles(lines)
+    if not style_rgb:
         return adapted
 
-    code = reference_white_code(video)
-    tag = rf"{{\1c&H{code:02X}{code:02X}{code:02X}&}}"
+    style_tags = {name: hdr_adapted_color_tag(rgb, video) for name, rgb in style_rgb.items()}
 
     in_events = False
     event_cols: list[str] = []
@@ -293,16 +341,18 @@ def build_hdr_burn_ass(text: str, video: Mapping[str, Any] | None) -> str:
             out_lines.append(line)
             continue
 
-        style_is_white = style_name in white
-        has_white_reset = any(m.group(1).strip() in white for m in _RESET_STYLE_RE.finditer(body))
-        if not style_is_white and not has_white_reset:
+        base_tag = style_tags.get(style_name)
+        has_adaptable_reset = any(m.group(1).strip() in style_tags for m in _RESET_STYLE_RE.finditer(body))
+        if base_tag is None and not has_adaptable_reset:
             out_lines.append(line)
             continue
 
-        new_body = (tag + body) if style_is_white else body
-        if has_white_reset:
+        new_body = (base_tag + body) if base_tag is not None else body
+        if has_adaptable_reset:
             new_body = _RESET_STYLE_RE.sub(
-                lambda m: (m.group(0) + tag) if m.group(1).strip() in white else m.group(0),
+                lambda m: (m.group(0) + style_tags[m.group(1).strip()])
+                if m.group(1).strip() in style_tags
+                else m.group(0),
                 new_body,
             )
         parts[event_cols.index("text")] = new_body

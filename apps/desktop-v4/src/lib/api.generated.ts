@@ -44,9 +44,11 @@ export interface DesktopSettingsModel {
   external_player_path?: string;
   minimize_to_tray?: boolean;
   mono_font?: string;
+  nav_expanded?: boolean;
   onboarding_completed?: boolean;
   project_dir: string;
   subtitle_edit_path?: string;
+  surface_material?: string;
   theme?: string;
   ui_font?: string;
   ui_zoom?: number;
@@ -142,7 +144,9 @@ export interface JobLogsResponse {
 export interface JobMetricsResponse {
   avg_latency_ms?: number;
   cache_read_tokens?: number;
+  cache_savings_usd?: number | null;
   completion_tokens?: number;
+  estimated_cost_usd?: number | null;
   job_id: string;
   llm_by_stage?: Record<string, StageLlmMetricModel>;
   llm_calls?: number;
@@ -408,7 +412,9 @@ export interface TelemetrySummaryResponse {
   avg_latency_ms?: number;
   avg_stage_durations_sec?: Record<string, number>;
   cache_read_tokens?: number;
+  cache_savings_usd?: number | null;
   completion_tokens?: number;
+  estimated_cost_usd?: number | null;
   llm_calls?: number;
   models?: string[];
   prompt_tokens?: number;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 from typing import Any
@@ -621,11 +622,18 @@ def _verify_bundle_detailed(
             "errors": errors[:MAX_REPORTED_ERRORS],
         }, None
 
+    glossary_markdown = ""
+    glossary_out_path = job_dir / "out" / "glossary.md"
+    if glossary_out_path.is_file():
+        with contextlib.suppress(OSError):
+            glossary_markdown = glossary_out_path.read_text(encoding="utf-8")
+
     quality_warnings = lint_bundle_deliverables(
         parsed_rows,
         segments_by_id,
         source_lang_code=manifest["source_lang_code"],
         target_lang_code=manifest["target_lang_code"],
+        glossary_markdown=glossary_markdown,
     )
     report: dict[str, Any] = {
         "ok": True,

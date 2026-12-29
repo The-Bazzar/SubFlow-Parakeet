@@ -92,7 +92,7 @@ export function FontPicker({
         <button
           type="button"
           className={cn(
-            "inline-flex h-8.5 w-full items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-ink outline-none transition-colors hover:bg-subtle/60 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/20 cursor-pointer",
+            "inline-flex h-8.5 w-full items-center justify-between gap-2 rounded-[10px] border border-line-strong bg-surface/85 px-3 text-[13px] text-ink shadow-[inset_0_1px_0_var(--glass-rim-soft)] outline-none transition-[background-color,border-color,box-shadow] duration-140 hover:bg-surface focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/22 cursor-pointer",
             className
           )}
         >
@@ -105,7 +105,7 @@ export function FontPicker({
         <PopoverPrimitive.Content
           align="end"
           sideOffset={6}
-          className="sf-popover-content z-50 w-[380px] rounded-xl bg-elevated text-ink shadow-[var(--shadow-popover)] p-2 outline-none"
+          className="sf-popover-content sf-glass-overlay z-50 w-[388px] rounded-2xl text-ink shadow-[var(--shadow-popover)] p-2.5 outline-none"
         >
           <div className="flex items-center gap-1.5 pb-2 border-b border-line">
             <div className="relative flex-1">

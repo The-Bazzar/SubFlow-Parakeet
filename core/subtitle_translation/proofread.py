@@ -221,9 +221,32 @@ def main(argv=None):
             destination_hash = file_sha256(destination) if destination.exists() else None
             template = args.template or str(Path(root) / "template.ass")
             t.load_template(template)
+            from .chapters import original_chapter_media
+            from .stage_common import _ffprobe_path
+
+            ffmpeg_key = "FFMPEG_PATH_WIN" if os.name == "nt" else "FFMPEG_PATH_LINUX"
+            ffmpeg_bin = str(env.get(ffmpeg_key, "") or "").strip()
+            resolved_ffprobe = _ffprobe_path(ffmpeg_bin) if ffmpeg_bin else ""
+            edit_mkv = Path(output_ctx.dir) / f"{output_ctx.base}.mkv"
+            resolved_video = str(
+                original_chapter_media(output_ctx.dir, output_ctx.base)
+                or (edit_mkv if edit_mkv.is_file() else "")
+            )
             if args.reexport_only:
                 log("INFO", "Re-export only: regenerating ASS/SRT from existing completed JSON without LLM or MFA")
-                publish_results(transcript, payload, path, initial_hash, destination, destination_hash, output_ctx, template, env=env)
+                publish_results(
+                    transcript,
+                    payload,
+                    path,
+                    initial_hash,
+                    destination,
+                    destination_hash,
+                    output_ctx,
+                    template,
+                    env=env,
+                    video_path=resolved_video,
+                    ffprobe_path=resolved_ffprobe,
+                )
                 log("INFO", f"Re-exported ASS: {Path(output_ctx.bilingual_ass).resolve()}")
                 print(f"OUTPUT_JSON={destination}")
                 print(f"OUTPUT_ASS={Path(output_ctx.bilingual_ass).resolve()}")
@@ -253,7 +276,19 @@ def main(argv=None):
                     event.zh = old_event.zh
             if frozen != original:
                 raise ValueError("proofreading changed frozen source, timing or event structure")
-            publish_results(transcript, payload, path, initial_hash, destination, destination_hash, output_ctx, template, env=env)
+            publish_results(
+                transcript,
+                payload,
+                path,
+                initial_hash,
+                destination,
+                destination_hash,
+                output_ctx,
+                template,
+                env=env,
+                video_path=resolved_video,
+                ffprobe_path=resolved_ffprobe,
+            )
             for segment in transcript.segments:
                 level, status = ("INFO", "reviewed") if segment.proofread_key else ("WARNING", "kept_original")
                 for index, event in enumerate(segment.split_events, 1):

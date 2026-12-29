@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from openai import OpenAI
 
@@ -182,6 +183,8 @@ class LLMConfig:
     batch_size: int = 20
     request_timeout: float | None = None
     api_max_retries: int | None = None
+    _client_cache_key: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _client_cache_instance: Any = field(default=None, init=False, repr=False, compare=False)
 
     def resolve_key(self) -> str:
         if self.api_key is None:
@@ -212,12 +215,27 @@ class LLMConfig:
         if self.api_max_retries is not None:
             options["max_retries"] = self.api_max_retries
         openai_cls = resolve_compat("OpenAI", OpenAI, _ORIG_OPENAI)
-        return openai_cls(
+        resolved_key = self.resolve_key()
+        extra_headers = provider_cfg.get("extra_headers", {}) or {}
+        cache_key = (
+            openai_cls,
+            provider_cfg["url"],
+            resolved_key,
+            tuple(sorted((str(k), str(v)) for k, v in extra_headers.items())),
+            self.request_timeout,
+            self.api_max_retries,
+        )
+        if self._client_cache_instance is not None and self._client_cache_key == cache_key:
+            return self._client_cache_instance
+        client = openai_cls(
             base_url=provider_cfg["url"],
-            api_key=self.resolve_key(),
-            default_headers=provider_cfg.get("extra_headers", {}),
+            api_key=resolved_key,
+            default_headers=extra_headers,
             **options,
         )
+        self._client_cache_key = cache_key
+        self._client_cache_instance = client
+        return client
 
     def context_window(self):
         from subtitle_translation.model_context import window_for
@@ -453,7 +471,11 @@ class ChatSession:
                 return self._create_once(extra_kwargs)
             except Exception as e:
                 last_error = e
-                if attempt >= template.normalized_attempts() - 1 or is_context_length_error(e):
+                if (
+                    attempt >= template.normalized_attempts() - 1
+                    or is_context_length_error(e)
+                    or is_non_retryable_api_error(e)
+                ):
                     raise
                 self._wait_before_retry(template, attempt, e)
         raise RuntimeError(f"LLM completion failed: {last_error}")
@@ -501,18 +523,20 @@ class ChatSession:
         p_int = prompt_tokens if isinstance(prompt_tokens, int) and prompt_tokens >= 0 else 0
         c_int = completion_tokens if isinstance(completion_tokens, int) and completion_tokens >= 0 else 0
         t_int = total_tokens if isinstance(total_tokens, int) and total_tokens >= 0 else (p_int + c_int)
-        emit_metric(
-            "llm_usage",
-            stage=current_stage(),
-            data={
-                "provider": str(getattr(self.llm, "provider", "") or ""),
-                "model": str(kwargs.get("model") or ""),
-                "prompt_tokens": p_int,
-                "completion_tokens": c_int,
-                "total_tokens": t_int,
-                "latency_ms": latency_ms,
-            },
-        )
+        cache_read, thinking_tokens = _extract_usage_extras(usage)
+        metric_data: dict = {
+            "provider": str(getattr(self.llm, "provider", "") or ""),
+            "model": str(kwargs.get("model") or ""),
+            "prompt_tokens": p_int,
+            "completion_tokens": c_int,
+            "total_tokens": t_int,
+            "latency_ms": latency_ms,
+        }
+        if cache_read > 0:
+            metric_data["cache_read_tokens"] = cache_read
+        if thinking_tokens > 0:
+            metric_data["thinking_tokens"] = thinking_tokens
+        emit_metric("llm_usage", stage=current_stage(), data=metric_data)
         return response
 
     def ask(self, content: str, retry_template: CompletionRetryTemplate | None = None) -> str:
@@ -543,7 +567,11 @@ class ChatSession:
                 return answer, parsed
             except Exception as e:
                 last_error = e
-                if attempt >= template.normalized_attempts() - 1 or is_context_length_error(e):
+                if (
+                    attempt >= template.normalized_attempts() - 1
+                    or is_context_length_error(e)
+                    or is_non_retryable_api_error(e)
+                ):
                     raise
                 if retry_feedback is not None and answer is not None:
                     self.messages.append({"role": "assistant", "content": answer})
@@ -588,7 +616,8 @@ class ChatSession:
 
     def _wait_before_retry(self, template: CompletionRetryTemplate, attempt_index: int, error: Exception) -> None:
         log_fn = resolve_compat("log", log, _ORIG_LOG)
-        wait = template.wait_seconds(attempt_index)
+        retry_after = _retry_after_seconds(error)
+        wait = max(template.wait_seconds(attempt_index), retry_after) if retry_after is not None else template.wait_seconds(attempt_index)
         log_fn(
             "WARNING",
             f"  {template.label} retry {attempt_index + 1}/{template.normalized_attempts()} in {wait:g}s: {error}",
@@ -639,6 +668,91 @@ def _strip_json_fence(content: str) -> str:
     return text.strip()
 
 
+def _extract_usage_extras(usage) -> tuple[int, int]:
+    """Extract ``(cache_read_tokens, thinking_tokens)`` across OpenAI/DeepSeek/Gemini/Anthropic SDK usage objects."""
+    if usage is None:
+        return 0, 0
+    cached = 0
+    prompt_details = getattr(usage, "prompt_tokens_details", None)
+    for raw in (
+        getattr(prompt_details, "cached_tokens", None) if prompt_details is not None else None,
+        getattr(usage, "prompt_cache_hit_tokens", None),
+        getattr(usage, "cache_read_input_tokens", None),
+    ):
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            cached = raw
+            break
+    thinking = 0
+    completion_details = getattr(usage, "completion_tokens_details", None)
+    raw_thinking = getattr(completion_details, "reasoning_tokens", None) if completion_details is not None else None
+    if isinstance(raw_thinking, int) and not isinstance(raw_thinking, bool) and raw_thinking > 0:
+        thinking = raw_thinking
+    return cached, thinking
+
+
+def is_non_retryable_api_error(error: Exception) -> bool:
+    """Return True for permanent HTTP auth/billing/not-found errors that should fail fast."""
+    if is_context_length_error(error):
+        return False
+    status = getattr(error, "status_code", None)
+    return isinstance(status, int) and status in {401, 402, 403, 404}
+
+
+def _retry_after_seconds(error: Exception) -> float | None:
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        val = float(str(raw).strip())
+        return max(0.0, min(30.0, val))
+    except ValueError:
+        return None
+
+
+def _repair_json_candidate(raw: str) -> str:
+    """Zero-dependency repair for common LLM JSON quirks (trailing commas, bare newlines in strings, missing closer)."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    stack: list[str] = []
+    for ch in raw:
+        if in_string:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                out.append(ch)
+                escaped = True
+            elif ch == '"':
+                out.append(ch)
+                in_string = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]" and stack and stack[-1] == ch:
+                stack.pop()
+            out.append(ch)
+    repaired = "".join(out)
+    repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+    if not in_string and 0 < len(stack) <= 2:
+        repaired += "".join(reversed(stack))
+    return repaired
+
+
 def _extract_json_value(content: str):
     text = _strip_json_fence(content)
     try:
@@ -646,19 +760,34 @@ def _extract_json_value(content: str):
     except json.JSONDecodeError:
         pass
 
+    candidates: list[str] = []
     starts = [idx for idx in (text.find("["), text.find("{")) if idx != -1]
-    if not starts:
-        return None
-    start = min(starts)
-    open_char = text[start]
-    close_char = "]" if open_char == "[" else "}"
-    end = text.rfind(close_char)
-    if start == -1 or end == -1 or end <= start:
-        return None
-    try:
-        return json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return None
+    if starts:
+        first = min(starts)
+        open_char = text[first]
+        close_char = "]" if open_char == "[" else "}"
+        end = text.rfind(close_char)
+        if end > first:
+            candidates.append(text[first : end + 1])
+        obj_start = text.find("{")
+        obj_end = text.rfind("}")
+        if obj_start != -1 and obj_end > obj_start and (obj_start != first or obj_end != end):
+            candidates.append(text[obj_start : obj_end + 1])
+        elif first != -1 and end <= first:
+            candidates.append(text[first:])
+
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+    for candidate in candidates:
+        repaired = _repair_json_candidate(candidate)
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def is_context_length_error(error: Exception | str) -> bool:

@@ -1,12 +1,17 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
-export const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => (
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  interactive?: boolean;
+}
+
+export const Card = React.forwardRef<HTMLDivElement, CardProps>(
+  ({ className, interactive = false, ...props }, ref) => (
     <div
       ref={ref}
       className={cn(
-        "rounded-xl bg-surface text-ink shadow-[var(--shadow-card)] transition-colors duration-150",
+        "sf-glass-card rounded-[14px] text-ink transition-[background-color,box-shadow,border-color] duration-180",
+        interactive ? "sf-glass-card-interactive" : "",
         className
       )}
       {...props}

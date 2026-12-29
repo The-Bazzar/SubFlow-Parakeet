@@ -100,18 +100,26 @@ try {
         throw "Expected Tauri release binary not found at $releaseExe"
     }
 
-    $portableOut = Join-Path $DistDir "SubFlowParakeet-v4.exe"
+    $portableOut = Join-Path $DistDir "SubFlowParakeet-v6.exe"
     try {
         Copy-Item -Force $releaseExe $portableOut -ErrorAction Stop
         $exeInfo = Get-Item $portableOut
         $exeHash = (Get-FileHash $portableOut -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host ("[OK] Portable EXE : {0} ({1:N2} MB) sha256={2}" -f $portableOut, ($exeInfo.Length / 1MB), $exeHash) -ForegroundColor Green
     } catch {
-        $stagedOut = Join-Path $DistDir "SubFlowParakeet-v4-latest.exe"
+        $stagedOut = Join-Path $DistDir "SubFlowParakeet-v6-latest.exe"
         Copy-Item -Force $releaseExe $stagedOut
         $exeInfo = Get-Item $stagedOut
         $exeHash = (Get-FileHash $stagedOut -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host ("[WARN] {0} is currently running; wrote updated binary to {1} ({2:N2} MB) sha256={3}" -f $portableOut, $stagedOut, ($exeInfo.Length / 1MB), $exeHash) -ForegroundColor Yellow
+    }
+
+    # Maintain legacy SubFlowParakeet-v4.exe compatibility copy for existing shortcuts & OSS ZIP tooling
+    $compatOut = Join-Path $DistDir "SubFlowParakeet-v4.exe"
+    try {
+        Copy-Item -Force $releaseExe $compatOut -ErrorAction Stop
+    } catch {
+        Write-Host ("[WARN] Skipped updating running compatibility binary {0}" -f $compatOut) -ForegroundColor Yellow
     }
 
     $nsisDir = Join-Path $AppDir "src-tauri\target\release\bundle\nsis"

@@ -111,6 +111,7 @@ jobs:
         run: |
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_v4_tauri.ps1 -BundleRuntime
           New-Item -ItemType Directory -Force -Path dist/release-upload | Out-Null
+          Copy-Item -Force dist/SubFlowParakeet-v6.exe dist/release-upload/ -ErrorAction SilentlyContinue
           Copy-Item -Force dist/SubFlowParakeet-v4.exe dist/release-upload/ -ErrorAction SilentlyContinue
           Copy-Item -Force dist/*setup.exe dist/release-upload/ -ErrorAction SilentlyContinue
           Copy-Item -Force apps/desktop-v4/src-tauri/resources/runtime/bundle-manifest.json dist/release-upload/runtime-manifest-windows-x64.json -ErrorAction SilentlyContinue
@@ -156,7 +157,7 @@ jobs:
           body: |
             ### 下载指引 / Quick Download Guide
 
-            - **Windows（推荐）**：下载 `SubFlow-Parakeet-*-x64-setup.exe` 安装器或便携单文件 `SubFlowParakeet-v4.exe`；源码/环境包可下载 `SubFlow-Parakeet-v*-windows.zip` 后运行 `install.bat`。
+            - **Windows（推荐 · 零 Python 开箱即用）**：下载 `SubFlow-Parakeet-*-x64-setup.exe` 安装器（首次启动自动图形化配置隔离 Python 3.13 环境）或便携单文件 `SubFlowParakeet-v6.exe`；已有源码/环境包可下载 `SubFlow-Parakeet-v*-windows.zip` 后运行 `install.bat`。
             - **macOS (Apple Silicon)**：下载 `.dmg` 镜像或运行 `./scripts/setup.sh --profile recommended`。
             - **Linux (x64)**：下载 `.AppImage` / `.deb` 或运行 `./scripts/setup.sh --profile recommended`。
           files: combined-artifacts/*

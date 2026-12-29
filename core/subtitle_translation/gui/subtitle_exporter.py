@@ -2,13 +2,41 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from ..artifacts import atomic_write_text, read_json_object
+from ..display_timing import DisplayTimingConfig, apply_display_timing
+from ..zh_punctuation import (
+    convert_zh_variant,
+    is_chinese_lang,
+    normalize_zh_subtitle_text,
+    should_normalize_zh_punctuation,
+)
 
-EXPORT_FORMATS = frozenset({"vtt", "srt_bilingual", "srt_target", "txt_bilingual", "markdown"})
+EXPORT_FORMATS = frozenset({
+    "vtt",
+    "srt_bilingual",
+    "srt_target",
+    "txt_bilingual",
+    "markdown",
+    "fcpxml",
+    "csv",
+})
+
+
+@dataclass
+class _ExportCue:
+    start: float
+    end: float
+    en: str
+    zh: str
 
 
 def _fmt_srt_ts(seconds: float) -> str:
@@ -122,6 +150,83 @@ def render_export_content(
                 lines.append(f"[{ts}] {cue['zh'] or cue['en']}")
         return "\n".join(lines).rstrip() + "\n", ".export.transcript.txt"
 
+    if norm == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["index", "start", "end", "duration_sec", "target_cps", "target", "source"])
+        for idx, cue in enumerate(cues, 1):
+            dur = max(0.0, float(cue["end"]) - float(cue["start"]))
+            readable = sum(1 for ch in str(cue["zh"] or "") if ch.isalnum())
+            cps = round(readable / dur, 1) if dur > 0.05 else 0.0
+            writer.writerow([
+                idx,
+                _fmt_srt_ts(cue["start"]),
+                _fmt_srt_ts(cue["end"]),
+                f"{dur:.3f}",
+                f"{cps:.1f}",
+                cue["zh"],
+                cue["en"],
+            ])
+        return buf.getvalue(), ".export.review.csv"
+
+    if norm == "fcpxml":
+        # Final Cut Pro / DaVinci Resolve FCPXML 1.9 editable Basic Title clips (inspired by srt2fcpxml)
+        fps_num, fps_den = 30000, 1001
+        total_sec = max((float(c["end"]) for c in cues), default=1.0)
+        total_frames = max(1, int(round(total_sec * fps_num / fps_den)))
+        safe_title = xml_escape(title)
+        xml_lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            "<!DOCTYPE fcpxml>",
+            '<fcpxml version="1.9">',
+            "  <resources>",
+            f'    <format id="r1" name="FFVideoFormat1080p2997" frameDuration="{fps_den}/{fps_num}s" width="1920" height="1080"/>',
+            '    <effect id="r2" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>',
+            "  </resources>",
+            "  <library>",
+            f'    <event name="{safe_title}">',
+            f'      <project name="{safe_title}">',
+            f'        <sequence format="r1" duration="{total_frames * fps_den}/{fps_num}s" tcStart="0s" tcFormat="NDF">',
+            "          <spine>",
+            f'            <gap name="Gap" offset="0s" duration="{total_frames * fps_den}/{fps_num}s" start="0s">',
+        ]
+        for idx, cue in enumerate(cues, 1):
+            s_frames = max(0, int(round(float(cue["start"]) * fps_num / fps_den)))
+            e_frames = max(s_frames + 1, int(round(float(cue["end"]) * fps_num / fps_den)))
+            d_frames = e_frames - s_frames
+            body_text = (
+                f"{cue['zh']}\n{cue['en']}"
+                if (bilingual and cue["zh"] and cue["en"])
+                else (cue["zh"] or cue["en"])
+            )
+            esc_body = xml_escape(body_text).replace("\n", "&#10;")
+            xml_lines.append(
+                f'              <title ref="r2" lane="1" name="Cue {idx}" '
+                f'offset="{s_frames * fps_den}/{fps_num}s" duration="{d_frames * fps_den}/{fps_num}s" start="0s">'
+            )
+            xml_lines.append("                <text>")
+            xml_lines.append(f'                  <text-style ref="ts{idx}">{esc_body}</text-style>')
+            xml_lines.append("                </text>")
+            xml_lines.append(f'                <text-style-def id="ts{idx}">')
+            xml_lines.append(
+                '                  <text-style font="PingFang SC" fontSize="52" fontColor="1 1 1 1" alignment="center"/>'
+            )
+            xml_lines.append("                </text-style-def>")
+            xml_lines.append("              </title>")
+        xml_lines.extend(
+            [
+                "            </gap>",
+                "          </spine>",
+                "        </sequence>",
+                "      </project>",
+                "    </event>",
+                "  </library>",
+                "</fcpxml>",
+                "",
+            ]
+        )
+        return "\n".join(xml_lines), ".export.fcpxml"
+
     # markdown
     lines = [
         f"# {title}",
@@ -145,11 +250,44 @@ def export_subtitle_format(
     fmt: str,
     *,
     bilingual: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Read a subtitle JSON file and atomically write the requested multi-format export alongside it."""
+    """Read a subtitle JSON file and atomically write the requested multi-format export alongside it.
+
+    When ``env`` is provided, applies the same export-only display timing smoothing and CJK
+    punctuation/OpenCC normalization used by CLI ASS/SRT exports without modifying the JSON.
+    """
     src = Path(subtitle_json_path).resolve()
     payload = read_json_object(src)
     cues = extract_cues_from_payload(payload)
+
+    if env is not None and cues:
+        timing_cfg = DisplayTimingConfig.from_env(env)
+        if timing_cfg.enabled:
+            cuts_data = load_scene_cuts_for_project(src.parent) if timing_cfg.respect_scene_cuts else {"cuts": []}
+            models = [_ExportCue(c["start"], c["end"], c["en"], c["zh"]) for c in cues]
+            smoothed, _ = apply_display_timing(models, timing_cfg, scene_cuts=cuts_data.get("cuts") or ())
+            cues = [{"start": m.start, "end": m.end, "en": m.en, "zh": m.zh} for m in smoothed]
+
+        raw_langs = payload.get("subtitle_languages")
+        stored_langs: dict[str, Any] = raw_langs if isinstance(raw_langs, dict) else {}
+        target_lang = str(stored_langs.get("target") or env.get("TARGET_LANG") or "zh")
+        if is_chinese_lang(target_lang):
+            normalize_punc = should_normalize_zh_punctuation(env)
+            zh_variant = str(env.get("ZH_VARIANT", "") or "").strip()
+            if normalize_punc or zh_variant:
+                cues = [
+                    {
+                        **c,
+                        "zh": (
+                            normalize_zh_subtitle_text(c["zh"], zh_variant=zh_variant)
+                            if normalize_punc
+                            else convert_zh_variant(c["zh"], zh_variant)
+                        ),
+                    }
+                    for c in cues
+                ]
+
     base_name = src.name
     stem = base_name[: -len(".beautified.json")] if base_name.lower().endswith(".beautified.json") else src.stem
     content, suffix = render_export_content(cues, fmt, title=stem, bilingual=bilingual)

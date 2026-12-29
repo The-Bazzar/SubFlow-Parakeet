@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { getPlatform } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
@@ -144,11 +145,11 @@ const MODULES: ModuleSpec[] = [
   {
     id: "setup-asr",
     title: "安装 / 修复 Parakeet ASR",
-    subtitle: "检测并安装 ONNX GPU 推理环境与 Parakeet TDT 权重",
+    subtitle: "自动检测本机 GPU / CPU 并安装 ONNX 推理环境与 Parakeet TDT 权重",
     category: "环境维护",
     icon: Wrench,
     fields: [],
-    fixedParams: { provider: "parakeet", device: "cuda" },
+    fixedParams: { provider: "parakeet", device: "auto" },
   },
   {
     id: "setup-mfa",
@@ -178,6 +179,7 @@ export function ModulesPage() {
   const setTab = useWorkbenchStore((s) => s.setTab);
 
   const [values, setValues] = React.useState<Record<string, Record<string, string>>>({});
+  const [activeCategory, setActiveCategory] = React.useState<string>("all");
   const [busyId, setBusyId] = React.useState<string>("");
 
   const setField = (modId: string, key: string, val: string) => {
@@ -212,90 +214,124 @@ export function ModulesPage() {
     }
   };
 
+  const visibleCategories = activeCategory === "all" ? CATEGORIES : CATEGORIES.filter((c) => c === activeCategory);
+
   return (
     <div className="@container h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto flex max-w-[1060px] flex-col gap-6">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-tight text-ink">工具箱</h1>
-          <p className="mt-0.5 text-xs text-ink-muted">单独执行流水线中的任意子环节</p>
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-6 pb-4">
+        {/* Unified Studio Header + Category Filter Strip */}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">工具箱</h1>
+            <p className="mt-0.5 text-[12px] text-ink-muted">按需单独执行流水线子环节或环境维护工具</p>
+          </div>
+          <SegmentedControl
+            id="modules-category"
+            size="sm"
+            value={activeCategory}
+            onChange={setActiveCategory}
+            items={[
+              { key: "all", label: "全部" },
+              { key: "下载与预处理", label: "下载预处理" },
+              { key: "语音与翻译", label: "语音翻译" },
+              { key: "环境维护", label: "环境维护" },
+            ]}
+          />
         </div>
 
-        {CATEGORIES.map((cat) => (
-          <section key={cat} className="flex flex-col gap-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle">{cat}</h2>
-            <div className="grid grid-cols-1 @[760px]:grid-cols-2 gap-3.5">
-              {MODULES.filter((m) => m.category === cat).map((mod) => {
-                const Icon = mod.icon;
-                const modVals = values[mod.id] || {};
-                return (
-                  <Card key={mod.id} className="p-4 flex flex-col justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                        <Icon className="size-4.5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[14px] font-semibold text-ink">{mod.title}</div>
-                        <div className="mt-0.5 text-xs text-ink-muted leading-relaxed">{mod.subtitle}</div>
-                      </div>
-                    </div>
+        <div key={activeCategory} className="sf-tab-enter flex flex-col gap-6">
+        {visibleCategories.map((cat) => {
+          const items = MODULES.filter((m) => m.category === cat);
+          const isUtilityRow = items.every((m) => m.fields.length === 0);
 
-                    {mod.fields.length > 0 ? (
-                      <div className="flex flex-col gap-2">
-                        {mod.fields.map((f) => (
-                          <div key={f.key} className="flex flex-col gap-1">
-                            <label className="text-[11.5px] text-ink-muted">
-                              {f.label}
-                              {f.required ? <span className="ml-0.5 text-danger">*</span> : null}
-                            </label>
-                            <div className="flex gap-1.5">
-                              <Input
-                                value={modVals[f.key] || ""}
-                                onChange={(e) => setField(mod.id, f.key, e.target.value)}
-                                placeholder={f.placeholder}
-                                mono={Boolean(f.pickKind)}
-                                clearable
-                                onClear={() => setField(mod.id, f.key, "")}
-                              />
-                              {f.pickKind ? (
-                                <Button
-                                  variant="outline"
-                                  size="icon"
-                                  title={`浏览选择${f.label}`}
-                                  onClick={async () => {
-                                    const files = await getPlatform().pickFiles({
-                                      title: f.label,
-                                      defaultPath: wsDir,
-                                      filters: f.filters,
-                                    });
-                                    if (files[0]) setField(mod.id, f.key, files[0]);
+          return (
+            <section key={cat} className="flex flex-col gap-2.5">
+              <h2 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">{cat}</h2>
+              <div
+                className={
+                  isUtilityRow
+                    ? "grid grid-cols-1 @[660px]:grid-cols-3 gap-3"
+                    : "grid grid-cols-1 @[680px]:grid-cols-2 gap-3.5"
+                }
+              >
+                {items.map((mod) => {
+                  const Icon = mod.icon;
+                  const modVals = values[mod.id] || {};
+                  return (
+                    <Card key={mod.id} interactive className="p-4 flex flex-col justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-accent/20 bg-accent-soft text-accent shadow-[inset_0_1px_0_var(--glass-rim-soft)]">
+                          <Icon className="size-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-semibold text-ink">{mod.title}</div>
+                          <div className="mt-0.5 text-[12px] text-ink-muted leading-relaxed">{mod.subtitle}</div>
+                        </div>
+                      </div>
+
+                      {mod.fields.length > 0 ? (
+                        <div className="flex flex-col gap-2">
+                          {mod.fields.map((f) => (
+                            <div key={f.key} className="flex flex-col gap-1">
+                              <label className="text-[11.5px] font-medium text-ink-muted">
+                                {f.label}
+                                {f.required ? <span className="ml-0.5 text-danger">*</span> : null}
+                              </label>
+                              <div className="flex gap-1.5">
+                                <Input
+                                  value={modVals[f.key] || ""}
+                                  onChange={(e) => setField(mod.id, f.key, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") void runModule(mod);
                                   }}
-                                >
-                                  <FolderOpen className="size-3.5" />
-                                </Button>
-                              ) : null}
+                                  placeholder={f.placeholder}
+                                  mono={Boolean(f.pickKind)}
+                                  clearable
+                                  onClear={() => setField(mod.id, f.key, "")}
+                                />
+                                {f.pickKind ? (
+                                  <Button
+                                    variant="outline"
+                                    size="icon"
+                                    title={`浏览选择${f.label}`}
+                                    onClick={async () => {
+                                      const files = await getPlatform().pickFiles({
+                                        title: f.label,
+                                        defaultPath: wsDir,
+                                        filters: f.filters,
+                                      });
+                                      if (files[0]) setField(mod.id, f.key, files[0]);
+                                    }}
+                                  >
+                                    <FolderOpen className="size-3.5" />
+                                  </Button>
+                                ) : null}
+                              </div>
                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
+                          ))}
+                        </div>
+                      ) : null}
 
-                    <div className="flex justify-end pt-1">
-                      <Button
-                        variant={mod.fields.length === 0 ? "tonal" : "primary"}
-                        size="sm"
-                        disabled={busyId === mod.id}
-                        onClick={() => void runModule(mod)}
-                      >
-                        <Play className="size-3.5 fill-current" />
-                        立即执行
-                      </Button>
-                    </div>
-                  </Card>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+                      <div className="flex items-center justify-between gap-2 border-t border-line/65 pt-2.5">
+                        <span className="font-mono text-[11px] text-ink-subtle">{mod.id}</span>
+                        <Button
+                          variant={mod.fields.length === 0 ? "tonal" : "primary"}
+                          size="xs"
+                          disabled={busyId === mod.id}
+                          onClick={() => void runModule(mod)}
+                        >
+                          <Play className="size-3 fill-current" />
+                          立即执行
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+        </div>
       </div>
     </div>
   );

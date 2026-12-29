@@ -126,7 +126,12 @@ def burn_video(
     ovcopts = ovcopts or config.get("BURN_OVCOPTS", "source-bitrate")
     oac = oac or config.get("BURN_OAC", "aac")
     if ovcopts.strip().lower() in {"source", "source-bitrate", "source_bitrate", "match-source", "auto"}:
-        bitrate = bitrate_fn(video_path, _ffprobe_path(tool))
+        ffmpeg_for_probe = (
+            config.resolve_tool("FFMPEG_PATH_WIN" if os.name == "nt" else "FFMPEG_PATH_LINUX", "ffmpeg")
+            if normalized_backend == "mpv"
+            else tool
+        )
+        bitrate = bitrate_fn(video_path, _ffprobe_path(ffmpeg_for_probe or tool))
         if bitrate:
             prefix = "rc=vbr," if "nvenc" in ovc.lower() else ""
             ovcopts = f"{prefix}b={bitrate}k,maxrate={int(bitrate * 1.25)}k,bufsize={bitrate * 2}k"
@@ -183,8 +188,10 @@ def burn_video(
                 str(video_path),
                 "-vf",
                 video_filter,
-                "-c:v",
+                "-c:v:0",
                 ovc,
+                "-c:v:1",
+                "copy",
                 *color_args,
                 *_encode_options(ovcopts),
                 "-c:a",

@@ -900,6 +900,9 @@ class AcquisitionScheduler:
         except StageAdvancementStopped as exc:
             if task.state not in TERMINAL_STATES:
                 task.cancel(detail=str(exc))
+        except SystemExit as exc:
+            if task.state not in TERMINAL_STATES:
+                task.fail(stage=task.stage, detail=f"{task.stage} exited with code {exc.code}")
         except Exception as exc:
             if task.state not in TERMINAL_STATES:
                 task.fail(stage=task.stage, detail=str(exc))
@@ -1592,6 +1595,9 @@ class AcquisitionScheduler:
         except StageAdvancementStopped as exc:
             if task.state not in TERMINAL_STATES:
                 task.cancel(detail=str(exc))
+        except SystemExit as exc:
+            if task.state not in TERMINAL_STATES:
+                task.fail(stage=task.stage, detail=f"{task.stage} exited with code {exc.code}")
         except Exception as exc:
             if task.state not in TERMINAL_STATES:
                 task.fail(stage=task.stage, detail=str(exc))

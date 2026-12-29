@@ -98,7 +98,7 @@ export function AssStyleInspector({
   const backOpacityPct = Math.round(((cur.backAlpha > 0 ? cur.backAlpha : 175) / 255) * 100);
 
   return (
-    <section className="flex min-w-0 flex-col overflow-hidden rounded-2xl bg-surface shadow-[var(--shadow-card)]">
+    <section className="sf-glass-card flex min-w-0 flex-col overflow-hidden rounded-[14px]">
       <div className="flex items-center gap-2 border-b border-line px-3.5 py-2.5">
         <Select value={cur.target} onValueChange={onTargetChange}>
           <SelectTrigger className="h-8 min-w-0 flex-1 text-[12px]">

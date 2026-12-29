@@ -243,6 +243,29 @@ class EmbeddingRetriever:
             for text in clean_texts
         ]
 
+    def retrieve_texts_excluding(
+        self,
+        texts: list[str],
+        *,
+        top_k: int | None = None,
+        exclude_ids: list[set[str]] | None = None,
+    ) -> list[list[dict]]:
+        """Retrieve up to ``top_k`` chunks per query while filtering self-echo chunk IDs."""
+        clean_texts = [text.strip() for text in texts]
+        if not clean_texts:
+            return []
+        limit = max(1, int(top_k or self.config.top_k))
+        results: list[list[dict]] = []
+        for idx, text in enumerate(clean_texts):
+            excluded = exclude_ids[idx] if (exclude_ids is not None and idx < len(exclude_ids)) else set()
+            fetch_k = limit + len(excluded)
+            docs = self.vector_store.similarity_search(text, k=fetch_k)
+            contexts = documents_to_retrieved_context(docs)
+            if excluded:
+                contexts = [item for item in contexts if item.get("id") not in excluded]
+            results.append(contexts[:limit])
+        return results
+
 
 _ORIG_EMBEDDING_RETRIEVER = EmbeddingRetriever
 

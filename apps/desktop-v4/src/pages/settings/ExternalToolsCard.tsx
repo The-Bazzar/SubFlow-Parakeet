@@ -72,11 +72,9 @@ export function ExternalToolsCard() {
   };
 
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-semibold text-ink">外部工具</h3>
-        </div>
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">外部工具</h3>
         <Button
           variant="outline"
           size="xs"

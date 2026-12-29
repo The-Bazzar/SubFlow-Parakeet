@@ -44,6 +44,7 @@ from subtitle_translation.prompt_defaults import (
 from subtitle_translation.rag_store import (
     _ORIG_REFRESH_EMBEDDING_RETRIEVER,
     EmbeddingConfig,
+    EmbeddingRetriever,
     load_web_evidence_sidecar,
     refresh_embedding_retriever,
 )
@@ -400,11 +401,20 @@ def proofread_target_events(
         if admission_guard:
             admission_guard()
         events = [event for segment in batch for event in segment.split_events]
-        contexts = (
-            retriever.retrieve_texts([proofread_retrieval_query(e) for e in events], top_k=max(1, retrieval_top_k))
-            if retriever is not None
-            else [[] for _ in events]
-        )
+        if retriever is not None:
+            queries = [proofread_retrieval_query(e) for e in events]
+            limit = max(1, retrieval_top_k)
+            if isinstance(retriever, EmbeddingRetriever):
+                self_ids = [
+                    {f"translation_memory:{segment.index}:{ev_idx}"}
+                    for segment in batch
+                    for ev_idx in range(1, len(segment.split_events) + 1)
+                ]
+                contexts = retriever.retrieve_texts_excluding(queries, top_k=limit, exclude_ids=self_ids)
+            else:
+                contexts = retriever.retrieve_texts(queries, top_k=limit)
+        else:
+            contexts = [[] for _ in events]
         if len(contexts) != len(events):
             raise ValueError("proofreading retrieval lost events")
         pending, offset = [], 0

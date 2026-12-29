@@ -197,7 +197,7 @@ export class SubFlowApiClient {
   }
   exportSubtitles(
     filePath: string,
-    format: "vtt" | "srt_bilingual" | "srt_target" | "txt_bilingual" | "markdown",
+    format: "vtt" | "srt_bilingual" | "srt_target" | "fcpxml" | "csv" | "txt_bilingual" | "markdown",
     bilingual = true
   ): Promise<ExportSubtitleResponse> {
     return this.req("/api/workspace/subtitles/export", {

@@ -8,12 +8,13 @@ import os
 logger = logging.getLogger(__name__)
 
 ACCENT_PRESETS: dict[str, tuple[str, str]] = {
-    "google_blue": ("谷歌钴蓝", "#1A73E8"),
-    "teal": ("森林青绿", "#006A60"),
-    "terracotta": ("暖陶土橙", "#C85A17"),
-    "sage": ("鼠尾草绿", "#386A20"),
-    "slate": ("冷静石板", "#455A64"),
-    "system": ("跟随 Win11 系统色", "#1A73E8"),
+    "google_blue": ("冰川钴蓝", "#1D6FE8"),
+    "teal": ("松石青绿", "#0C8577"),
+    "terracotta": ("琥珀赤陶", "#C95B1E"),
+    "sage": ("翡翠苔绿", "#2E7D45"),
+    "violet": ("暮光靛紫", "#635BFF"),
+    "slate": ("石墨铂银", "#475569"),
+    "system": ("跟随 Win11 系统色", "#1D6FE8"),
 }
 
 DEFAULT_ACCENT_PRESET = "google_blue"

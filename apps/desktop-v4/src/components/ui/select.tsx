@@ -14,7 +14,7 @@ export const SelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex h-8.5 w-full items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-ink outline-none transition-[border-color,background-color,box-shadow] duration-120 hover:bg-subtle/60 focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:opacity-50 cursor-pointer",
+      "inline-flex h-8.5 w-full items-center justify-between gap-2 rounded-[10px] border border-line-strong bg-surface/85 px-3 text-[13px] text-ink shadow-[inset_0_1px_0_var(--glass-rim-soft)] outline-none transition-[border-color,background-color,box-shadow] duration-140 hover:bg-surface hover:border-line-strong focus:border-accent focus:ring-2 focus:ring-accent/22 disabled:opacity-50 cursor-pointer",
       className
     )}
     {...props}
@@ -30,14 +30,14 @@ SelectTrigger.displayName = "SelectTrigger";
 export const SelectContent = React.forwardRef<
   React.ComponentRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = "popper", sideOffset = 5, ...props }, ref) => (
+>(({ className, children, position = "popper", sideOffset = 6, ...props }, ref) => (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
       position={position}
       sideOffset={sideOffset}
       className={cn(
-        "sf-popover-content z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl bg-elevated text-ink shadow-[var(--shadow-popover)] p-1",
+        "sf-popover-content sf-glass-overlay z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl text-ink shadow-[var(--shadow-popover)] p-1",
         className
       )}
       {...props}

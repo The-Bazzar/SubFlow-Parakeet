@@ -1,6 +1,6 @@
 # SubFlow Parakeet
 
-> Cross-platform, hardware-adaptive video subtitle automation pipeline and desktop workbench (v5 Tauri 2 + React 19 + FastAPI + SQLite). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, MFA forced alignment, bilingual text QC with Aegisub handoff, multi-format export, and HDR-safe hardsub burning.
+> Cross-platform, hardware-adaptive video subtitle automation pipeline and Liquid Glass desktop workbench (v6 · Tauri 2 + React 19 + FastAPI + SQLite). Uses structured `.json` as the single source of truth from media download and multi-engine ASR to semantic translation, shared QA & cost telemetry, windowed MFA forced alignment (with Tier-2 DP fallback), bilingual text QC with Aegisub handoff, 7-format export (ASS/SRT/VTT/FCPXML 1.9/CSV/TXT/MD), and 203-nit HDR-safe hardsub burning.
 
 ## For AI Agents
 
@@ -51,9 +51,9 @@ subtitle-translation setup-asr parakeet --device auto                 # Install/
 subtitle-translation setup-mfa                                        # Install managed MFA runtime
 ```
 
-## Desktop Workbench (v5 Tauri 2)
+## Desktop Workbench (v6 · Tauri 2 Liquid Glass)
 
-- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet-v4.exe` for existing `.venv` users.
+- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet-v6.exe` (`SubFlowParakeet-v4.exe` legacy alias) for existing `.venv` users.
 - Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
 - Build self-contained release binaries: `.\scripts\build_v4_tauri.ps1 -BundleRuntime` (Windows) or `./scripts/build_v4_tauri.sh --bundle-runtime` (macOS/Linux).
 - Unified 11-gate local verification: `python scripts/check_all.py`.

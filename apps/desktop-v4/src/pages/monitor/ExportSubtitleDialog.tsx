@@ -30,6 +30,8 @@ export type SubtitleExportFormatId =
   | "vtt"
   | "srt_bilingual"
   | "srt_target"
+  | "fcpxml"
+  | "csv"
   | "txt_bilingual"
   | "markdown";
 
@@ -40,7 +42,7 @@ export interface ExportFormatSpec {
   badge: string;
   scene: string;
   preview: string;
-  icon: "vtt" | "srt" | "txt" | "md";
+  icon: "vtt" | "srt" | "txt" | "md" | "fcpxml" | "csv";
 }
 
 export const EXPORT_FORMAT_SPECS: readonly ExportFormatSpec[] = [
@@ -72,6 +74,24 @@ export const EXPORT_FORMAT_SPECS: readonly ExportFormatSpec[] = [
     icon: "srt",
   },
   {
+    id: "fcpxml",
+    title: "FCPXML 1.9 可编辑标题轨",
+    ext: ".export.fcpxml",
+    badge: "DaVinci / Final Cut Pro",
+    scene: "直接导入 DaVinci Resolve 或 Final Cut Pro 生成可二次调样式与动效的 Basic Title 字幕轨。",
+    preview: '<title ref="r2" lane="1" name="Cue 1">\n  <text-style ref="ts1">你好，世界。&#10;Hello world.</text-style>\n</title>',
+    icon: "fcpxml",
+  },
+  {
+    id: "csv",
+    title: "CSV 双语审校表格",
+    ext: ".export.review.csv",
+    badge: "Excel / 团队协作审校",
+    scene: "包含序号、起止时间码、时长、中文读速 CPS 与双语对照列，方便用 Excel 或在线表格协同校对。",
+    preview: '1,00:00:01,250,00:00:03,500,2.250,1.8,"你好，世界。","Hello world."',
+    icon: "csv",
+  },
+  {
     id: "txt_bilingual",
     title: "双语时间码纯文本",
     ext: ".export.transcript.txt",
@@ -94,12 +114,14 @@ export const EXPORT_FORMAT_SPECS: readonly ExportFormatSpec[] = [
 function FormatIcon({ kind }: { kind: ExportFormatSpec["icon"] }) {
   switch (kind) {
     case "vtt":
+    case "fcpxml":
       return <FileCode2 className="size-4 text-accent" />;
     case "srt":
       return <Subtitles className="size-4 text-accent" />;
     case "txt":
       return <FileText className="size-4 text-accent" />;
     case "md":
+    case "csv":
       return <FileSpreadsheet className="size-4 text-accent" />;
   }
 }
@@ -314,7 +336,7 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
               ) : (
                 <Download className="size-3.5" />
               )}
-              一键导出全部 5 种格式
+              一键导出全部 {EXPORT_FORMAT_SPECS.length} 种格式
             </Button>
           </div>
         </div>

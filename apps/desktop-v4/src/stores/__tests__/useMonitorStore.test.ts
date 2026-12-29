@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactDocument, ProjectSummary, SubtitleDocument } from "@/lib/types";
-import { isCueDirty, isCueEnglishCleaned, useMonitorStore } from "../useMonitorStore";
+import { isCueDirty, isCueEnglishCleaned, joinCueTranslations, useMonitorStore } from "../useMonitorStore";
 import { useWorkbenchStore } from "../useWorkbenchStore";
 
 vi.mock("sonner", () => ({
@@ -207,7 +207,14 @@ describe("useMonitorStore", () => {
     expect(useMonitorStore.getState().cues[1].displayEn).toBe("world.");
   });
 
-  it("saves only dirty segments and clears undo/redo stacks upon success", async () => {
+  it("joins CJK segment translations without spurious spaces while keeping Latin spaces", () => {
+    expect(joinCueTranslations(["你好，", "世界。"])).toBe("你好，世界。");
+    expect(joinCueTranslations(["你好 C++", "世界。"])).toBe("你好 C++世界。");
+    expect(joinCueTranslations(["Hello", "world."])).toBe("Hello world.");
+    expect(joinCueTranslations(["  ", "第一句", "", "第二句 "])).toBe("第一句第二句");
+  });
+
+  it("saves only dirty segments with CJK-aware joining and preserves undo history after save", async () => {
     const initialDoc = makeSubtitleDoc();
     mockApi.loadSubtitles.mockResolvedValue(initialDoc);
     mockApi.readArtifact.mockResolvedValue(makeArtifactDoc());
@@ -229,12 +236,17 @@ describe("useMonitorStore", () => {
     expect(pathArg).toBe(initialDoc.path);
     expect(shaArg).toBe("sha-v1");
     expect(reexportArg).toBe(false);
-    // Only segment 1 was dirty; segment 2 must not be patched
+    // Only segment 1 was dirty; segment 2 must not be patched; CJK join inserts no space
     expect(patchesArg).toHaveLength(1);
     expect(patchesArg[0].id).toBe(1);
+    expect(patchesArg[0].translation).toBe("修改后的译文世界。");
     expect(useMonitorStore.getState().doc?.sha256).toBe("sha-v2");
     expect(useMonitorStore.getState().dirtyCount()).toBe(0);
-    expect(useMonitorStore.getState().undoStack).toHaveLength(0);
+    // Undo stack stays intact after saving so Ctrl+Z continues to work
+    expect(useMonitorStore.getState().undoStack).toHaveLength(1);
+    useMonitorStore.getState().undo();
+    expect(useMonitorStore.getState().cues[0].zh).toBe("你好 C++");
+    expect(useMonitorStore.getState().dirtyCount()).toBe(1);
   });
 
   it("tracks artifact dirty state and persists edits via writeArtifact", async () => {

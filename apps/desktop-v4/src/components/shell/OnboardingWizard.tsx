@@ -295,7 +295,7 @@ export function OnboardingWizard() {
 
         <div className="px-6 py-5 bg-canvas/40 min-h-[290px] flex flex-col justify-between gap-4">
           {step === 1 ? (
-            <div className="flex flex-col gap-4">
+            <div key="ob-step-1" className="sf-tab-enter flex flex-col gap-4">
               <div>
                 <h3 className="text-[14.5px] font-semibold text-ink">第 1 步 · 选择视频与字幕存放目录</h3>
                 <p className="mt-1 text-xs text-ink-muted">
@@ -334,7 +334,7 @@ export function OnboardingWizard() {
           ) : null}
 
           {step === 2 ? (
-            <div className="flex flex-col gap-3.5">
+            <div key="ob-step-2" className="sf-tab-enter flex flex-col gap-3.5">
               <div>
                 <h3 className="text-[14.5px] font-semibold text-ink">第 2 步 · 选择 AI 翻译方式</h3>
                 <p className="mt-1 text-xs text-ink-muted">
@@ -389,7 +389,7 @@ export function OnboardingWizard() {
               </div>
 
               {mode === "api" ? (
-                <div className="rounded-xl border border-line bg-surface p-4 flex flex-col gap-3">
+                <div key="ob-mode-api" className="sf-tab-enter rounded-xl border border-line bg-surface p-4 flex flex-col gap-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="flex flex-col gap-1">
                       <label className="text-xs font-medium text-ink-muted">选择服务商</label>
@@ -469,7 +469,7 @@ export function OnboardingWizard() {
                   ) : null}
                 </div>
               ) : (
-                <div className="rounded-xl border border-line bg-surface p-4 flex flex-col gap-3">
+                <div key="ob-mode-harness" className="sf-tab-enter rounded-xl border border-line bg-surface p-4 flex flex-col gap-3">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {HARNESS_CHOICES.map((c) => (
                       <button
@@ -503,7 +503,7 @@ export function OnboardingWizard() {
           ) : null}
 
           {step === 3 ? (
-            <div className="flex flex-col gap-3.5">
+            <div key="ob-step-3" className="sf-tab-enter flex flex-col gap-3.5">
               <div>
                 <h3 className="text-[14.5px] font-semibold text-ink">第 3 步 · 检查语音识别并开始出片</h3>
                 <p className="mt-1 text-xs text-ink-muted">

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { RefreshCw, Save } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { FloatingSaveBar } from "@/components/settings/FloatingSaveBar";
 import { Button } from "@/components/ui/button";
@@ -87,9 +87,15 @@ export function CommonSettingsSection() {
   React.useEffect(() => registerSettingsSaver(save), [save]);
 
   return (
-    <div className="flex flex-col gap-5 pb-8">
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">语音识别与声学对轴</h3>
+    <div className="flex flex-col gap-6 pb-10">
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">语音识别与声学对轴</h3>
+          <Button variant="ghost" size="xs" onClick={() => void load()}>
+            <RefreshCw className="size-3" />
+            重新读取
+          </Button>
+        </div>
         <Card className="divide-y divide-line">
           <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">默认语音识别引擎</span>
@@ -153,8 +159,8 @@ export function CommonSettingsSection() {
         </Card>
       </section>
 
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">AI 翻译与成片输出</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">AI 翻译与成片输出</h3>
         <Card className="divide-y divide-line">
           <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <span className="text-[13.5px] font-medium text-ink">语义翻译模式</span>
@@ -207,17 +213,6 @@ export function CommonSettingsSection() {
           </div>
         </Card>
       </section>
-
-      <div className="flex justify-end gap-2">
-        <Button variant="outline" size="sm" onClick={() => void load()}>
-          <RefreshCw className="size-3.5" />
-          重新加载
-        </Button>
-        <Button variant="primary" size="sm" disabled={saving || !isDirty} onClick={() => void save()}>
-          <Save className="size-3.5" />
-          {isDirty ? "保存常用设置 *" : "已同步"}
-        </Button>
-      </div>
 
       <FloatingSaveBar
         visible={isDirty}

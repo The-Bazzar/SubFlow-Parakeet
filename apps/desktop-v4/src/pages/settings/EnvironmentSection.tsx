@@ -270,11 +270,11 @@ export function EnvironmentSection() {
   const providerKeys = Object.keys(providers).length > 0 ? Object.keys(providers) : Object.keys(PROVIDER_LABELS);
 
   return (
-    <div className="flex flex-col gap-5 pb-8">
+    <div className="flex flex-col gap-6 pb-10">
       {/* Workspace & Project Dirs */}
-      <section className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-semibold text-ink">工作目录</h3>
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">工作目录</h3>
           <Button variant="outline" size="xs" disabled={healthLoading} onClick={() => void refreshHealth()}>
             <RefreshCw className={cn("size-3.5", healthLoading ? "animate-spin" : "")} />
             {healthLoading ? "探测中..." : "重新探测环境"}
@@ -304,7 +304,7 @@ export function EnvironmentSection() {
 
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-ink">配置根目录 (--project-dir)</div>
+              <div className="text-[13.5px] font-medium text-ink">配置根目录</div>
               <div className="truncate font-mono text-xs text-ink-muted">{settings?.project_dir || "-"}</div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -326,8 +326,8 @@ export function EnvironmentSection() {
       </section>
 
       {/* ASR & MFA & GPU */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-[14px] font-semibold text-ink">语音识别与硬件</h3>
+      <section className="flex flex-col gap-2">
+        <h3 className="px-1 text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">语音识别与硬件</h3>
         <Card className="divide-y divide-line">
           <div className="flex flex-col @[680px]:flex-row @[680px]:items-center justify-between gap-3 px-4 py-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -351,14 +351,14 @@ export function EnvironmentSection() {
               <Button
                 variant="outline"
                 size="xs"
-                onClick={() => void submitSetup("setup-asr", { provider: "parakeet", device: "cuda" })}
+                onClick={() => void submitSetup("setup-asr", { provider: "parakeet", device: "auto" })}
               >
                 安装 / 修复 Parakeet
               </Button>
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={() => void submitSetup("setup-asr", { provider: "qwen_asr", device: "cuda" })}
+                onClick={() => void submitSetup("setup-asr", { provider: "qwen_asr", device: "auto" })}
               >
                 安装 Qwen3-ASR
               </Button>
@@ -410,9 +410,9 @@ export function EnvironmentSection() {
       </section>
 
       {/* AI Translation Engine & Live Model Discovery */}
-      <section className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[14px] font-semibold text-ink">AI 翻译引擎</h3>
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">AI 翻译引擎</h3>
           <Button
             variant="outline"
             size="xs"
@@ -438,7 +438,7 @@ export function EnvironmentSection() {
               <SelectTrigger className="w-full @[560px]:w-64 shrink-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="api">LLM API 直连（新手推荐 · DeepSeek / Gemini / OpenAI）</SelectItem>
+                  <SelectItem value="api">LLM API 直连（推荐）</SelectItem>
                   <SelectItem value="harness:antigravity">AI Harness · Antigravity (agy)</SelectItem>
                   <SelectItem value="harness:codex">AI Harness · OpenAI Codex</SelectItem>
                   <SelectItem value="harness:deepseek">AI Harness · DeepSeek (dsh)</SelectItem>
@@ -448,7 +448,7 @@ export function EnvironmentSection() {
           </div>
 
           {semanticBackend === "api" ? (
-            <div className="rounded-xl border border-line bg-canvas/60 p-3.5 flex flex-col gap-3">
+            <div key="engine-api" className="sf-tab-enter rounded-xl border border-line bg-canvas/60 p-3.5 flex flex-col gap-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-xs text-ink-muted">API 提供商</label>
@@ -613,11 +613,13 @@ export function EnvironmentSection() {
               </div>
             </div>
           ) : (
-            <HarnessAccountCard
-              provider={harnessProvider}
-              envVals={envVals}
-              onEnvUpdated={(updates) => setEnvVals((prev) => ({ ...prev, ...updates }))}
-            />
+            <div key={`engine-harness-${harnessProvider}`} className="sf-tab-enter">
+              <HarnessAccountCard
+                provider={harnessProvider}
+                envVals={envVals}
+                onEnvUpdated={(updates) => setEnvVals((prev) => ({ ...prev, ...updates }))}
+              />
+            </div>
           )}
         </Card>
       </section>
@@ -629,9 +631,9 @@ export function EnvironmentSection() {
       <NativeCapabilitiesCard />
 
       {/* Media Tools Updater */}
-      <section className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-semibold text-ink">媒体工具</h3>
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink-muted">媒体工具</h3>
           <Button variant="outline" size="xs" disabled={checkingTools} onClick={() => void handleCheckUpdates()}>
             <RefreshCw className={cn("size-3.5", checkingTools ? "animate-spin" : "")} />
             {checkingTools ? "检查更新中..." : "检查最新版本"}

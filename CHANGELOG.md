@@ -2,6 +2,35 @@
 
 All notable changes to **SubFlow Parakeet（烤肉工作台）** are documented in this file.
 
+## [6.0.0] - 2026-12-29
+
+### Added
+- **全新 Liquid Glass 桌面工作台架构与流畅动效体系**：
+  - 彻底移除传统左侧边栏，升级为**完全居中对称三段液态玻璃顶栏导航岛**（`开始制作 | 字幕审校 | 工具箱`）+ 右侧独立圆形液态玻璃设置球；支持 `Liquid Glass / Frosted / Solid` 三档材质与自动/浅色/深色外观自适应。
+  - **开始制作页双区聚焦架构**：上方为一体化 Spotlight 创建胶囊（`单个 / 批量` 滑动切换 + 渐进展开流程预览 + 批量多行手风琴抽屉），下方为常驻「最近任务」列表（原地手风琴展开 7 阶段进度条），点击「日志 / 遥测 / 控制台」从右侧平滑滑出全高液态玻璃控制台，支持像素级弹簧展宽全屏与缩小。
+  - **全屏字幕审校与单栏阅读式设置中心**：字幕审校表独享 100% 宽度，项目画廊改为左侧按需滑出的液态玻璃抽屉；设置页改为顶部 7 分类弹簧滑动玻璃导航条 + 居中分组卡片 + 底部浮动保存条。
+  - **自适应悬浮液态玻璃滚动条与弹性通知岛**：滚轮感知主题色点亮、直触膨胀拖拽与自动隐藏；右下角通知全面重构为半透明液态玻璃语义微光卡片，带弹性入场、悬停暂停的底部倒计时细线与内置右对齐关闭按钮。
+  - **全新统一 v6 品牌视觉与 GitHub 门面**：以光学液态玻璃圆角方标（声波光柱 + 纪录片暖金双语字幕轨 + 微光青绿对轴光点）全面统一 Windows `.ico` / Tauri 图标 / 桌面顶栏徽标，同步焕新双主题 Hero Banner、架构图、1280×640 Social Preview、6 张全新 v6 实机截图及中英文档。
+- **开源高性价比核心能力与多格式导出扩展**：
+  - **共享确定性翻译质检器与成本估算**（`subtitle_qa.py`、`model_pricing.py`）：统一覆盖视觉宽度、复读退化、未译残留、数字守恒与 `glossary.md` 术语一致性检查；本地遥测面板新增离线名义 USD 费用估算与缓存命中节省统计。
+  - **中文盘古空格 + 可选 OpenCC 简繁地域转换**（`zh_punctuation.py`）：受保护区域外自动补齐中英/数字盘古空格，新增可选 `ZH_VARIANT`（`tw`/`twp`/`hk`/`cn`）。
+  - **MFA 口语展开与 alass 风格单调 DP Tier-2 对齐回退**（`aligned_transcript.py`、`windowed_mfa.py`）：大幅扩展缩写/技术词展开；当 `source_review` 局部改词导致严格连续匹配失败时自动触发 ≥70% 匹配度的单调 DP 锚点回退，不再轻易崩落整句粗轴。
+  - **Aegisub TPP / Netflix 可选显示时序增强**（`display_timing.py`）：新增默认关闭的 `SUBTITLE_LEAD_IN_SECONDS`、`SUBTITLE_TARGET_CPS`、`SUBTITLE_MAX_DURATION_SECONDS`、`SUBTITLE_SCENE_SNAP_SECONDS` 环境变量。
+  - **剪辑与协作多格式导出升级**（`subtitle_exporter.py`、`ExportSubtitleDialog.tsx`）：工作区导出同步应用显示时序平滑与中文标点规范，并新增 **FCPXML 1.9 可编辑标题轨**（DaVinci Resolve / Final Cut Pro）与 **CSV 双语 CPS 审校表**（共 7 种格式）。
+
+### Performance
+- **GPU 合成与 React 重渲染深度优化**：移除全屏 SVG `<feTurbulence>` 与冗余 4 层嵌套 `backdrop-filter`，将真实模糊收敛至悬浮交互层；任务列表阶段面板按需懒挂载（展开才渲染）、收窄高频 store 订阅、合并 WebSocket 80ms 进度批处理，并为字幕表拆出 `React.memo` 行组件与 `useDeferredValue` 搜索。
+- **ASR 与 LLM 吞吐增强**：`asr/audio.py` 改用 NumPy 向量化 RMS 与全声道真混音下采样，Parakeet 新增逐窗进度上报；`llm_session.py` 复用持久 OpenAI 连接池、新增直连 API 缓存/思考 token 遥测、401/402/403/404 快速失败与轻量 `json_repair` 兜底。
+
+### Fixed
+- **安全与自举可靠性加固**：
+  - 修复 Windows `open_external` 命令注入隐患（改用 Win32 原生 `ShellExecuteW` + 严格 HTTP(S) URL 校验，彻底淘汰 `cmd /C start`）；本地守护进程鉴权令牌改由 `SUBFLOW_DAEMON_TOKEN` 环境变量传递；拒绝 `Origin: null` 请求；`/api/tools/cookies-test` 接入本机路径安全校验。
+  - 修复首次启动自举器（`bootstrap.rs`）提前写入 `bundle-manifest.json` 导致中断升级无法自愈的问题、`uv sync` Windows 4KB `stdout` 管道死锁风险，以及升级覆盖不清理旧版已删 `.py` 文件的问题。
+- **核心音视频、HDR、对轴、批处理与桌面交互 P0 修复**：
+  - 修复 `hdr_ass.py` 203-nit 亮度适配仅命中纯白 `#FFFFFF` 而跳过默认暖黄/浅灰模板样式、以及 UTF-8 BOM 解析失效的问题。
+  - 修复 `pipeline --output` 视频路径串台、`mfa_pipeline.py` 多音轨未应用原声轨选择、`subtitle_export.py` 正文 `{` 未转义被 libass 吞字、`stage_burn.py` 附带封面流误重编码、`proofread.py` 重导丢失伴随视频 YCbCr/LayoutRes 元数据、`translate_cli.py` Harness 模式下 `PROOFREAD=1` 双重校对或无 Key 报错、`batch/scheduler.py` 单任务 `SystemExit` 掀翻整批、`rag_store.py` 校对 `top_k=1` 自我回声、以及守护进程停止竞态/历史裁剪泄漏/日志重复扫描/损坏 zip 异常。
+  - 修复审校表保存时 `.join(" ")` 给中文整句插入多余空格且清空撤销栈的问题（保存后继续支持 `Ctrl+Z` 撤销）；修复多选/拖入多个本地视频被误投给 `batch` 导致报错的问题；`setup-asr` 按钮默认改为 `device: "auto"` 适配全平台硬件。
+
 ## [5.0.0] - 2026-12-28
 
 ### Added

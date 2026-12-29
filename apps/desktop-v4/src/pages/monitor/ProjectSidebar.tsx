@@ -1,9 +1,9 @@
 import * as React from "react";
-import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { createPortal } from "react-dom";
+import { LayoutGroup, motion } from "framer-motion";
 import {
   ArrowDownAZ,
   Clock,
-  ExternalLink,
   FileCheck2,
   Film,
   FolderOpen,
@@ -12,9 +12,9 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { getPlatform } from "@/lib/platform";
 import type { ProjectSummary } from "@/lib/types";
@@ -33,13 +33,31 @@ function hasBurnedOutput(p: ProjectSummary): boolean {
   return Boolean(p.artifacts?.videos?.some((v) => v.role === "burned"));
 }
 
-export function ProjectSidebar() {
+interface FloatingContextMenu {
+  project: ProjectSummary;
+  x: number;
+  y: number;
+}
+
+const MENU_WIDTH = 192;
+const MENU_HEIGHT = 204;
+
+function clampMenuPosition(rawX: number, rawY: number): { x: number; y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  return {
+    x: Math.max(8, Math.min(rawX, vw - MENU_WIDTH - 8)),
+    y: Math.max(8, Math.min(rawY, vh - MENU_HEIGHT - 8)),
+  };
+}
+
+export function ProjectSidebar({ onClose }: { onClose?: () => void } = {}) {
   const api = useWorkbenchStore((s) => s.api);
   const projects = useWorkbenchStore((s) => s.projects);
   const loading = useWorkbenchStore((s) => s.projectsLoading);
   const refreshProjects = useWorkbenchStore((s) => s.refreshProjects);
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
-  const setTab = useWorkbenchStore((s) => s.setTab);
+  const navigateTab = useWorkbenchStore((s) => s.navigateTab);
   const requestUnsavedGuard = useWorkbenchStore((s) => s.requestUnsavedGuard);
   const selectedProject = useMonitorStore((s) => s.selectedProject);
   const openProject = useMonitorStore((s) => s.openProject);
@@ -52,10 +70,37 @@ export function ProjectSidebar() {
   const [query, setQuery] = React.useState("");
   const [sortBy, setSortBy] = React.useState<"recent" | "name">("recent");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "pending" | "burned">("all");
-  const [openMenuPath, setOpenMenuPath] = React.useState<string>("");
+  const [contextMenu, setContextMenu] = React.useState<FloatingContextMenu | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Close floating cursor menu cleanly on outside click, Escape, scroll, or window blur (bug #6 fix)
+  React.useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      setContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    const onDismiss = () => setContextMenu(null);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("blur", onDismiss);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("blur", onDismiss);
+    };
+  }, [contextMenu]);
 
   const handleSelectProject = (target: ProjectSummary) => {
-    if (selectedProject?.path === target.path) return;
+    if (selectedProject?.path === target.path) {
+      onClose?.();
+      return;
+    }
     const mon = useMonitorStore.getState();
     const dirtyCues = mon.dirtyCount();
     const artDirty = mon.isArtifactDirty();
@@ -72,17 +117,22 @@ export function ProjectSidebar() {
           let ok = true;
           if (dirtyCues > 0) ok = (await mon.saveSubtitles(true)) && ok;
           if (ok && artDirty) ok = (await mon.saveArtifact()) && ok;
+          if (ok) onClose?.();
           return ok;
         },
-        onDiscard: () => void openProject(target),
+        onDiscard: () => {
+          onClose?.();
+          void openProject(target);
+        },
       });
       return;
     }
+    onClose?.();
     void openProject(target);
   };
 
   const quickAction = async (p: ProjectSummary, action: "explorer" | "aegisub" | "player" | "proofread" | "burn") => {
-    setOpenMenuPath("");
+    setContextMenu(null);
     const settings = useWorkbenchStore.getState().settings;
     if (action === "explorer") {
       void getPlatform().openInExplorer(p.artifacts?.ass_files?.[0] || p.path);
@@ -138,7 +188,7 @@ export function ProjectSidebar() {
         await api.submitJob("proofread", { json: jPath }, {});
         await refreshJobs();
         toast.success(`已为「${p.name}」提交独立校对`);
-        setTab("deck");
+        navigateTab("deck");
       } else if (action === "burn") {
         const video = pickBurnVideoPath(p.artifacts?.videos, p.primary_video);
         const ass = p.artifacts?.ass_files?.[0];
@@ -149,7 +199,7 @@ export function ProjectSidebar() {
         await api.submitJob("burn", { video, subtitle: ass }, {});
         await refreshJobs();
         toast.success(`已为「${p.name}」提交字幕硬压任务`);
-        setTab("deck");
+        navigateTab("deck");
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -182,17 +232,22 @@ export function ProjectSidebar() {
     }
   }, [selectedProject, projects, openProject]);
 
+  const openMenuAt = (project: ProjectSummary, x: number, y: number) => {
+    const pos = clampMenuPosition(x, y);
+    setContextMenu({ project, ...pos });
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-surface">
-      <div className="flex items-center justify-between border-b border-line px-3 py-2.5 shrink-0">
-        <span className="text-[13.5px] font-semibold text-ink">工作区项目</span>
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex h-12 items-center justify-between border-b border-line px-4 shrink-0">
+        <span className="text-[13.5px] font-semibold tracking-tight text-ink">项目画廊</span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => setSortBy((s) => (s === "recent" ? "name" : "recent"))}
             title={sortBy === "recent" ? "当前按最近修改排序（点击切为名称排序）" : "当前按名称排序（点击切为最近修改）"}
             data-project-sort="true"
-            className="inline-flex size-7 items-center justify-center rounded-md text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer"
+            className="inline-flex size-7 items-center justify-center rounded-lg text-ink-muted hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
           >
             {sortBy === "recent" ? <Clock className="size-3.5" /> : <ArrowDownAZ className="size-3.5" />}
           </button>
@@ -200,14 +255,25 @@ export function ProjectSidebar() {
             type="button"
             onClick={() => void refreshProjects()}
             title="刷新项目列表"
-            className="inline-flex size-7 items-center justify-center rounded-md text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer"
+            className="inline-flex size-7 items-center justify-center rounded-lg text-ink-muted hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
           >
             <RefreshCw className={cn("size-3.5", loading ? "animate-spin" : "")} />
           </button>
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭项目画廊"
+              title="关闭项目画廊 (Esc)"
+              className="inline-flex size-7 items-center justify-center rounded-lg text-ink-muted hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
         </div>
       </div>
 
-      <div className="p-2.5 pb-2 shrink-0 flex flex-col gap-1.5">
+      <div className="p-2.5 pb-2 shrink-0 flex flex-col gap-2">
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -216,34 +282,47 @@ export function ProjectSidebar() {
           clearable
           onClear={() => setQuery("")}
         />
-        <div className="flex flex-wrap items-center gap-1 px-0.5">
-          {(
-            [
-              { key: "all", label: `全部 ${projects.length}` },
-              { key: "pending", label: "待成片" },
-              { key: "burned", label: burnedCount > 0 ? `已硬压 ${burnedCount}` : "已硬压" },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              onClick={() => setStatusFilter(f.key)}
-              className={cn(
-                "shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer",
-                statusFilter === f.key
-                  ? "bg-accent-soft text-accent-ink font-medium"
-                  : "text-ink-subtle hover:bg-subtle hover:text-ink"
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+        <LayoutGroup id="monitor-project-filters">
+          <div className="flex flex-wrap items-center gap-0.5 px-0.5">
+            {(
+              [
+                { key: "all", label: `全部 ${projects.length}` },
+                { key: "pending", label: "待成片" },
+                { key: "burned", label: burnedCount > 0 ? `已硬压 ${burnedCount}` : "已硬压" },
+              ] as const
+            ).map((f) => {
+              const active = statusFilter === f.key;
+              return (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setStatusFilter(f.key)}
+                  className={cn(
+                    "relative shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer select-none",
+                    active ? "text-accent-ink font-semibold" : "text-ink-subtle hover:text-ink"
+                  )}
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId="sf-project-filter-pill"
+                      transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                      className="pointer-events-none absolute inset-0 rounded-full bg-accent-soft border border-accent/25"
+                    />
+                  ) : null}
+                  <span className="relative z-10">{f.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 space-y-1">
+      <div
+        onScroll={() => contextMenu && setContextMenu(null)}
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 space-y-0.5"
+      >
         {filtered.length === 0 ? (
-          <div className="py-10 text-center text-xs text-ink-subtle">
+          <div className="py-12 text-center text-xs text-ink-subtle">
             {projects.length === 0 ? "工作区暂无符合规范的烤肉项目" : "当前筛选条件下没有匹配项目"}
           </div>
         ) : (
@@ -253,128 +332,142 @@ export function ProjectSidebar() {
             const mainVid = p.artifacts?.videos?.[0];
             const vidMeta = mainVid
               ? `${mainVid.ext.replace(".", "").toUpperCase()}${mainVid.size ? ` · ${formatFileSize(mainVid.size)}` : ""}`
-              : "";
-            const menuOpen = openMenuPath === p.path;
+              : "纯字幕";
+            const menuOpen = contextMenu?.project.path === p.path;
+            const primaryStatus = burned
+              ? { label: "已硬压", dot: "bg-ok", text: "text-ok" }
+              : p.badges?.has_ass || p.badges?.has_beautified
+                ? { label: "可审校", dot: "bg-accent", text: "text-accent-ink" }
+                : p.badges?.has_asr
+                  ? { label: "ASR 只读", dot: "bg-warn", text: "text-warn" }
+                  : { label: "待处理", dot: "bg-ink-subtle/50", text: "text-ink-subtle" };
 
             return (
               <div
                 key={p.path}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setOpenMenuPath(p.path);
+                  openMenuAt(p, e.clientX, e.clientY);
                 }}
                 className={cn(
-                  "group relative rounded-xl transition-colors",
-                  active ? "bg-accent-soft text-accent-ink" : "hover:bg-subtle/75 text-ink"
+                  "group relative rounded-xl transition-all duration-140",
+                  active ? "sf-glass-pill text-ink" : "hover:bg-subtle/75 text-ink"
                 )}
               >
-                {active ? <span className="absolute left-0.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-accent" /> : null}
+                {active ? (
+                  <span className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-accent shadow-[0_0_8px_var(--accent-glow)]" />
+                ) : null}
 
                 <button
                   type="button"
                   onClick={() => handleSelectProject(p)}
-                  className="flex w-full flex-col gap-1.5 px-3 py-2.5 pr-8 text-left cursor-pointer select-none"
+                  className="flex w-full flex-col gap-1 px-3 py-2 pr-8 text-left cursor-pointer select-none"
                 >
-                  <div className={cn("truncate text-[13px]", active ? "font-semibold" : "font-medium")}>
+                  <div className={cn("truncate pl-1 text-[12.5px]", active ? "font-semibold text-ink" : "font-medium")}>
                     {p.name}
                   </div>
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex flex-wrap gap-1">
-                      {burned ? <Badge tone="ok" className="text-[10px] px-1.5 py-0">已硬压</Badge> : null}
-                      {p.badges?.has_ass ? <Badge tone={burned ? "neutral" : "ok"} className="text-[10px] px-1.5 py-0">ASS</Badge> : null}
-                      {p.badges?.has_beautified ? <Badge tone="neutral" className="text-[10px] px-1.5 py-0">字幕</Badge> : null}
-                      {!p.badges?.has_beautified && p.badges?.has_asr ? (
-                        <Badge tone="warn" className="text-[10px] px-1.5 py-0">ASR 只读</Badge>
-                      ) : null}
-                      {p.badges?.has_glossary ? <Badge tone="neutral" className="text-[10px] px-1.5 py-0">词表</Badge> : null}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-ink-subtle font-mono">
-                    <span className="truncate">{vidMeta || "纯字幕项目"}</span>
-                    {p.modified_at ? <span className="shrink-0">{p.modified_at.slice(5, 10)}</span> : null}
+                  <div className="flex items-center justify-between gap-2 pl-1 text-[11px] text-ink-subtle">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                      <span className={cn("size-1.5 rounded-full shrink-0", primaryStatus.dot)} />
+                      <span className={cn("font-medium shrink-0", primaryStatus.text)}>{primaryStatus.label}</span>
+                      <span className="opacity-40">·</span>
+                      <span className="truncate font-mono text-[10.5px]">{vidMeta}</span>
+                    </span>
+                    {p.modified_at ? (
+                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums">{p.modified_at.slice(5, 10)}</span>
+                    ) : null}
                   </div>
                 </button>
 
-                {/* Quick Context Actions Menu (also triggered by Right-Click on the project card) */}
-                <PopoverPrimitive.Root
-                  open={menuOpen}
-                  onOpenChange={(open) => setOpenMenuPath(open ? p.path : "")}
+                <button
+                  type="button"
+                  data-project-menu-btn="true"
+                  title="项目快捷操作（也可右键点击项目卡片）"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (menuOpen) {
+                      setContextMenu(null);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    openMenuAt(p, rect.right - MENU_WIDTH, rect.bottom + 4);
+                  }}
+                  className={cn(
+                    "absolute right-1.5 top-2 inline-flex size-6 items-center justify-center rounded-lg text-ink-subtle hover:bg-surface/90 hover:text-ink transition-opacity cursor-pointer",
+                    menuOpen ? "opacity-100 bg-surface/90 text-ink" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  )}
                 >
-                  <PopoverPrimitive.Trigger asChild>
-                    <button
-                      type="button"
-                      data-project-menu-btn="true"
-                      title="项目快捷操作（也可右键点击项目卡片）"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenMenuPath(menuOpen ? "" : p.path);
-                      }}
-                      className={cn(
-                        "absolute right-1.5 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-subtle hover:bg-surface/80 hover:text-ink transition-opacity cursor-pointer",
-                        menuOpen ? "opacity-100 bg-surface/80 text-ink" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                      )}
-                    >
-                      <MoreHorizontal className="size-3.5" />
-                    </button>
-                  </PopoverPrimitive.Trigger>
-                  <PopoverPrimitive.Portal>
-                    <PopoverPrimitive.Content
-                      align="end"
-                      sideOffset={4}
-                      className="sf-popover-content z-50 w-44 rounded-xl bg-elevated p-1.5 text-ink shadow-[var(--shadow-popover)] space-y-0.5 outline-none"
-                    >
-                      <button
-                        type="button"
-                        disabled={!p.artifacts?.ass_files?.length}
-                        onClick={() => void quickAction(p, "aegisub")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
-                      >
-                        <Sparkles className="size-3.5 text-accent" />
-                        <span>在 Aegisub 中打开</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!p.primary_video && !p.artifacts?.videos?.length}
-                        onClick={() => void quickAction(p, "player")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
-                      >
-                        <Play className="size-3.5 text-ink-subtle" />
-                        <span>外部播放器打开</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void quickAction(p, "explorer")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle cursor-pointer"
-                      >
-                        <FolderOpen className="size-3.5 text-ink-subtle" />
-                        <span>在资源管理器高亮</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!p.primary_beautified}
-                        onClick={() => void quickAction(p, "proofread")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
-                      >
-                        <FileCheck2 className="size-3.5 text-ink-subtle" />
-                        <span>提交独立校对</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!p.primary_video || !p.artifacts?.ass_files?.length}
-                        onClick={() => void quickAction(p, "burn")}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
-                      >
-                        <Film className="size-3.5 text-ink-subtle" />
-                        <span>提交字幕硬压</span>
-                      </button>
-                    </PopoverPrimitive.Content>
-                  </PopoverPrimitive.Portal>
-                </PopoverPrimitive.Root>
+                  <MoreHorizontal className="size-3.5" />
+                </button>
               </div>
             );
           })
         )}
       </div>
+
+      {/* True Pointer-Positioned Liquid Glass Context Menu */}
+      {contextMenu && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={menuRef}
+              role="menu"
+              style={{ left: contextMenu.x, top: contextMenu.y, width: MENU_WIDTH }}
+              className="sf-popover-content sf-glass-overlay fixed z-50 rounded-2xl p-1.5 text-ink shadow-[var(--shadow-popover)] space-y-0.5 outline-none"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!contextMenu.project.artifacts?.ass_files?.length}
+                onClick={() => void quickAction(contextMenu.project, "aegisub")}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
+              >
+                <Sparkles className="size-3.5 text-accent" />
+                <span>在 Aegisub 中打开</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!contextMenu.project.primary_video && !contextMenu.project.artifacts?.videos?.length}
+                onClick={() => void quickAction(contextMenu.project, "player")}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
+              >
+                <Play className="size-3.5 text-ink-subtle" />
+                <span>外部播放器打开</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void quickAction(contextMenu.project, "explorer")}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle cursor-pointer"
+              >
+                <FolderOpen className="size-3.5 text-ink-subtle" />
+                <span>在资源管理器高亮</span>
+              </button>
+              <div className="my-1 h-px bg-line" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!contextMenu.project.primary_beautified}
+                onClick={() => void quickAction(contextMenu.project, "proofread")}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
+              >
+                <FileCheck2 className="size-3.5 text-ink-subtle" />
+                <span>提交独立校对</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!contextMenu.project.primary_video || !contextMenu.project.artifacts?.ass_files?.length}
+                onClick={() => void quickAction(contextMenu.project, "burn")}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs outline-none hover:bg-subtle focus-visible:bg-subtle disabled:opacity-40 cursor-pointer"
+              >
+                <Film className="size-3.5 text-ink-subtle" />
+                <span>提交字幕硬压</span>
+              </button>
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

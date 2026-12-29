@@ -1,23 +1,25 @@
+import * as React from "react";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { diagnoseJobFailure, type DiagnosisActionKind } from "@/lib/errorDiagnosis";
 import type { JobProgress, LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
-export function StageProgressPanel({
+export const StageProgressPanel = React.memo(function StageProgressPanel({
   progress,
   jobStatus,
   jobError,
   logLines,
+  flat = false,
 }: {
   progress?: JobProgress;
   jobStatus?: string;
   jobError?: string | null;
   logLines?: LogLine[];
+  flat?: boolean;
 }) {
-  const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
+  const navigateSettingsSection = useWorkbenchStore((s) => s.navigateSettingsSection);
   const pickWorkspaceDir = useWorkbenchStore((s) => s.pickWorkspaceDir);
 
   const isRunning = jobStatus === "running" || jobStatus === "stopping";
@@ -35,11 +37,11 @@ export function StageProgressPanel({
     switch (actionId) {
       case "open_download_cookies":
       case "open_download_proxy":
-        openSettingsSection("download");
+        navigateSettingsSection("download");
         break;
       case "open_env_tools":
       case "open_env_api":
-        openSettingsSection("env");
+        navigateSettingsSection("env");
         break;
       case "pick_workspace":
         void pickWorkspaceDir();
@@ -50,15 +52,26 @@ export function StageProgressPanel({
   return (
     <div
       className={cn(
-        "rounded-xl border bg-canvas/80 p-3.5 flex flex-col gap-2.5 transition-colors",
-        isRunning ? "border-accent/35" : isFail ? "border-danger/35" : "border-line"
+        "relative flex flex-col gap-2 transition-colors shrink-0",
+        flat
+          ? "border-b border-line bg-canvas/35 px-4 py-2.5"
+          : cn(
+              "rounded-xl border bg-canvas/75 p-3.5 shadow-[inset_0_1px_0_var(--glass-rim-soft)]",
+              isRunning ? "border-accent/35" : isFail ? "border-danger/35" : "border-line"
+            )
       )}
     >
-      <div className="flex items-center gap-2 text-[13px]">
+      <div className="flex items-center gap-2 text-[12.5px]">
         <span
           className={cn(
             "size-2 rounded-full shrink-0",
-            isDone ? "bg-ok" : isFail ? "bg-danger" : isRunning ? "bg-accent animate-pulse" : "bg-ink-subtle"
+            isDone
+              ? "bg-ok shadow-[0_0_6px_rgba(34,197,94,0.45)]"
+              : isFail
+                ? "bg-danger shadow-[0_0_6px_rgba(248,113,113,0.45)]"
+                : isRunning
+                  ? "bg-accent animate-pulse shadow-[0_0_8px_var(--accent-glow)]"
+                  : "bg-ink-subtle"
           )}
         />
         <span className={cn("font-semibold shrink-0", isFail ? "text-danger" : "text-ink")}>
@@ -76,16 +89,16 @@ export function StageProgressPanel({
         {hasProgress ? (
           <>
             {isRunning && progress?.current_elapsed_label ? (
-              <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums shrink-0">
+              <span className="rounded-full bg-subtle px-2 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums shrink-0">
                 已用时 {progress.current_elapsed_label}
               </span>
             ) : null}
-            <span className="font-mono text-xs text-ink-muted tabular-nums shrink-0">
-              {progress?.completed_stages || 0}/{progress?.total_stages || 0} 环节
+            <span className="font-mono text-[11.5px] text-ink-muted tabular-nums shrink-0">
+              {progress?.completed_stages || 0}/{progress?.total_stages || 0}
             </span>
             <span
               className={cn(
-                "font-mono text-[13px] font-bold tabular-nums shrink-0",
+                "font-mono text-[12.5px] font-bold tabular-nums shrink-0",
                 isDone ? "text-ok" : isFail ? "text-danger" : "text-accent"
               )}
             >
@@ -96,7 +109,7 @@ export function StageProgressPanel({
       </div>
 
       {isFail && failureDetail ? (
-        <div className="rounded-lg border border-danger/25 bg-danger-soft/40 px-3 py-2 font-mono text-xs text-danger break-words whitespace-pre-wrap leading-relaxed">
+        <div className="rounded-xl border border-danger/25 bg-danger-soft/45 px-3 py-2 font-mono text-xs text-danger break-words whitespace-pre-wrap leading-relaxed">
           {failureDetail}
         </div>
       ) : null}
@@ -104,7 +117,7 @@ export function StageProgressPanel({
       {diagnosis ? (
         <div
           data-failure-diagnosis={diagnosis.category}
-          className="rounded-xl border border-warn/40 bg-warn-soft/55 px-3.5 py-3 flex flex-col gap-2"
+          className="rounded-xl border border-warn/35 bg-warn-soft/55 px-3.5 py-3 flex flex-col gap-2"
         >
           <div className="flex items-start gap-2">
             <AlertTriangle className="size-4 text-warn shrink-0 mt-0.5" />
@@ -129,20 +142,8 @@ export function StageProgressPanel({
         </div>
       ) : null}
 
-      {hasProgress ? (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-300 ease-out",
-              isDone ? "bg-ok" : isFail ? "bg-danger" : "bg-accent"
-            )}
-            style={{ width: `${Math.max(isRunning ? 4 : 0, pct)}%` }}
-          />
-        </div>
-      ) : null}
-
       {progress?.stages && progress.stages.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {progress.stages.map((st) => {
             const done = st.status === "done";
             const running = st.status === "running";
@@ -161,43 +162,71 @@ export function StageProgressPanel({
                     : "";
 
             return (
-              <Tooltip key={st.key} delayDuration={200}>
-                <TooltipTrigger asChild>
-                  <div
+              <div
+                key={st.key}
+                title={st.detail || undefined}
+                className={cn(
+                  "inline-flex items-center gap-1.5 text-[11.5px] transition-colors",
+                  flat
+                    ? cn(
+                        running
+                          ? "rounded-full bg-accent-soft px-2 py-0.5 text-accent-ink font-semibold"
+                          : done
+                            ? "text-ok font-medium"
+                            : failed
+                              ? "rounded-full bg-danger-soft px-2 py-0.5 text-danger font-semibold"
+                              : "text-ink-subtle"
+                      )
+                    : cn(
+                        "h-7 rounded-full border px-2.5 font-medium shadow-[inset_0_1px_0_var(--glass-rim-soft)]",
+                        running
+                          ? "border-accent/45 bg-accent-soft text-accent-ink font-semibold"
+                          : done
+                            ? "border-ok/30 bg-ok-soft text-ok"
+                            : failed
+                              ? "border-danger/40 bg-danger-soft text-danger"
+                              : "border-line bg-surface/80 text-ink-muted"
+                      ),
+                  skipped ? "opacity-50" : ""
+                )}
+              >
+                {done ? (
+                  <Check className="size-3 shrink-0" />
+                ) : failed ? (
+                  <X className="size-3 shrink-0" />
+                ) : (
+                  <span
                     className={cn(
-                      "relative inline-flex h-7.5 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                      running
-                        ? "border-accent/45 bg-accent-soft text-accent-ink font-semibold"
-                        : done
-                          ? "border-ok/30 bg-ok-soft text-ok"
-                          : failed
-                            ? "border-danger/40 bg-danger-soft text-danger"
-                            : "border-line bg-surface text-ink-muted",
-                      skipped ? "opacity-60" : ""
+                      "size-1.5 rounded-full shrink-0",
+                      running ? "bg-accent animate-pulse" : "bg-ink-subtle/45"
                     )}
-                  >
-                    {done ? (
-                      <Check className="size-3" />
-                    ) : failed ? (
-                      <X className="size-3" />
-                    ) : (
-                      <span
-                        className={cn(
-                          "size-1.5 rounded-full",
-                          running ? "bg-accent animate-pulse" : "bg-ink-subtle/50"
-                        )}
-                      />
-                    )}
-                    <span>{st.label}</span>
-                    {meta ? <span className="font-mono text-[11px] opacity-85 tabular-nums">{meta}</span> : null}
-                  </div>
-                </TooltipTrigger>
-                {st.detail ? <TooltipContent>{st.detail}</TooltipContent> : null}
-              </Tooltip>
+                  />
+                )}
+                <span>{st.label}</span>
+                {meta ? <span className="font-mono text-[10.5px] opacity-80 tabular-nums">{meta}</span> : null}
+              </div>
             );
           })}
         </div>
       ) : null}
+
+      {hasProgress ? (
+        <div
+          className={cn(
+            "overflow-hidden bg-subtle",
+            flat ? "absolute inset-x-0 bottom-0 h-[2px]" : "h-1.5 w-full rounded-full"
+          )}
+        >
+          <div
+            className={cn(
+              "h-full transition-[width] duration-300 ease-out",
+              flat ? "" : "rounded-full",
+              isDone ? "bg-ok" : isFail ? "bg-danger" : "bg-accent shadow-[0_0_8px_var(--accent-glow)]"
+            )}
+            style={{ width: `${Math.max(isRunning ? 4 : 0, pct)}%` }}
+          />
+        </div>
+      ) : null}
     </div>
   );
-}
+});

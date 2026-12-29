@@ -107,9 +107,11 @@ export interface PlatformBridge {
   onNativeFileDrop?(cb: (evt: NativeFileDropEvent) => void): () => void;
   windowControl(action: "minimize" | "maximize" | "close" | "force-quit" | "isMaximized"): Promise<boolean | void>;
   onWindowMaximizedChange(cb: (maximized: boolean) => void): () => void;
+  onWindowFocusChange?(cb: (focused: boolean) => void): () => void;
   onCloseRequested(cb: () => void): () => void;
   setZoomFactor(factor: number): Promise<void>;
   setMinimizeToTray(enabled: boolean): Promise<void>;
+  setWindowTheme?(dark: boolean): Promise<void>;
   setTaskbarProgress(state: "none" | "indeterminate" | "normal" | "error", value?: number): Promise<void>;
   scanWorkspaceProjects?(workspaceDir: string, onlyStandard?: boolean): Promise<NativeProjectScanResult>;
   keychainStatus?(): Promise<KeychainStatus>;
@@ -283,6 +285,23 @@ function createTauriBridge(): PlatformBridge {
       };
     },
 
+    onWindowFocusChange(cb: (focused: boolean) => void): () => void {
+      const win = getCurrentWindow();
+      let unlisten: (() => void) | null = null;
+      let disposed = false;
+      void win
+        .onFocusChanged(({ payload }) => cb(Boolean(payload)))
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+      return () => {
+        disposed = true;
+        unlisten?.();
+      };
+    },
+
     onCloseRequested(cb: () => void): () => void {
       let unlisten: (() => void) | null = null;
       let disposed = false;
@@ -304,6 +323,14 @@ function createTauriBridge(): PlatformBridge {
 
     async setMinimizeToTray(enabled: boolean): Promise<void> {
       await invoke("set_minimize_to_tray", { enabled });
+    },
+
+    async setWindowTheme(dark: boolean): Promise<void> {
+      try {
+        await invoke("set_window_background", { dark });
+      } catch {
+        // Ignore on older host builds lacking set_window_background
+      }
     },
 
     async setTaskbarProgress(state, value): Promise<void> {
@@ -357,7 +384,7 @@ const webFallbackBridge: PlatformBridge = {
       params.get("token") ||
       (import.meta.env.VITE_API_TOKEN as string | undefined) ||
       "";
-    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "5.0.0-web" };
+    return { baseUrl: baseUrl.replace(/\/+$/, ""), token, version: "6.0.0-web" };
   },
   async pickDirectory(): Promise<string | null> {
     return null;
@@ -384,6 +411,16 @@ const webFallbackBridge: PlatformBridge = {
   onWindowMaximizedChange(): () => void {
     return () => {};
   },
+  onWindowFocusChange(cb: (focused: boolean) => void): () => void {
+    const onFocus = () => cb(true);
+    const onBlur = () => cb(false);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  },
   onCloseRequested(): () => void {
     return () => {};
   },
@@ -391,6 +428,7 @@ const webFallbackBridge: PlatformBridge = {
     document.documentElement.style.zoom = String(Math.max(0.75, Math.min(1.5, factor)));
   },
   async setMinimizeToTray(): Promise<void> {},
+  async setWindowTheme(): Promise<void> {},
   async setTaskbarProgress(): Promise<void> {},
   async keychainStatus(): Promise<KeychainStatus> {
     return { available: false, backendLabel: "Browser Mode (Unavailable)", platform: "web" };

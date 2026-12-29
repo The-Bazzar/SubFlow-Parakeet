@@ -25,9 +25,11 @@ export interface DesktopSettings {
   project_dir: string;
   theme: "auto" | "light" | "dark";
   accent_preset: string;
+  surface_material?: "liquid" | "frosted" | "solid";
   ui_font: string;
   mono_font: string;
   ui_zoom: number;
+  nav_expanded?: boolean;
   minimize_to_tray: boolean;
   auto_scroll_logs: boolean;
   aegisub_path?: string;

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifacts import read_json_object
+from ..model_pricing import estimate_usage_cost_usd, lookup_model_rate
 
 SCHEMA_VERSION = 1
 
@@ -345,7 +346,7 @@ class JobStore:
 
         with self._lock:
             existing_rows = self._conn.execute(
-                "SELECT DISTINCT job_id FROM job_metrics WHERE metric_name = 'llm_usage'"
+                "SELECT DISTINCT job_id FROM job_metrics WHERE metric_name IN ('llm_usage', 'backfill_checked')"
             ).fetchall()
             already_populated = {str(r["job_id"]) for r in existing_rows}
 
@@ -355,13 +356,18 @@ class JobStore:
             if not job_id or job_id in already_populated:
                 continue
             log_path = Path(str(job.get("log_file") or ""))
+            ts = str(job.get("finished_at") or job.get("created_at") or "")
             if not log_path.is_file():
+                with self._lock, self._conn:
+                    self._insert_metric_unlocked(job_id, {"ts": ts, "stage": ""}, {"metric": "backfill_checked"})
                 continue
             try:
                 text = log_path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             if "[Done]" not in text or "tokens=" not in text:
+                with self._lock, self._conn:
+                    self._insert_metric_unlocked(job_id, {"ts": ts, "stage": ""}, {"metric": "backfill_checked"})
                 continue
 
             provider = ""
@@ -415,8 +421,9 @@ class JobStore:
                     think_tokens = 0
 
             if not records:
+                with self._lock, self._conn:
+                    self._insert_metric_unlocked(job_id, {"ts": ts, "stage": ""}, {"metric": "backfill_checked"})
                 continue
-            ts = str(job.get("finished_at") or job.get("created_at") or "")
             with self._lock, self._conn:
                 for rec in records:
                     self._insert_metric_unlocked(job_id, {"ts": ts, "stage": "harness"}, rec)
@@ -452,6 +459,10 @@ class JobStore:
         thinking_tokens = 0
         total_latency_ms = 0.0
         latency_samples = 0
+        estimated_cost_total = 0.0
+        has_estimated_cost = False
+        cache_savings_total = 0.0
+        has_cache_savings = False
         models_used: set[str] = set()
         by_stage: dict[str, dict[str, Any]] = {}
 
@@ -474,6 +485,21 @@ class JobStore:
                 model = str(row["model"] or "").strip()
                 if model:
                     models_used.add(model)
+                    eff_prompt = p if (p > 0 or c > 0) else t
+                    cost = estimate_usage_cost_usd(
+                        model,
+                        prompt_tokens=eff_prompt,
+                        completion_tokens=c,
+                        cache_read_tokens=cr,
+                    )
+                    if cost is not None:
+                        estimated_cost_total += cost
+                        has_estimated_cost = True
+                    rate = lookup_model_rate(model)
+                    if rate is not None and cr > 0 and rate.input_per_m > rate.cache_read_per_m:
+                        eff_cached = min(eff_prompt, cr) if eff_prompt > 0 else cr
+                        cache_savings_total += (eff_cached * (rate.input_per_m - rate.cache_read_per_m)) / 1_000_000.0
+                        has_cache_savings = True
                 st = str(row["stage"] or "other")
                 bucket = by_stage.setdefault(
                     st,
@@ -501,6 +527,8 @@ class JobStore:
             "thinking_tokens": thinking_tokens,
             "avg_latency_ms": round(total_latency_ms / latency_samples, 1) if latency_samples else 0.0,
             "total_latency_ms": round(total_latency_ms, 1),
+            "estimated_cost_usd": round(estimated_cost_total, 4) if has_estimated_cost else None,
+            "cache_savings_usd": round(cache_savings_total, 4) if has_cache_savings else None,
             "models": sorted(models_used),
             "llm_by_stage": by_stage,
             "stage_durations_sec": stage_durations,
@@ -526,6 +554,10 @@ class JobStore:
             thinking_tokens = 0
             total_latency_ms = 0.0
             latency_samples = 0
+            estimated_cost_total = 0.0
+            has_estimated_cost = False
+            cache_savings_total = 0.0
+            has_cache_savings = False
             models_used: set[str] = set()
             stage_totals: dict[str, list[float]] = {}
 
@@ -541,9 +573,12 @@ class JobStore:
                 ).fetchall()
                 for row in m_rows:
                     llm_calls += 1
-                    prompt_tokens += int(row["prompt_tokens"] or 0)
-                    completion_tokens += int(row["completion_tokens"] or 0)
-                    total_tokens += int(row["total_tokens"] or 0)
+                    p = int(row["prompt_tokens"] or 0)
+                    c = int(row["completion_tokens"] or 0)
+                    t = int(row["total_tokens"] or (p + c))
+                    prompt_tokens += p
+                    completion_tokens += c
+                    total_tokens += t
                     lat = float(row["latency_ms"] or 0.0)
                     cr, th = _parse_metric_extras(row["data_json"])
                     cache_read_tokens += cr
@@ -554,6 +589,21 @@ class JobStore:
                     model = str(row["model"] or "").strip()
                     if model:
                         models_used.add(model)
+                        eff_prompt = p if (p > 0 or c > 0) else t
+                        cost = estimate_usage_cost_usd(
+                            model,
+                            prompt_tokens=eff_prompt,
+                            completion_tokens=c,
+                            cache_read_tokens=cr,
+                        )
+                        if cost is not None:
+                            estimated_cost_total += cost
+                            has_estimated_cost = True
+                        rate = lookup_model_rate(model)
+                        if rate is not None and cr > 0 and rate.input_per_m > rate.cache_read_per_m:
+                            eff_cached = min(eff_prompt, cr) if eff_prompt > 0 else cr
+                            cache_savings_total += (eff_cached * (rate.input_per_m - rate.cache_read_per_m)) / 1_000_000.0
+                            has_cache_savings = True
 
                 s_rows = self._conn.execute(
                     f"""
@@ -590,6 +640,8 @@ class JobStore:
             "cache_read_tokens": cache_read_tokens,
             "thinking_tokens": thinking_tokens,
             "avg_latency_ms": round(total_latency_ms / latency_samples, 1) if latency_samples else 0.0,
+            "estimated_cost_usd": round(estimated_cost_total, 4) if has_estimated_cost else None,
+            "cache_savings_usd": round(cache_savings_total, 4) if has_cache_savings else None,
             "models": sorted(models_used),
             "avg_stage_durations_sec": avg_stage_durations,
         }

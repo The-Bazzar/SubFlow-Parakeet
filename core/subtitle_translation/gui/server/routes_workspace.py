@@ -122,10 +122,14 @@ def export_subtitles(payload: ExportSubtitlePayload, request: Request) -> dict[s
             want_file=True,
             allowed_exts=_JSON_EXTS,
         )
+        from ...config import ProjectConfig
+
+        cfg = ProjectConfig.load(st.project_dir, st.workspace_dir)
         return subtitle_exporter.export_subtitle_format(
             scoped,
             payload.format,
             bilingual=payload.bilingual,
+            env=cfg.values,
         )
     except PermissionError as exc:
         logger.warning("Blocked out-of-scope subtitle export: %s", exc)

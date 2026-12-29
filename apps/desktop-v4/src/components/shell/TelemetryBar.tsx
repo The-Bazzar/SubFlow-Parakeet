@@ -1,23 +1,24 @@
-import { HelpCircle, Minus, Plus } from "lucide-react";
+import * as React from "react";
+import { FolderOpen, HelpCircle, Minus, Plus } from "lucide-react";
 import { getPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 function dotTone(ok?: boolean, warn?: boolean): string {
-  if (ok) return "bg-ok";
-  if (warn) return "bg-warn";
-  return "bg-ink-subtle/60";
+  if (ok) return "bg-ok shadow-[0_0_6px_rgba(34,197,94,0.45)]";
+  if (warn) return "bg-warn shadow-[0_0_6px_rgba(251,191,36,0.45)]";
+  return "bg-ink-subtle/55";
 }
 
-export function TelemetryBar() {
+export const TelemetryBar = React.memo(function TelemetryBar() {
   const health = useWorkbenchStore((s) => s.health);
   const healthLoading = useWorkbenchStore((s) => s.healthLoading);
   const harnessAccounts = useWorkbenchStore((s) => s.harnessAccounts);
   const jobs = useWorkbenchStore((s) => s.jobs);
   const jobProgress = useWorkbenchStore((s) => s.jobProgress);
   const settings = useWorkbenchStore((s) => s.settings);
-  const openSettingsSection = useWorkbenchStore((s) => s.openSettingsSection);
-  const setTab = useWorkbenchStore((s) => s.setTab);
+  const navigateSettingsSection = useWorkbenchStore((s) => s.navigateSettingsSection);
+  const navigateTab = useWorkbenchStore((s) => s.navigateTab);
   const setShortcutsOpen = useWorkbenchStore((s) => s.setShortcutsOpen);
   const zoomIn = useWorkbenchStore((s) => s.zoomIn);
   const zoomOut = useWorkbenchStore((s) => s.zoomOut);
@@ -25,6 +26,7 @@ export function TelemetryBar() {
 
   const runningJob = jobs.find((j) => j.status === "running" || j.status === "stopping");
   const runningProg = runningJob ? jobProgress[runningJob.id] : undefined;
+  const runningPct = Math.max(0, Math.min(100, Number(runningProg?.overall_percent || 0)));
 
   const pkProbing = Boolean(health?.parakeet?.probing) || (healthLoading && !health?.parakeet);
   const pkOk = Boolean(health?.parakeet?.ok);
@@ -65,8 +67,8 @@ export function TelemetryBar() {
       ok: pkOk,
       warn: !pkOk,
       title: pkOk
-        ? "本地语音识别（ASR）已就绪：负责将视频人声转为带时间轴的逐词文本，点击查看详情"
-        : "语音识别（ASR）未就绪：点击前往「设置 → 环境与更新」一键安装 Parakeet",
+        ? "本地语音识别（ASR）已就绪：点击查看详情"
+        : "语音识别（ASR）未就绪：点击前往「设置 → 环境与更新」一键安装",
     },
     {
       key: "mfa",
@@ -74,8 +76,8 @@ export function TelemetryBar() {
       ok: mfaOk,
       warn: !mfaOk && Boolean(health?.mfa?.enabled),
       title: mfaOk
-        ? "MFA 英文声学对轴已就绪：让英文字幕起止时间更贴合口型与音节，点击查看详情"
-        : "MFA 声学对轴（可选）：用于英文逐词精准卡轴，点击查看状态或安装",
+        ? "MFA 英文声学对轴已就绪：点击查看详情"
+        : "MFA 声学对轴（可选）：用于英文逐词精准卡轴",
     },
     {
       key: "harness",
@@ -100,47 +102,56 @@ export function TelemetryBar() {
       ok: gpuOk,
       warn: false,
       title: health?.gpu?.hevc_nvenc
-        ? "NVIDIA 显卡硬件加速（NVENC）已就绪：语音识别与字幕压制均支持 GPU 加速"
+        ? "NVIDIA 显卡硬件加速（NVENC）已就绪"
         : gpuOk
           ? "GPU 加速已就绪，点击查看硬件状态"
-          : "当前为 CPU 模式（纯 CPU 也可流畅使用 Parakeet 轻量模式），点击查看硬件状态",
+          : "当前为 CPU 模式，点击查看硬件状态",
     },
   ];
 
   return (
-    <footer className="flex h-7 shrink-0 items-center justify-between border-t border-line bg-chrome px-3 text-[11.5px] text-ink-muted select-none">
-      {/* Left: Hardware & Engine Telemetry Dots */}
-      <div className="flex items-center gap-3 overflow-hidden">
+    <footer className="sf-window-dim flex h-8 shrink-0 items-center justify-between px-2 text-[11.5px] text-ink-muted select-none">
+      {/* Left: Hardware & Engine Status Capsules */}
+      <div className="flex items-center gap-1.5 overflow-hidden">
         {chips.map((c) => (
           <button
             key={c.key}
             type="button"
             title={c.title}
-            onClick={() => openSettingsSection("env")}
-            className="inline-flex items-center gap-1.5 hover:text-accent-ink transition-colors cursor-pointer whitespace-nowrap"
+            onClick={() => navigateSettingsSection("env")}
+            className="inline-flex h-5.5 items-center gap-1.5 rounded-full px-2 hover:bg-subtle hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
           >
-            <span className={cn("size-1.5 rounded-full", dotTone(c.ok, c.warn))} />
+            <span className={cn("size-1.5 rounded-full shrink-0", dotTone(c.ok, c.warn))} />
             <span>{c.label}</span>
           </button>
         ))}
       </div>
 
-      {/* Right: Active Job + Workspace + Shortcuts + Inline Zoom */}
-      <div className="flex items-center gap-2.5">
+      {/* Right: Active Job Progress Pill + Explorer Shortcut + Shortcuts + Optical Zoom */}
+      <div className="flex items-center gap-2">
         <button
           type="button"
-          onClick={() => setTab("deck")}
+          onClick={() => navigateTab("deck")}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors cursor-pointer max-w-[220px] truncate",
-            runningJob ? "bg-accent-soft text-accent-ink font-medium" : "hover:bg-subtle hover:text-ink"
+            "relative inline-flex h-5.5 items-center gap-1.5 overflow-hidden rounded-full px-2.5 transition-colors cursor-pointer max-w-[230px] truncate",
+            runningJob
+              ? "border border-accent/25 bg-accent-soft text-accent-ink font-medium"
+              : "hover:bg-subtle hover:text-ink"
           )}
         >
+          {runningJob && runningPct > 0 ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 bg-accent/15 transition-[width] duration-300"
+              style={{ width: `${runningPct}%` }}
+            />
+          ) : null}
           {runningJob ? (
             <>
-              <span className="size-1.5 rounded-full bg-accent animate-pulse shrink-0" />
-              <span className="truncate">
-                {runningProg?.current_label || runningJob.command}{" "}
-                {runningProg?.overall_percent ? `${runningProg.overall_percent}%` : ""}
+              <span className="relative z-10 size-1.5 rounded-full bg-accent animate-pulse shrink-0" />
+              <span className="relative z-10 truncate tabular-nums">
+                {runningProg?.current_label || runningJob.command}
+                {runningPct > 0 ? ` · ${runningPct}%` : ""}
               </span>
             </>
           ) : (
@@ -148,31 +159,31 @@ export function TelemetryBar() {
           )}
         </button>
 
-        <span className="hidden lg:inline-block h-3 w-px bg-line-strong" />
+        {settings?.workspace_dir ? (
+          <button
+            type="button"
+            onClick={() => void getPlatform().openInExplorer(settings.workspace_dir)}
+            title={`在资源管理器打开工作区：${settings.workspace_dir}`}
+            className="hidden lg:inline-flex size-5.5 items-center justify-center rounded-md hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
+          >
+            <FolderOpen className="size-3.5" />
+          </button>
+        ) : null}
 
-        <button
-          type="button"
-          onClick={() => settings?.workspace_dir && void getPlatform().openInExplorer(settings.workspace_dir)}
-          title={settings?.workspace_dir}
-          className="hidden lg:inline-block max-w-[180px] truncate hover:text-accent-ink transition-colors cursor-pointer"
-        >
-          工作区：{settings?.workspace_dir || "-"}
-        </button>
-
-        <span className="h-3 w-px bg-line-strong" />
+        <span className="h-3 w-px bg-line-strong/80" />
 
         <button
           type="button"
           onClick={() => setShortcutsOpen(true)}
           title="快捷键一览 (Ctrl+/)"
-          className="inline-flex size-5 items-center justify-center rounded hover:bg-subtle hover:text-ink cursor-pointer"
+          className="inline-flex size-5.5 items-center justify-center rounded-md hover:bg-subtle hover:text-ink transition-colors cursor-pointer"
         >
           <HelpCircle className="size-3.5" />
         </button>
 
         <div
           className={cn(
-            "inline-flex items-center rounded-md border px-0.5 py-0 font-mono text-[11px] tabular-nums",
+            "inline-flex h-5.5 items-center rounded-full border px-0.5 font-mono text-[11px] tabular-nums transition-colors",
             zoomPct !== 100
               ? "border-accent/35 bg-accent-soft text-accent-ink"
               : "border-transparent hover:border-line hover:bg-subtle"
@@ -181,16 +192,16 @@ export function TelemetryBar() {
           <button
             type="button"
             onClick={() => void zoomOut()}
-            disabled={zoomPct <= 75}
+            disabled={zoomPct <= 80}
             title="缩小 (Ctrl+-)"
-            className="inline-flex size-4.5 items-center justify-center rounded hover:bg-hover disabled:opacity-35 cursor-pointer"
+            className="inline-flex size-4.5 items-center justify-center rounded-full hover:bg-hover disabled:opacity-35 cursor-pointer"
           >
             <Minus className="size-2.5" />
           </button>
           <button
             type="button"
-            onClick={() => (zoomPct !== 100 ? void resetZoom() : openSettingsSection("appearance"))}
-            title={zoomPct !== 100 ? "点击恢复 100% (Ctrl+0)" : "打开缩放与外观设置"}
+            onClick={() => (zoomPct !== 100 ? void resetZoom() : navigateSettingsSection("appearance"))}
+            title={zoomPct !== 100 ? "点击恢复 100% (Ctrl+0)" : "打开外观与缩放设置"}
             className="px-1.5 leading-none cursor-pointer"
           >
             {zoomPct}%
@@ -200,7 +211,7 @@ export function TelemetryBar() {
             onClick={() => void zoomIn()}
             disabled={zoomPct >= 150}
             title="放大 (Ctrl+=)"
-            className="inline-flex size-4.5 items-center justify-center rounded hover:bg-hover disabled:opacity-35 cursor-pointer"
+            className="inline-flex size-4.5 items-center justify-center rounded-full hover:bg-hover disabled:opacity-35 cursor-pointer"
           >
             <Plus className="size-2.5" />
           </button>
@@ -208,4 +219,4 @@ export function TelemetryBar() {
       </div>
     </footer>
   );
-}
+});

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ...events import emit_stage_progress
 from ...project_logging import log
 from ..audio import crop_wav_window, plan_audio_windows, plan_vad_rms_windows, read_wav_metadata
 from ..normalize import aggregate_subword_tokens_to_words, normalize_source_results_to_transcript
@@ -260,9 +261,16 @@ class ParakeetBackend:
             )
         results: list[SourceResult] = []
         if windows:
+            total_windows = len(windows)
             with tempfile.TemporaryDirectory(prefix="parakeet-win-") as tmp_dir:
                 tmp_root = Path(tmp_dir)
-                for window in windows:
+                for idx, window in enumerate(windows, start=1):
+                    pct = 15 + int(round((idx - 1) / max(1, total_windows) * 78))
+                    emit_stage_progress(
+                        "whisper",
+                        pct,
+                        detail=f"Parakeet 识别分段 {idx}/{total_windows}…",
+                    )
                     clip_path = crop_wav_window(
                         wav_path,
                         tmp_root / f"{window.input_id}.wav",
@@ -279,6 +287,7 @@ class ParakeetBackend:
                             runtime_version=self._runtime_version,
                         )
                     )
+                emit_stage_progress("whisper", 95, detail=f"Parakeet 识别完成 ({total_windows} 段)")
         transcript = normalize_source_results_to_transcript(
             results,
             language=language,

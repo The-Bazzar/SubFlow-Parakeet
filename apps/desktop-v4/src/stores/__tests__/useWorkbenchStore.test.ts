@@ -176,6 +176,7 @@ describe("useWorkbenchStore", () => {
       },
     });
     mockApi.getJobLogs.mockResolvedValue({
+      total: 2400,
       lines: [
         { index: 1, raw: "old", text: "old", timestamp: "10:00:01", level: "INFO", stage: "run", message: "old" },
         { index: 2, raw: "snapshot-2", text: "snapshot-2", timestamp: "10:00:02", level: "INFO", stage: "run", message: "snapshot-2" },
@@ -186,6 +187,7 @@ describe("useWorkbenchStore", () => {
     const merged = useWorkbenchStore.getState().logsByJob["job-1"];
     expect(merged.map((l) => l.index)).toEqual([1, 2, 3]);
     expect(merged[2].message).toBe("live-newest");
+    expect(useWorkbenchStore.getState().logTotalsByJob["job-1"]).toBe(2400);
   });
 
   it("prunes stale job logs and updates selectedJobId on refreshJobs", async () => {
@@ -207,5 +209,49 @@ describe("useWorkbenchStore", () => {
     expect(state.selectedJobId).toBe("job-alive");
     expect(state.logsByJob["deleted-job"]).toBeUndefined();
     expect(state.logsByJob["job-alive"]).toHaveLength(1);
+  });
+
+  it("guards cross-tab and settings-section navigation when settingsDirty is true and resets cleanly on discard", () => {
+    useWorkbenchStore.setState({
+      activeTab: "settings",
+      settingsSection: "common",
+      settingsDirty: true,
+      settingsResetNonce: 0,
+      unsavedGuard: null,
+    });
+
+    // Attempting to leave settings via navigateTab must open unsavedGuard instead of leaking dirty state
+    useWorkbenchStore.getState().navigateTab("deck");
+    expect(useWorkbenchStore.getState().activeTab).toBe("settings");
+    expect(useWorkbenchStore.getState().unsavedGuard).not.toBeNull();
+
+    // Discarding increments settingsResetNonce, clears settingsDirty, and completes navigation
+    useWorkbenchStore.getState().unsavedGuard?.onDiscard();
+    expect(useWorkbenchStore.getState().activeTab).toBe("deck");
+    expect(useWorkbenchStore.getState().settingsDirty).toBe(false);
+    expect(useWorkbenchStore.getState().settingsResetNonce).toBe(1);
+
+    // Same guard protects switching settings sub-sections via CommandPalette / TelemetryBar
+    useWorkbenchStore.setState({
+      activeTab: "settings",
+      settingsSection: "common",
+      settingsDirty: true,
+      unsavedGuard: null,
+    });
+    useWorkbenchStore.getState().navigateSettingsSection("appearance");
+    expect(useWorkbenchStore.getState().settingsSection).toBe("common");
+    expect(useWorkbenchStore.getState().unsavedGuard).not.toBeNull();
+    useWorkbenchStore.getState().unsavedGuard?.onDiscard();
+    expect(useWorkbenchStore.getState().settingsSection).toBe("appearance");
+    expect(useWorkbenchStore.getState().settingsDirty).toBe(false);
+    expect(useWorkbenchStore.getState().settingsResetNonce).toBe(2);
+  });
+
+  it("persists navExpanded toggle without throwing when api resolves", () => {
+    mockApi.updateSettings.mockResolvedValue(makeSettings({ nav_expanded: false }));
+    useWorkbenchStore.setState({ navExpanded: true });
+    useWorkbenchStore.getState().toggleNavExpanded();
+    expect(useWorkbenchStore.getState().navExpanded).toBe(false);
+    expect(mockApi.updateSettings).toHaveBeenCalledWith({ nav_expanded: false });
   });
 });

@@ -403,12 +403,18 @@ class ServerState:
                 self.settings.theme = normalize_theme_mode(str(patch["theme"]))
             if "accent_preset" in patch:
                 self.settings.accent_preset = str(patch["accent_preset"] or "google_blue")
+            if "surface_material" in patch:
+                mat = str(patch["surface_material"] or "liquid").strip().lower()
+                if mat in {"liquid", "frosted", "solid"}:
+                    self.settings.surface_material = mat
             if "ui_font" in patch:
                 self.settings.ui_font = str(patch["ui_font"] or "auto")
             if "mono_font" in patch:
                 self.settings.mono_font = str(patch["mono_font"] or "auto")
             if "ui_zoom" in patch:
                 self.settings.ui_zoom = clamp_ui_zoom(patch["ui_zoom"], self.settings.ui_zoom)
+            if "nav_expanded" in patch:
+                self.settings.nav_expanded = bool(patch["nav_expanded"])
             if "minimize_to_tray" in patch:
                 self.settings.minimize_to_tray = bool(patch["minimize_to_tray"])
             if "auto_scroll_logs" in patch:

@@ -180,47 +180,51 @@ export function ArtifactStudio() {
       </div>
 
       {/* Main Preview / Editor / Split Body */}
-      <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-surface">
+      <div className="sf-glass-card min-h-0 flex-1 overflow-hidden rounded-2xl">
         {!selectedPath ? (
           <div className="flex h-full items-center justify-center text-xs text-ink-subtle">
             当前项目未找到词表或附属文件
           </div>
-        ) : mode === "preview" ? (
-          <EditorialPreview
-            filename={filename}
-            content={draft}
-            onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
-          />
-        ) : mode === "edit" ? (
-          <React.Suspense
-            fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
-          >
-            <CodeMirrorEditor
-              value={draft}
-              onChange={setDraft}
-              language={lang}
-              readOnly={!artifactDoc?.writable}
-              className="border-0 rounded-none"
-            />
-          </React.Suspense>
         ) : (
-          <div className="grid h-full grid-cols-1 grid-rows-2 @[760px]:grid-rows-1 @[760px]:grid-cols-2 divide-y @[760px]:divide-y-0 @[760px]:divide-x divide-line overflow-hidden">
-            <React.Suspense
-              fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
-            >
-              <CodeMirrorEditor
-                value={draft}
-                onChange={setDraft}
-                language={lang}
-                readOnly={!artifactDoc?.writable}
-                className="border-0 rounded-none"
+          <div key={mode} className="sf-tab-enter h-full w-full">
+            {mode === "preview" ? (
+              <EditorialPreview
+                filename={filename}
+                content={draft}
+                onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
               />
-            </React.Suspense>
-            <EditorialPreview
-              filename={filename}
-              content={draft}
-              onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
-            />
+            ) : mode === "edit" ? (
+              <React.Suspense
+                fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
+              >
+                <CodeMirrorEditor
+                  value={draft}
+                  onChange={setDraft}
+                  language={lang}
+                  readOnly={!artifactDoc?.writable}
+                  className="border-0 rounded-none"
+                />
+              </React.Suspense>
+            ) : (
+              <div className="grid h-full grid-cols-1 grid-rows-2 @[760px]:grid-rows-1 @[760px]:grid-cols-2 divide-y @[760px]:divide-y-0 @[760px]:divide-x divide-line overflow-hidden">
+                <React.Suspense
+                  fallback={<div className="flex h-full items-center justify-center text-xs text-ink-subtle">正在加载编辑器...</div>}
+                >
+                  <CodeMirrorEditor
+                    value={draft}
+                    onChange={setDraft}
+                    language={lang}
+                    readOnly={!artifactDoc?.writable}
+                    className="border-0 rounded-none"
+                  />
+                </React.Suspense>
+                <EditorialPreview
+                  filename={filename}
+                  content={draft}
+                  onSeekVideo={(sec) => void seekInExternalPlayer(sec)}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

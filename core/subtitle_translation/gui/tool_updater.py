@@ -1071,6 +1071,8 @@ def update_or_install_tool(
                             extracted_ffmpeg = target_bin
                         else:
                             tmp_out.replace(target_bin)
+        except zipfile.BadZipFile as exc:
+            raise RuntimeError(f"FFmpeg 压缩包损坏，请检查网络或代理后重试：{exc}") from exc
         finally:
             zip_path.unlink(missing_ok=True)
         if not extracted_ffmpeg or not extracted_ffmpeg.is_file():
@@ -1120,6 +1122,8 @@ def update_or_install_tool(
                     raise RuntimeError("Deno 压缩包中未找到可执行文件")
                 with zf.open(member) as src, tmp_exe.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
+        except zipfile.BadZipFile as exc:
+            raise RuntimeError(f"Deno 压缩包损坏，请检查网络或代理后重试：{exc}") from exc
         finally:
             zip_path.unlink(missing_ok=True)
         if os.name != "nt":

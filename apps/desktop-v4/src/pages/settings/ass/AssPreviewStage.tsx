@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Scan } from "lucide-react";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { AssStyleState } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -262,7 +263,7 @@ export function AssPreviewStage({ styleState: cur }: Props) {
   }, [cur, bgMode, showSafeGuides, sampleZh, sampleEn, canvasWidth]);
 
   return (
-    <section className="flex flex-col overflow-hidden rounded-2xl bg-surface shadow-[var(--shadow-card)]">
+    <section className="sf-glass-card flex flex-col overflow-hidden rounded-[14px]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-semibold text-ink">成片实时监视器</span>
@@ -287,30 +288,18 @@ export function AssPreviewStage({ styleState: cur }: Props) {
             安全区
           </button>
 
-          <div className="flex items-center gap-0.5 rounded-lg bg-subtle p-0.5">
-            {(
-              [
-                { key: "cinema", label: "暗场" },
-                { key: "light", label: "亮场" },
-                { key: "split", label: "分屏" },
-                { key: "checker", label: "网格" },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                onClick={() => setBgMode(m.key)}
-                className={cn(
-                  "rounded-md px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
-                  bgMode === m.key
-                    ? "bg-surface text-ink font-semibold shadow-xs"
-                    : "text-ink-muted hover:text-ink"
-                )}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            id="ass-preview-backdrop"
+            size="sm"
+            value={bgMode}
+            onChange={(k) => setBgMode(k as BackdropMode)}
+            items={[
+              { key: "cinema", label: "暗场" },
+              { key: "light", label: "亮场" },
+              { key: "split", label: "分屏" },
+              { key: "checker", label: "网格" },
+            ]}
+          />
         </div>
       </div>
 

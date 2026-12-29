@@ -1,6 +1,6 @@
 ---
 name: subflow-parakeet
-description: Install, configure, operate, and troubleshoot SubFlow Parakeet (video subtitle automation pipeline and v5 Tauri 2 desktop workbench). Use when a user asks to set up SubFlow Parakeet, generate bilingual subtitles for YouTube/Bilibili/local videos, batch-process videos, adjust ASS styles, or diagnose ASR/MFA/yt-dlp/FFmpeg issues.
+description: Install, configure, operate, and troubleshoot SubFlow Parakeet (video subtitle automation pipeline and v6 Liquid Glass Tauri 2 desktop workbench). Use when a user asks to set up SubFlow Parakeet, generate bilingual subtitles for YouTube/Bilibili/local videos, batch-process videos, export FCPXML/CSV/ASS/SRT/VTT, adjust ASS styles, or diagnose ASR/MFA/yt-dlp/FFmpeg issues.
 ---
 
 # SubFlow Parakeet Agent Skill
@@ -46,6 +46,8 @@ Key workflow toggles in `.env`:
 | `MFA_ENABLED` | `1` for post-translation acoustic word alignment (English source), `0` for ASR word timestamps |
 | `PIPELINE_SKIP_BURN` | `1` to output `.ass` / `.srt` / `.beautified.json` only without burning hardsubs |
 | `PROOFREAD` | `1` to enable standalone post-split target proofread pass |
+| `ZH_VARIANT` | Optional OpenCC Chinese regional script conversion (`cn`, `tw`, `twp`, `hk`; empty = disabled) |
+| `SUBTITLE_SCENE_SNAP_SECONDS` | Optional display-only shot-cut snap tolerance (default `0`, disabled) |
 | `BURN_OVC` / `BURN_BACKEND` | Hardsub encoder (`hevc_nvenc`, `h264_nvenc`, `libx264`, etc.) and backend (`ffmpeg` or `mpv`) |
 | `HF_HOME` | Relocate HuggingFace ASR model cache to another drive |
 
@@ -71,7 +73,7 @@ Always run media commands from the user's chosen **output/workspace directory** 
   ```bash
   subtitle-translation proofread "<video>.beautified.json"
   ```
-- **Desktop Workbench (v5 Tauri 2)**:
+- **Desktop Workbench (v6 · Tauri 2 Liquid Glass)**:
   - Zero-Python Windows installer: run `SubFlow-Parakeet-*-x64-setup.exe` (bundles `uv.exe` and auto-provisions Python 3.13 graphically on first run).
   - Source dev launch: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
   - Build self-contained Windows EXE + NSIS installer: `.\scripts\build_v4_tauri.ps1 -BundleRuntime`.

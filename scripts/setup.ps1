@@ -373,42 +373,44 @@ if ($InstallMfa -or $Profile -eq "full") {
     }
 }
 
-# ── 检测 v4 原生桌面端并配置桌面快捷方式 ───────────────────────────────────────
-$ActiveV4Exe = $null
+# ── 检测原生桌面端并配置桌面快捷方式 ───────────────────────────────────────────
+$ActiveDesktopExe = $null
 if ($Profile -ne "headless") {
-    Write-Host ">>> 6/6 配置 v4 桌面工作台入口..." -ForegroundColor Yellow
+    Write-Host ">>> 6/6 配置桌面工作台入口..." -ForegroundColor Yellow
     $CandidateExes = @(
         $env:SUBFLOW_LAUNCHER_EXE,
+        (Join-Path $ProjectRoot "SubFlowParakeet.exe"),
+        (Join-Path $ProjectRoot "dist\SubFlowParakeet.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\SubFlow Parakeet\SubFlowParakeet.exe"),
+        (Join-Path $env:LOCALAPPDATA "SubFlow Parakeet\SubFlowParakeet.exe"),
         (Join-Path $ProjectRoot "SubFlowParakeet-v4.exe"),
-        (Join-Path $ProjectRoot "dist\SubFlowParakeet-v4.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\SubFlow Parakeet\SubFlowParakeet-v4.exe"),
-        (Join-Path $env:LOCALAPPDATA "SubFlow Parakeet\SubFlowParakeet-v4.exe")
+        (Join-Path $ProjectRoot "dist\SubFlowParakeet-v4.exe")
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
 
     foreach ($Cand in $CandidateExes) {
         if (Test-Path -LiteralPath $Cand -PathType Leaf) {
-            $ActiveV4Exe = (Resolve-Path -LiteralPath $Cand).Path
+            $ActiveDesktopExe = (Resolve-Path -LiteralPath $Cand).Path
             break
         }
     }
 
-    if ($ActiveV4Exe) {
+    if ($ActiveDesktopExe) {
         if (-not $NoShortcut) {
             $DesktopDir = [Environment]::GetFolderPath("Desktop")
             $ShortcutPath = Join-Path $DesktopDir "烤肉工作台 (Parakeet).lnk"
             $IconPath = Join-Path $ProjectRoot "assets\app.ico"
             $WshShell = New-Object -ComObject WScript.Shell
             $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-            $Shortcut.TargetPath = $ActiveV4Exe
+            $Shortcut.TargetPath = $ActiveDesktopExe
             $Shortcut.Arguments = "--project-dir `"$ProjectRoot`""
             $Shortcut.WorkingDirectory = $ProjectRoot
-            $Shortcut.IconLocation = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$ActiveV4Exe,0" }
-            $Shortcut.Description = "烤肉工作台 · SubFlow Parakeet v4"
+            $Shortcut.IconLocation = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$ActiveDesktopExe,0" }
+            $Shortcut.Description = "烤肉工作台 · SubFlow Parakeet"
             $Shortcut.Save()
-            Write-Host "  已创建桌面快捷方式: $ShortcutPath -> $ActiveV4Exe" -ForegroundColor Gray
+            Write-Host "  已创建桌面快捷方式: $ShortcutPath -> $ActiveDesktopExe" -ForegroundColor Gray
         }
     } else {
-        Write-Host "  未检测到预编译的 SubFlowParakeet-v4.exe；可从 GitHub Releases 下载安装包/便携版，或运行 .\scripts\dev_v4.ps1 启动源码开发版。" -ForegroundColor Gray
+        Write-Host "  未检测到预编译的 SubFlowParakeet.exe；可从 GitHub Releases 下载安装包/便携版，或运行 .\scripts\dev_desktop.ps1 启动源码开发版。" -ForegroundColor Gray
     }
 }
 
@@ -419,10 +421,10 @@ Write-Host ""
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host " 安装完成！启动方式：" -ForegroundColor Green
 if ($Profile -ne "headless") {
-    if ($ActiveV4Exe) {
-        Write-Host "   桌面端：双击桌面快捷方式或 $ActiveV4Exe" -ForegroundColor White
+    if ($ActiveDesktopExe) {
+        Write-Host "   桌面端：双击桌面快捷方式或 $ActiveDesktopExe" -ForegroundColor White
     } else {
-        Write-Host "   桌面端：下载 Releases 中的最新 SubFlow-Parakeet-*-x64-setup.exe / SubFlowParakeet-v4.exe，或源码运行 .\scripts\dev_v4.ps1" -ForegroundColor White
+        Write-Host "   桌面端：下载 Releases 中的最新 SubFlow-Parakeet-*-x64-setup.exe / SubFlowParakeet.exe，或源码运行 .\scripts\dev_desktop.ps1" -ForegroundColor White
     }
 }
 Write-Host "   命令行：subtitle-translation help / doctor" -ForegroundColor White

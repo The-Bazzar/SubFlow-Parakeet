@@ -152,8 +152,8 @@ class OssReleaseExporterTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=src_repo, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "initial"], cwd=src_repo, check=True, capture_output=True)
 
-            # Pretend compiled native v4 Windows executable exists in dist/
-            (src_repo / "dist" / "SubFlowParakeet-v4.exe").write_bytes(b"MZ")
+            # Pretend compiled native Windows executable exists in dist/
+            (src_repo / "dist" / "SubFlowParakeet.exe").write_bytes(b"MZ")
 
             result = mod.export_clean_release(src_repo, base / "out", include_windows_launcher=True, init_git=False)
             repo_stage = Path(result["repo_dir"])
@@ -165,12 +165,12 @@ class OssReleaseExporterTests(unittest.TestCase):
             for pruned in (".agents", "AGENTS.md", "DISCIPLINE.md", "MIGRATION.md", "PARAKEET-README.md", "docs/superpowers", "docs/archive"):
                 self.assertFalse((repo_stage / pruned).exists(), f"Should be pruned from public repo: {pruned}")
 
-            # End-user Windows ZIP places SubFlowParakeet-v4.exe at root and omits dev/CI files
+            # End-user Windows ZIP places SubFlowParakeet.exe at root and omits dev/CI files
             with zipfile.ZipFile(result["windows_zip"], "r") as zf:
                 win_names = set(zf.namelist())
                 self.assertIn("README.md", win_names)
-                self.assertIn("SubFlowParakeet-v4.exe", win_names)
-                self.assertNotIn("SubFlowParakeet.exe", win_names)
+                self.assertIn("SubFlowParakeet.exe", win_names)
+                self.assertNotIn("SubFlowParakeet-v4.exe", win_names)
                 self.assertIn("scripts/setup.ps1", win_names)
                 self.assertIn("docs/cli-and-env.md", win_names)
                 self.assertFalse(any(n.startswith(".github/") or n.startswith("tests/") for n in win_names))

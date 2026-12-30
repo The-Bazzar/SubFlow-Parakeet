@@ -105,10 +105,10 @@ The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/
 
 ### Windows Release (Recommended: Zero-Python Out-of-the-Box Installer)
 
-Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built installers target **Windows**, with macOS / Linux CI pipelines via `scripts/build_v4_tauri.sh` and `scripts/dev_v4.sh`)*:
+Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built installers target **Windows**, with macOS / Linux CI pipelines via `scripts/build_desktop.sh` and `scripts/dev_desktop.sh`)*:
 
 - **Option A (Recommended, Zero Setup)**: Run `SubFlow-Parakeet-6.0.0-x64-setup.exe` (~28 MB, per-user install, bundles core package + `uv.exe`). First launch runs a graphical atomic bootstrapper to provision an isolated Python 3.13 environment under `%LOCALAPPDATA%` (with inline proxy retry and zero terminal windows), then opens the **3-step onboarding wizard**.
-- **Option B (Portable / Existing `.venv`)**: Extract `SubFlow-Parakeet-v6.0.0-windows.zip`, run `install.bat` once, and launch `SubFlowParakeet-v6.exe` (or `SubFlowParakeet-v4.exe`).
+- **Option B (Portable / Existing `.venv`)**: Extract `SubFlow-Parakeet-v6.0.0-windows.zip`, run `install.bat` once, and launch `SubFlowParakeet.exe`.
 
 ### Minimal `.env` Quick Start (3–5 Keys)
 
@@ -133,21 +133,21 @@ cd SubFlow-Parakeet
 .\scripts\setup.ps1 -Profile recommended
 
 # Launch Tauri 2 dev workbench (requires Node.js 20+, pnpm, Rust & VS C++ Build Tools)
-.\scripts\dev_v4.ps1
+.\scripts\dev_desktop.ps1
 
 # Build portable EXE + self-contained Windows NSIS installer into dist/
-.\scripts\build_v4_tauri.ps1 -BundleRuntime
+.\scripts\build_desktop.ps1 -BundleRuntime
 ```
 
 ```bash
 # Linux / macOS (full CLI & backend support; auto-adapts to brew / apt / dnf / pacman and CUDA / MPS / CPU)
 git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
 cd SubFlow-Parakeet
-chmod +x scripts/setup.sh scripts/update.sh scripts/dev_v4.sh
+chmod +x scripts/setup.sh scripts/update.sh scripts/dev_desktop.sh
 ./scripts/setup.sh --profile recommended
 
 # Optional: launch Tauri 2 desktop workbench in dev mode on Linux / macOS (requires Node.js 20+, pnpm, Rust)
-./scripts/dev_v4.sh
+./scripts/dev_desktop.sh
 ```
 
 > [!TIP]
@@ -232,10 +232,10 @@ Installers and `subtitle-translation doctor` inspect hardware via [hardware.py](
 <summary><strong>Desktop Launch Flags &amp; Full CLI Subcommands</strong></summary>
 
 ```powershell
-# v6 Tauri 2 desktop binary
-.\dist\SubFlowParakeet-v6.exe --info                  # Print version, shell runtime, and resolved paths
-.\dist\SubFlowParakeet-v6.exe --project-dir "D:\App"  # Override project / .venv root directory
-.\dist\SubFlowParakeet-v6.exe --workspace "D:\Videos" # Override video workspace directory
+# Tauri 2 desktop binary
+.\dist\SubFlowParakeet.exe --info                  # Print version, shell runtime, and resolved paths
+.\dist\SubFlowParakeet.exe --project-dir "D:\App"  # Override project / .venv root directory
+.\dist\SubFlowParakeet.exe --workspace "D:\Videos" # Override video workspace directory
 ```
 
 ```bash
@@ -273,7 +273,7 @@ subtitle-translation setup-mfa
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer codebase map, end-to-end data flow, naming legend, and protocol notes |
 | [llms.txt](llms.txt) | Machine-readable project index and setup tree for LLMs & AI agents |
 | [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) | Agent Skill guide for setup, configuration, pipeline runs, and debugging |
-| [apps/desktop-v4/README.md](apps/desktop-v4/README.md) | v6 desktop architecture, Tauri 2 packaging, and IPC extension guide |
+| [apps/desktop/README.md](apps/desktop/README.md) | Desktop architecture, Tauri 2 packaging, and IPC extension guide |
 | [docs/desktop-maintenance.md](docs/desktop-maintenance.md) | Desktop packaging layout, maintenance flags, and diagnostics |
 | [docs/cli-and-env.md](docs/cli-and-env.md) | Complete CLI subcommand and `.env` configuration reference |
 | [docs/logging.md](docs/logging.md) | Structured log format, stage telemetry, and troubleshooting |

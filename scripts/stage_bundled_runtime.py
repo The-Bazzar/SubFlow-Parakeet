@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_STAGE_DIR = REPO_ROOT / "apps" / "desktop-v4" / "src-tauri" / "resources"
+DEFAULT_STAGE_DIR = REPO_ROOT / "apps" / "desktop" / "src-tauri" / "resources"
 
 _IGNORE_NAMES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store"})
 _IGNORE_SUFFIXES = (".pyc", ".pyo")

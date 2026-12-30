@@ -75,8 +75,8 @@ Always run media commands from the user's chosen **output/workspace directory** 
   ```
 - **Desktop Workbench (v6 · Tauri 2 Liquid Glass)**:
   - Zero-Python Windows installer: run `SubFlow-Parakeet-*-x64-setup.exe` (bundles `uv.exe` and auto-provisions Python 3.13 graphically on first run).
-  - Source dev launch: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
-  - Build self-contained Windows EXE + NSIS installer: `.\scripts\build_v4_tauri.ps1 -BundleRuntime`.
+  - Source dev launch: `.\scripts\dev_desktop.ps1` (Windows) or `./scripts/dev_desktop.sh` (macOS/Linux).
+  - Build self-contained Windows EXE + NSIS installer: `.\scripts\build_desktop.ps1 -BundleRuntime`.
 
 ## 4. Troubleshooting Checklist
 

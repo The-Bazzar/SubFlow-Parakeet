@@ -1,7 +1,7 @@
 """Pydantic v2 typed API contracts for the SubFlow Parakeet local FastAPI daemon.
 
 These models drive both FastAPI response validation and deterministic OpenAPI ->
-TypeScript codegen (`scripts/export_openapi.py` -> `apps/desktop-v4/src/lib/api.generated.ts`).
+TypeScript codegen (`scripts/export_openapi.py` -> `apps/desktop/src/lib/api.generated.ts`).
 """
 
 from __future__ import annotations

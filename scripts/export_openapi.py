@@ -1,7 +1,7 @@
 """Export FastAPI OpenAPI 3.1 contracts to deterministic TypeScript types.
 
 Usage:
-    python scripts/export_openapi.py             # regenerate apps/desktop-v4/src/lib/api.generated.ts
+    python scripts/export_openapi.py             # regenerate apps/desktop/src/lib/api.generated.ts
     python scripts/export_openapi.py --check     # fail with exit code 1 if generated TS is out of date
 """
 
@@ -18,7 +18,7 @@ CORE_DIR = REPO_ROOT / "core"
 if str(CORE_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_DIR))
 
-DEFAULT_OUT_PATH = REPO_ROOT / "apps" / "desktop-v4" / "src" / "lib" / "api.generated.ts"
+DEFAULT_OUT_PATH = REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "api.generated.ts"
 
 
 def build_openapi_schema() -> dict[str, Any]:

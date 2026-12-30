@@ -62,7 +62,7 @@ def build_gate_steps(
     skip_rust: bool = False,
 ) -> list[GateStep]:
     py = str(resolve_repo_python(root))
-    app_dir = root / "apps" / "desktop-v4"
+    app_dir = root / "apps" / "desktop"
     cargo_manifest = str(app_dir / "src-tauri" / "Cargo.toml")
     cargo_bin = resolve_tool("cargo", [Path.home() / ".cargo" / "bin"])
     pnpm_bin = resolve_tool("pnpm")

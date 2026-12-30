@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build and package the SubFlow Parakeet v4 Tauri 2 Windows executable and NSIS installer.
+    Build and package the SubFlow Parakeet Tauri 2 Windows executable and NSIS installer.
 .PARAMETER SkipTests
     Skip frontend typecheck and Vitest unit tests before packaging.
 .PARAMETER NoBundle
@@ -16,7 +16,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$AppDir = Join-Path $RepoRoot "apps\desktop-v4"
+$AppDir = Join-Path $RepoRoot "apps\desktop"
 $DistDir = Join-Path $RepoRoot "dist"
 
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
@@ -100,26 +100,18 @@ try {
         throw "Expected Tauri release binary not found at $releaseExe"
     }
 
-    $portableOut = Join-Path $DistDir "SubFlowParakeet-v6.exe"
+    $portableOut = Join-Path $DistDir "SubFlowParakeet.exe"
     try {
         Copy-Item -Force $releaseExe $portableOut -ErrorAction Stop
         $exeInfo = Get-Item $portableOut
         $exeHash = (Get-FileHash $portableOut -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host ("[OK] Portable EXE : {0} ({1:N2} MB) sha256={2}" -f $portableOut, ($exeInfo.Length / 1MB), $exeHash) -ForegroundColor Green
     } catch {
-        $stagedOut = Join-Path $DistDir "SubFlowParakeet-v6-latest.exe"
+        $stagedOut = Join-Path $DistDir "SubFlowParakeet-latest.exe"
         Copy-Item -Force $releaseExe $stagedOut
         $exeInfo = Get-Item $stagedOut
         $exeHash = (Get-FileHash $stagedOut -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host ("[WARN] {0} is currently running; wrote updated binary to {1} ({2:N2} MB) sha256={3}" -f $portableOut, $stagedOut, ($exeInfo.Length / 1MB), $exeHash) -ForegroundColor Yellow
-    }
-
-    # Maintain legacy SubFlowParakeet-v4.exe compatibility copy for existing shortcuts & OSS ZIP tooling
-    $compatOut = Join-Path $DistDir "SubFlowParakeet-v4.exe"
-    try {
-        Copy-Item -Force $releaseExe $compatOut -ErrorAction Stop
-    } catch {
-        Write-Host ("[WARN] Skipped updating running compatibility binary {0}" -f $compatOut) -ForegroundColor Yellow
     }
 
     $nsisDir = Join-Path $AppDir "src-tauri\target\release\bundle\nsis"

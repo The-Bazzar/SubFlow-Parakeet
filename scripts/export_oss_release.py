@@ -253,9 +253,11 @@ def export_clean_release(
     created_archives: list[Path] = [source_zip]
     windows_zip_str = ""
     extra_win_files: dict[str, Path] = {}
-    v4_exe = repo_root / "dist" / "SubFlowParakeet-v4.exe"
-    if include_windows_launcher and v4_exe.is_file():
-        extra_win_files["SubFlowParakeet-v4.exe"] = v4_exe
+    desktop_exe = repo_root / "dist" / "SubFlowParakeet.exe"
+    if not desktop_exe.is_file():
+        desktop_exe = repo_root / "dist" / "SubFlowParakeet-v4.exe"
+    if include_windows_launcher and desktop_exe.is_file():
+        extra_win_files["SubFlowParakeet.exe"] = desktop_exe
     if extra_win_files:
         windows_zip = output_dir / f"SubFlow-Parakeet-v{ver}-windows.zip"
         _zip_directory(

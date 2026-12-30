@@ -105,10 +105,10 @@
 
 ### Windows 发行版（推荐：开箱即用零 Python 安装）
 
-前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（预构建安装包面向 **Windows**；macOS / Linux 同步提供 CI 构建产物与 `scripts/build_v4_tauri.sh` / `scripts/dev_v4.sh`）：
+前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（预构建安装包面向 **Windows**；macOS / Linux 同步提供 CI 构建产物与 `scripts/build_desktop.sh` / `scripts/dev_desktop.sh`）：
 
 - **方式 A（推荐，纯新手零配置）**：下载运行 `SubFlow-Parakeet-6.0.0-x64-setup.exe`（约 28 MB，当前用户安装无需管理员权限，内嵌核心代码与 `uv.exe`）。安装后直接打开，首次启动以图形化界面自动配置隔离 Python 3.13 环境（支持界面内填代理重试，原子清单提交，断网中断可自动自愈），完成后直接进入 **「3 步新手向导」**。
-- **方式 B（便携版 / 已有源码 `.venv`）**：下载 `SubFlow-Parakeet-v6.0.0-windows.zip` 解压后运行一次 `install.bat`，再启动 `SubFlowParakeet-v6.exe`（或 `SubFlowParakeet-v4.exe`）。
+- **方式 B（便携版 / 已有源码 `.venv`）**：下载 `SubFlow-Parakeet-v6.0.0-windows.zip` 解压后运行一次 `install.bat`，再启动 `SubFlowParakeet.exe`。
 
 ### 最小 `.env` 快速配置（仅需 3–5 项）
 
@@ -133,21 +133,21 @@ cd SubFlow-Parakeet
 .\scripts\setup.ps1 -Profile recommended -Mirror cn
 
 # 启动 Tauri 2 开发模式（需 Node.js 20+、pnpm、Rust 与 VS C++ Build Tools）
-.\scripts\dev_v4.ps1
+.\scripts\dev_desktop.ps1
 
 # 构建带自举运行时的便携版 EXE 与 Windows NSIS 安装器至 dist/
-.\scripts\build_v4_tauri.ps1 -BundleRuntime
+.\scripts\build_desktop.ps1 -BundleRuntime
 ```
 
 ```bash
 # Linux / macOS（CLI 与后端全支持，自动适配 brew / apt / dnf / pacman 与 CUDA / MPS / CPU）
 git clone https://github.com/The-Bazzar/SubFlow-Parakeet.git
 cd SubFlow-Parakeet
-chmod +x scripts/setup.sh scripts/update.sh scripts/dev_v4.sh
+chmod +x scripts/setup.sh scripts/update.sh scripts/dev_desktop.sh
 ./scripts/setup.sh --profile recommended --mirror cn
 
 # 可选：在 Linux / macOS 下启动 Tauri 2 桌面端开发模式（需 Node.js 20+、pnpm、Rust）
-./scripts/dev_v4.sh
+./scripts/dev_desktop.sh
 ```
 
 > [!TIP]
@@ -232,10 +232,10 @@ subtitle-translation proofread "video.beautified.json"                # 独立�
 <summary><strong>桌面端启动参数与完整 CLI 子命令</strong></summary>
 
 ```powershell
-# v6 Tauri 2 桌面端（便携 EXE）
-.\dist\SubFlowParakeet-v6.exe --info                  # 输出版本、运行时与解析路径
-.\dist\SubFlowParakeet-v6.exe --project-dir "D:\App"  # 指定配置与 .venv 目录
-.\dist\SubFlowParakeet-v6.exe --workspace "D:\Videos" # 指定本次启动的工作区目录
+# Tauri 2 桌面端（便携 EXE）
+.\dist\SubFlowParakeet.exe --info                  # 输出版本、运行时与解析路径
+.\dist\SubFlowParakeet.exe --project-dir "D:\App"  # 指定配置与 .venv 目录
+.\dist\SubFlowParakeet.exe --workspace "D:\Videos" # 指定本次启动的工作区目录
 ```
 
 ```bash
@@ -273,7 +273,7 @@ subtitle-translation setup-mfa
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 外部开发者代码地图、端到端数据流、命名对照与协议约定 |
 | [llms.txt](llms.txt) | 面向 LLM 与 AI 编程助手的项目索引与安装决策树 |
 | [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) | AI Agent 标准技能手册（安装、配置、运行与排障） |
-| [apps/desktop-v4/README.md](apps/desktop-v4/README.md) | v6 桌面端架构边界、Tauri 2 构建封装与 IPC 扩展指南 |
+| [apps/desktop/README.md](apps/desktop/README.md) | 桌面端架构边界、Tauri 2 构建封装与 IPC 扩展指南 |
 | [docs/desktop-maintenance.md](docs/desktop-maintenance.md) | 桌面端封装结构、维护参数与诊断排查手册 |
 | [docs/cli-and-env.md](docs/cli-and-env.md) | 全量 CLI 参数与 `.env` 环境变量参考 |
 | [docs/logging.md](docs/logging.md) | 结构化运行日志与阶段进度排查 |

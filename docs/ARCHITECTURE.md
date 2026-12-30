@@ -8,8 +8,8 @@ This guide is for developers cloning **SubFlow Parakeet** for the first time who
 
 ```mermaid
 flowchart TD
-    UI["apps/desktop-v4 (React 19 + Tailwind v4 + CodeMirror 6)"]
-    SHELL["apps/desktop-v4/src-tauri (Tauri 2 Native Shell + WebView2)"]
+    UI["apps/desktop (React 19 + Tailwind v4 + CodeMirror 6)"]
+    SHELL["apps/desktop/src-tauri (Tauri 2 Native Shell + WebView2)"]
     API["core/subtitle_translation/gui/server (Local Loopback FastAPI + WS)"]
     CLI["core/subtitle_translation/cli.py (Unified CLI Subcommands)"]
     PIPE["pipeline.py & batch_runtime.py / batch_scheduler.py"]
@@ -105,9 +105,9 @@ YouTube URL / Local Video
 | [core/subtitle_translation/gui/config_api.py](../core/subtitle_translation/gui/config_api.py) & [core/subtitle_translation/gui/workspace_api.py](../core/subtitle_translation/gui/workspace_api.py) | Thin GUI backend facades over [env_schema.py](../core/subtitle_translation/gui/env_schema.py), [config_files.py](../core/subtitle_translation/gui/config_files.py), [env_inspector.py](../core/subtitle_translation/gui/env_inspector.py), [project_scanner.py](../core/subtitle_translation/gui/project_scanner.py), [subtitle_studio.py](../core/subtitle_translation/gui/subtitle_studio.py), and [artifact_media.py](../core/subtitle_translation/gui/artifact_media.py). |
 | [core/subtitle_translation/gui/server/routes_config.py](../core/subtitle_translation/gui/server/routes_config.py) & [core/subtitle_translation/gui/model_discovery.py](../core/subtitle_translation/gui/model_discovery.py) | `.env` schema/save, provider live model discovery & `/models` connectivity test, ASS studio, and tool updates. |
 | [core/subtitle_translation/gui/server/routes_jobs.py](../core/subtitle_translation/gui/server/routes_jobs.py) & [core/subtitle_translation/gui/jobs.py](../core/subtitle_translation/gui/jobs.py) | Subprocess job queue (`JobManager`), CLI/stage planner ([job_planner.py](../core/subtitle_translation/gui/job_planner.py)), structured event consumption, and clean process-tree cancellation. |
-| [apps/desktop-v4/src/](../apps/desktop-v4/README.md) | React 19 + Tailwind CSS v4 + Zustand + CodeMirror 6 frontend (`DeckPage`, `MonitorPage`, `ModulesPage`, `SettingsPage`, `OnboardingWizard`, `RuntimeBootstrapScreen`, `ExportSubtitleDialog`). |
-| [apps/desktop-v4/src-tauri/src/backend.rs](../apps/desktop-v4/src-tauri/src/backend.rs) & [apps/desktop-v4/src-tauri/src/bootstrap.rs](../apps/desktop-v4/src-tauri/src/bootstrap.rs) | Tauri 2 Rust daemon launcher (`SUBFLOW_DAEMON_TOKEN` env auth), bundled runtime discovery, and atomic zero-Python first-run `uv` bootstrapper. |
-| [apps/desktop-v4/src-tauri/src/project_scanner.rs](../apps/desktop-v4/src-tauri/src/project_scanner.rs), [keychain.rs](../apps/desktop-v4/src-tauri/src/keychain.rs), [shell_open.rs](../apps/desktop-v4/src-tauri/src/shell_open.rs), [external_tools.rs](../apps/desktop-v4/src-tauri/src/external_tools.rs), [notifications.rs](../apps/desktop-v4/src-tauri/src/notifications.rs), [updater.rs](../apps/desktop-v4/src-tauri/src/updater.rs) | Zero-dependency Rust OS native bridges: fast workspace scanner, Win32 DPAPI / macOS / Linux keychain, Win32 `ShellExecuteW` URL open & `SHOpenFolderAndSelectItems` file reveal, Aegisub/player handoff, desktop notifications, and GitHub Releases updater. |
+| [apps/desktop/src/](../apps/desktop/README.md) | React 19 + Tailwind CSS v4 + Zustand + CodeMirror 6 frontend (`DeckPage`, `MonitorPage`, `ModulesPage`, `SettingsPage`, `OnboardingWizard`, `RuntimeBootstrapScreen`, `ExportSubtitleDialog`). |
+| [apps/desktop/src-tauri/src/backend.rs](../apps/desktop/src-tauri/src/backend.rs) & [apps/desktop/src-tauri/src/bootstrap.rs](../apps/desktop/src-tauri/src/bootstrap.rs) | Tauri 2 Rust daemon launcher (`SUBFLOW_DAEMON_TOKEN` env auth), bundled runtime discovery, and atomic zero-Python first-run `uv` bootstrapper. |
+| [apps/desktop/src-tauri/src/project_scanner.rs](../apps/desktop/src-tauri/src/project_scanner.rs), [keychain.rs](../apps/desktop/src-tauri/src/keychain.rs), [shell_open.rs](../apps/desktop/src-tauri/src/shell_open.rs), [external_tools.rs](../apps/desktop/src-tauri/src/external_tools.rs), [notifications.rs](../apps/desktop/src-tauri/src/notifications.rs), [updater.rs](../apps/desktop/src-tauri/src/updater.rs) | Zero-dependency Rust OS native bridges: fast workspace scanner, Win32 DPAPI / macOS / Linux keychain, Win32 `ShellExecuteW` URL open & `SHOpenFolderAndSelectItems` file reveal, Aegisub/player handoff, desktop notifications, and GitHub Releases updater. |
 
 ### Packaging, Maintenance & Quality Gates
 | Path | Responsibility |

@@ -50,25 +50,25 @@ class V5Phase4PackagingTests(unittest.TestCase):
         self.assertIn("cargo clippy", tests_wf)
 
         release_wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn("pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_v4_tauri.ps1", release_wf)
+        self.assertIn("pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_desktop.ps1", release_wf)
         self.assertNotIn("powershell -ExecutionPolicy", release_wf)
         self.assertIn("macos-latest", release_wf)
         self.assertIn("ubuntu-latest", release_wf)
         self.assertIn("windows-latest", release_wf)
-        self.assertIn("scripts/build_v4_tauri.sh", release_wf)
+        self.assertIn("scripts/build_desktop.sh", release_wf)
 
-        self.assertTrue((REPO_ROOT / "scripts" / "build_v4_tauri.sh").is_file())
+        self.assertTrue((REPO_ROOT / "scripts" / "build_desktop.sh").is_file())
 
     def test_tauri_bundles_runtime_resources_and_has_first_run_bootstrapper(self) -> None:
         tauri_conf = json.loads(
-            (REPO_ROOT / "apps" / "desktop-v4" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+            (REPO_ROOT / "apps" / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
         )
         resources = tauri_conf.get("bundle", {}).get("resources", [])
         self.assertIn("resources/runtime/**/*", resources)
-        self.assertTrue((REPO_ROOT / "apps" / "desktop-v4" / "src-tauri" / "resources" / "runtime" / ".keep").is_file())
-        self.assertTrue((REPO_ROOT / "apps" / "desktop-v4" / "src-tauri" / "src" / "bootstrap.rs").is_file())
+        self.assertTrue((REPO_ROOT / "apps" / "desktop" / "src-tauri" / "resources" / "runtime" / ".keep").is_file())
+        self.assertTrue((REPO_ROOT / "apps" / "desktop" / "src-tauri" / "src" / "bootstrap.rs").is_file())
         self.assertTrue(
-            (REPO_ROOT / "apps" / "desktop-v4" / "src" / "components" / "shell" / "RuntimeBootstrapScreen.tsx").is_file()
+            (REPO_ROOT / "apps" / "desktop" / "src" / "components" / "shell" / "RuntimeBootstrapScreen.tsx").is_file()
         )
 
 

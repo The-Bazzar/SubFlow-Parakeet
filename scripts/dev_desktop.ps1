@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Launch the SubFlow Parakeet v4 Desktop Workbench (Tauri 2 + Vite HMR).
+    Launch the SubFlow Parakeet Desktop Workbench (Tauri 2 + Vite HMR).
 .PARAMETER Prod
     Build production bundles and launch without the Vite HMR dev server.
 #>
@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$AppDir = Join-Path $RepoRoot "apps\desktop-v4"
+$AppDir = Join-Path $RepoRoot "apps\desktop"
 $viteProc = $null
 
 # Ensure Cargo / Rustup user bin is visible in the current session
@@ -60,7 +60,7 @@ try {
         if (-not (Test-Path $exe)) {
             throw "Built Tauri executable not found at $exe"
         }
-        Write-Host ">>> Launching SubFlow Parakeet v4 (Tauri 2 Release)..." -ForegroundColor Green
+        Write-Host ">>> Launching SubFlow Parakeet (Tauri 2 Release)..." -ForegroundColor Green
         & $exe --project-dir $RepoRoot
         exit $LASTEXITCODE
     }
@@ -68,7 +68,7 @@ try {
     $nodeExe = (Get-Command node -ErrorAction Stop).Source
     $viteCli = Join-Path $AppDir "node_modules\vite\bin\vite.js"
     if (-not (Test-Path $viteCli)) {
-        throw "Vite CLI not found at $viteCli. Run 'pnpm install' in apps\desktop-v4 first."
+        throw "Vite CLI not found at $viteCli. Run 'pnpm install' in apps\desktop first."
     }
 
     Write-Host ">>> Starting Vite HMR server on http://127.0.0.1:5174 ..." -ForegroundColor Cyan

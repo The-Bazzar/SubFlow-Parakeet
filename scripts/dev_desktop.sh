@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Launch the SubFlow Parakeet v4 Desktop Workbench (Tauri 2 + Vite HMR) on Linux / macOS.
+# Launch the SubFlow Parakeet Desktop Workbench (Tauri 2 + Vite HMR) on Linux / macOS.
 # Usage:
-#   ./scripts/dev_v4.sh          # Start Vite HMR + `pnpm run tauri:dev`
-#   ./scripts/dev_v4.sh --prod   # Build Tauri release bundle and run it
+#   ./scripts/dev_desktop.sh          # Start Vite HMR + `pnpm run tauri:dev`
+#   ./scripts/dev_desktop.sh --prod   # Build Tauri release bundle and run it
 set -euo pipefail
 
 PROD_MODE=0
@@ -22,7 +22,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_DIR="$REPO_ROOT/apps/desktop-v4"
+APP_DIR="$REPO_ROOT/apps/desktop"
 VITE_PID=""
 
 cleanup() {
@@ -62,7 +62,7 @@ if [[ "$PROD_MODE" -eq 1 ]]; then
     echo "Built Tauri executable not found at $EXE" >&2
     exit 1
   fi
-  echo ">>> Launching SubFlow Parakeet v4 (Tauri 2 Release)..."
+  echo ">>> Launching SubFlow Parakeet (Tauri 2 Release)..."
   exec "$EXE" --project-dir "$REPO_ROOT"
 fi
 
@@ -88,5 +88,5 @@ if [[ "$READY" -ne 1 ]]; then
   exit 1
 fi
 
-echo ">>> Launching Tauri 2 v4 workbench (Vite HMR)..."
+echo ">>> Launching Tauri 2 desktop workbench (Vite HMR)..."
 pnpm run tauri:dev

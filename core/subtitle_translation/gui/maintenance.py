@@ -196,13 +196,15 @@ def _read_package_version(package_name: str) -> str:
 
 
 def find_v4_desktop_executable(project_dir: Path) -> Path | None:
-    """Locate the prebuilt SubFlow Parakeet v4 native desktop binary if present."""
+    """Locate the prebuilt SubFlow Parakeet native desktop binary if present."""
     candidates: list[Path] = []
     env_exe = os.environ.get("SUBFLOW_LAUNCHER_EXE", "").strip()
     if env_exe:
         candidates.append(Path(env_exe))
     resolved = Path(project_dir).expanduser().resolve()
     candidates.extend([
+        resolved / "SubFlowParakeet.exe",
+        resolved / "dist" / "SubFlowParakeet.exe",
         resolved / "SubFlowParakeet-v4.exe",
         resolved / "dist" / "SubFlowParakeet-v4.exe",
     ])
@@ -210,6 +212,8 @@ def find_v4_desktop_executable(project_dir: Path) -> Path | None:
         local_app = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app:
             candidates.extend([
+                Path(local_app) / "Programs" / "SubFlow Parakeet" / "SubFlowParakeet.exe",
+                Path(local_app) / "SubFlow Parakeet" / "SubFlowParakeet.exe",
                 Path(local_app) / "Programs" / "SubFlow Parakeet" / "SubFlowParakeet-v4.exe",
                 Path(local_app) / "SubFlow Parakeet" / "SubFlowParakeet-v4.exe",
             ])
@@ -417,11 +421,11 @@ def run_self_check(project_dir: Path) -> dict[str, Any]:
     })
 
     v4_exe = find_v4_desktop_executable(resolved_project)
-    v4_source = resolved_project / "apps" / "desktop-v4" / "package.json"
+    v4_source = resolved_project / "apps" / "desktop" / "package.json"
     checks.append({
         "name": "v4_desktop_shell",
         "ok": v4_exe is not None or v4_source.is_file(),
-        "detail": str(v4_exe) if v4_exe is not None else (str(v4_source) if v4_source.is_file() else "v4 binary/source missing"),
+        "detail": str(v4_exe) if v4_exe is not None else (str(v4_source) if v4_source.is_file() else "desktop binary/source missing"),
     })
 
     icon_ok = (resolved_project / "assets" / "app.ico").is_file()
@@ -503,10 +507,10 @@ def _default_launch_v4(
         return 0
 
     print(
-        "未检测到已编译的 SubFlowParakeet-v4.exe 桌面端程序。\n"
-        "请选择以下方式之一启动 v4 桌面工作台：\n"
-        "  1. Windows 用户：从 GitHub Releases 下载最新 SubFlow-Parakeet-*-x64-setup.exe 或 SubFlowParakeet-v4.exe\n"
-        "  2. 源码开发模式：运行 .\\scripts\\dev_v4.ps1（或构建安装包 .\\scripts\\build_v4_tauri.ps1）\n"
+        "未检测到已编译的 SubFlowParakeet.exe 桌面端程序。\n"
+        "请选择以下方式之一启动桌面工作台：\n"
+        "  1. Windows 用户：从 GitHub Releases 下载最新 SubFlow-Parakeet-*-x64-setup.exe 或 SubFlowParakeet.exe\n"
+        "  2. 源码开发模式：运行 .\\scripts\\dev_desktop.ps1（或构建安装包 .\\scripts\\build_desktop.ps1）\n"
         "  3. 仅启动本地 FastAPI 后端：subtitle-translation gui --server",
         file=sys.stderr,
     )

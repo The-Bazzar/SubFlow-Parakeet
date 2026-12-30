@@ -194,7 +194,7 @@ class EnvTemplateAndDevExContractsTests(unittest.TestCase):
 
         self.assertTrue((REPO_ROOT / ".editorconfig").is_file())
         self.assertTrue((REPO_ROOT / "docs" / "ARCHITECTURE.md").is_file())
-        self.assertTrue((REPO_ROOT / "scripts" / "dev_v4.sh").is_file())
+        self.assertTrue((REPO_ROOT / "scripts" / "dev_desktop.sh").is_file())
 
         check_all = _load_script("check_all", "scripts/check_all.py")
         steps = check_all.build_gate_steps(REPO_ROOT, fast=False)

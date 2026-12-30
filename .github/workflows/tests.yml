@@ -82,7 +82,7 @@ jobs:
       - name: Run pytest suite
         run: uv run pytest -q
 
-  frontend-v4:
+  desktop-frontend:
     name: Desktop Frontend Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,10 +100,10 @@ jobs:
         with:
           node-version: '22'
           cache: 'pnpm'
-          cache-dependency-path: apps/desktop-v4/pnpm-lock.yaml
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
       - name: Install dependencies & verify desktop UI
-        working-directory: apps/desktop-v4
+        working-directory: apps/desktop
         run: |
           pnpm install --frozen-lockfile
           pnpm run typecheck
@@ -126,15 +126,15 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "apps/desktop-v4/src-tauri -> target"
+          workspaces: "apps/desktop/src-tauri -> target"
 
       - name: Prepare frontend dist placeholder for tauri-build
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path apps/desktop-v4/dist | Out-Null
-          Set-Content -Path apps/desktop-v4/dist/index.html -Value "<!doctype html><html><body></body></html>"
+          New-Item -ItemType Directory -Force -Path apps/desktop/dist | Out-Null
+          Set-Content -Path apps/desktop/dist/index.html -Value "<!doctype html><html><body></body></html>"
 
       - name: Run Rust unit tests & clippy
         run: |
-          cargo test --manifest-path apps/desktop-v4/src-tauri/Cargo.toml
-          cargo clippy --manifest-path apps/desktop-v4/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings

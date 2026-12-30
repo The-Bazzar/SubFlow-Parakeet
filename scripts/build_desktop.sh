@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Build and package the SubFlow Parakeet Tauri 2 desktop app for macOS / Linux.
 # Usage:
-#   ./scripts/build_v4_tauri.sh [--skip-tests] [--no-bundle] [--bundle-runtime]
+#   ./scripts/build_desktop.sh [--skip-tests] [--no-bundle] [--bundle-runtime]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-APP_DIR="${REPO_ROOT}/apps/desktop-v4"
+APP_DIR="${REPO_ROOT}/apps/desktop"
 DIST_DIR="${REPO_ROOT}/dist"
 
 SKIP_TESTS=0

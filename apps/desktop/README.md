@@ -1,11 +1,11 @@
-# SubFlow Parakeet v6 Desktop Workbench (`apps/desktop-v4/`)
+# SubFlow Parakeet Desktop Workbench (`apps/desktop/`)
 
-Modern Liquid Glass desktop architecture combining a lightweight **Tauri 2 (WebView2)** native shell with a **React 19 + Tailwind CSS v4 + Framer Motion + CodeMirror 6** workbench UI and a decoupled local **FastAPI + WebSocket + SQLite** Python daemon. *(The directory path stays `apps/desktop-v4/` for workspace and CI stability.)*
+Modern Liquid Glass desktop architecture combining a lightweight **Tauri 2 (WebView2)** native shell with a **React 19 + Tailwind CSS v4 + Framer Motion + CodeMirror 6** workbench UI and a decoupled local **FastAPI + WebSocket + SQLite** Python daemon.
 
 ## Architecture Boundaries
 
 ```text
-apps/desktop-v4/
+apps/desktop/
 ├── src/                      # 100% shell-agnostic React 19 Liquid Glass UI
 │   ├── components/           # Floating 3-tab glass island, detached settings orb, Radix UI, CodeMirror 6
 │   ├── pages/                # Deck (+ slide-over Console/Telemetry), Monitor (QC + 7-format Export), Modules, Settings
@@ -44,20 +44,20 @@ apps/desktop-v4/
 
 ```powershell
 # Launch Tauri 2 dev workbench with Vite HMR (from repo root)
-.\scripts\dev_v4.ps1
+.\scripts\dev_desktop.ps1
 
 # Build & package portable EXE + self-contained NSIS installer into dist/
-.\scripts\build_v4_tauri.ps1 -BundleRuntime
+.\scripts\build_desktop.ps1 -BundleRuntime
 
 # Run frontend static checks & unit tests
-cd apps/desktop-v4
+cd apps/desktop
 pnpm run typecheck
 pnpm run test
 ```
 
 ## Maintenance & Extension Hooks
 
-- **CLI flags supported by `SubFlowParakeet-v4.exe`**:
+- **CLI flags supported by `SubFlowParakeet.exe`**:
   - `--info` / `--version`: print JSON runtime & resolved project/Python paths and exit
   - `--project-dir <DIR>`: override the configuration / `.venv` root directory
   - `--workspace <DIR>`: override the initial video workspace directory

@@ -10,7 +10,7 @@
 ## 提交 Issue 时的注意事项
 
 - 贴日志或配置文件前，请先确认未包含真实 API Key、代理密码、Cookie 内容或私有链接。
-- 推荐直接附带 `SubFlowParakeet-v4.exe --info` 输出或应用内生成的脱敏诊断包。
+- 推荐直接附带 `SubFlowParakeet.exe --info` 输出或应用内生成的脱敏诊断包。
 
 ## 报告安全漏洞
 

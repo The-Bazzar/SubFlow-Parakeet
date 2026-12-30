@@ -53,9 +53,9 @@ subtitle-translation setup-mfa                                        # Install 
 
 ## Desktop Workbench (v6 · Tauri 2 Liquid Glass)
 
-- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet-v6.exe` (`SubFlowParakeet-v4.exe` legacy alias) for existing `.venv` users.
-- Launch from source in dev mode: `.\scripts\dev_v4.ps1` (Windows) or `./scripts/dev_v4.sh` (macOS/Linux).
-- Build self-contained release binaries: `.\scripts\build_v4_tauri.ps1 -BundleRuntime` (Windows) or `./scripts/build_v4_tauri.sh --bundle-runtime` (macOS/Linux).
+- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet.exe` for existing `.venv` users.
+- Launch from source in dev mode: `.\scripts\dev_desktop.ps1` (Windows) or `./scripts/dev_desktop.sh` (macOS/Linux).
+- Build self-contained release binaries: `.\scripts\build_desktop.ps1 -BundleRuntime` (Windows) or `./scripts/build_desktop.sh --bundle-runtime` (macOS/Linux).
 - Unified 11-gate local verification: `python scripts/check_all.py`.
 - Maintenance CLI flags on desktop executable: `--info`, `--project-dir <DIR>`, `--workspace <DIR>`.
 
@@ -74,7 +74,7 @@ subtitle-translation setup-mfa                                        # Install 
 - [docs/desktop-maintenance.md](docs/desktop-maintenance.md): Desktop packaging, maintenance flags, and extension hooks
 - [docs/logging.md](docs/logging.md): Structured log format, stage telemetry, and debugging
 - [docs/mfa-installation-preferences.md](docs/mfa-installation-preferences.md): MFA forced alignment setup guide
-- [apps/desktop-v4/README.md](apps/desktop-v4/README.md): v4 Tauri 2 + React 19 architecture and IPC extension guide
+- [apps/desktop/README.md](apps/desktop/README.md): Tauri 2 + React 19 desktop architecture and IPC extension guide
 - [CHANGELOG.md](CHANGELOG.md): Release history
 
 ## Common Tasks

@@ -293,7 +293,7 @@ class SqliteJobStoreAndApiTests(unittest.TestCase):
                         os.environ["PYTHONPATH"] = old_pypath
 
     def test_openapi_typescript_contract_is_generated_and_in_sync(self) -> None:
-        generated_ts = REPO_ROOT / "apps" / "desktop-v4" / "src" / "lib" / "api.generated.ts"
+        generated_ts = REPO_ROOT / "apps" / "desktop" / "src" / "lib" / "api.generated.ts"
         self.assertTrue(generated_ts.is_file())
         content = generated_ts.read_text(encoding="utf-8")
         for expected in (

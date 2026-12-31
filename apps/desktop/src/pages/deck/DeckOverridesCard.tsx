@@ -20,7 +20,7 @@ export interface DeckOverridesState {
   harnessProvider: string;
   mfaEnabled: string;
   skipBurn: string;
-  proofread: boolean;
+  proofread: string;
   forceRebuild: boolean;
   dryRun: boolean;
 }
@@ -36,7 +36,7 @@ export const EMPTY_OVERRIDES: DeckOverridesState = {
   harnessProvider: "__default__",
   mfaEnabled: "__default__",
   skipBurn: "__default__",
-  proofread: false,
+  proofread: "__default__",
   forceRebuild: false,
   dryRun: false,
 };
@@ -53,7 +53,7 @@ export function countActiveOverrides(o: DeckOverridesState): number {
   if (o.harnessProvider !== "__default__") n++;
   if (o.mfaEnabled !== "__default__") n++;
   if (o.skipBurn !== "__default__") n++;
-  if (o.proofread) n++;
+  if (o.proofread !== "__default__") n++;
   if (o.forceRebuild) n++;
   if (o.dryRun) n++;
   return n;
@@ -67,7 +67,7 @@ export function buildOverridesEnv(o: DeckOverridesState): Record<string, string>
   if (o.harnessProvider !== "__default__") out.HARNESS_PROVIDER = o.harnessProvider;
   if (o.mfaEnabled !== "__default__") out.MFA_ENABLED = o.mfaEnabled;
   if (o.skipBurn !== "__default__") out.PIPELINE_SKIP_BURN = o.skipBurn;
-  if (o.proofread) out.PROOFREAD = "1";
+  if (o.proofread !== "__default__") out.PROOFREAD = o.proofread;
   if (o.forceRebuild) out.FORCE_REBUILD = "1";
   if (o.dryRun) out.DRY_RUN = "1";
   return out;
@@ -251,14 +251,24 @@ export function DeckOverridesCard({ expanded, onToggle, value, onChange, embedde
                 </SelectContent>
               </Select>
             </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs text-ink-muted">自动校对</label>
+              <Select value={value.proofread} onValueChange={(v) => patch({ proofread: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="__default__">沿用默认</SelectItem>
+                    <SelectItem value="1">本次开启</SelectItem>
+                    <SelectItem value="0">本次关闭</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
             <div className="flex flex-wrap items-center gap-5">
-              <label className="inline-flex items-center gap-2 text-[13px] text-ink cursor-pointer">
-                <Switch checked={value.proofread} onCheckedChange={(c) => patch({ proofread: c })} />
-                <span>开启独立校对</span>
-              </label>
               <label className="inline-flex items-center gap-2 text-[13px] text-ink cursor-pointer">
                 <Switch checked={value.forceRebuild} onCheckedChange={(c) => patch({ forceRebuild: c })} />
                 <span>强制重建缓存</span>

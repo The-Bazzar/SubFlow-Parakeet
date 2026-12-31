@@ -286,8 +286,9 @@ def _phase2_batch_prompt(
 
     if proofread_enabled:
         lines.append(
-            "- Before running `verify-bundle`, perform a read-through polish pass on ONLY this batch's output files following `input/prompts/proofread_prompt.md` "
-            "(rewrite stiff lines freshly and back-check facts/modality against source; never modify `source_parts`)."
+            "- Before running `verify-bundle`, perform a targeted read-through polish pass on ONLY this batch's output files following `input/prompts/proofread_prompt.md` "
+            "(read target lines sequentially as continuous spoken narration to catch cross-sentence connector/subject/pronoun breaks and adjacent phrasing echoes, "
+            "rewrite stiff lines freshly using surgical `edit_file` edits rather than full-file rewrites, and back-check substantive edits against source so facts/modality never drift; never modify `source_parts`)."
         )
     else:
         lines.append(
@@ -911,7 +912,7 @@ def run_harness_semantic_workflow(
     timeout_seconds = float(resolve_positive_int(config.values, "HARNESS_TIMEOUT", DEFAULT_HARNESS_TIMEOUT))
     part_size = resolve_positive_int(config.values, "HARNESS_SENTENCE_PART_SIZE", DEFAULT_SENTENCE_PART_SIZE)
     batch_parts = resolve_positive_int(config.values, "HARNESS_SESSION_BATCH_PARTS", DEFAULT_SESSION_BATCH_PARTS)
-    proofread_enabled = _parse_bool_flag(config.get("PROOFREAD", "0"), default=False)
+    proofread_enabled = _parse_bool_flag(config.get("PROOFREAD", "1"), default=True)
     raw_quota = (config.get("HARNESS_MAX_INSPECT_FRAMES", "24") or "24").strip()
     max_inspect_frames = int(raw_quota) if raw_quota.isdigit() else 24
     bound_video = Path(video_path) if video_path else None

@@ -432,7 +432,7 @@ def preview_stage_plan(
         "mfa_enabled": mfa_enabled,
         "mfa_mode": mfa_mode,
         "dry_run": effective.flag("DRY_RUN"),
-        "proofread": effective.flag("PROOFREAD"),
+        "proofread": effective.flag("PROOFREAD", True),
         "split_enabled": effective.flag("SPLIT_ENABLED", True),
         "skip_burn": effective.flag("PIPELINE_SKIP_BURN"),
         "limits": limits_info,

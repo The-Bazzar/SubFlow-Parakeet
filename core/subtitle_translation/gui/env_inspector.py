@@ -286,7 +286,7 @@ def inspect_environment(
             "any_cloud_api_key_configured": any_cloud_api_key_configured,
             "mfa_enabled": mfa_enabled,
             "mfa_mode": mfa_mode,
-            "proofread": config.flag("PROOFREAD"),
+            "proofread": config.flag("PROOFREAD", True),
             "split_enabled": config.flag("SPLIT_ENABLED", True),
             "embedding_enabled": config.flag("EMBEDDING_ENABLED"),
             "skip_burn": config.flag("PIPELINE_SKIP_BURN", False),

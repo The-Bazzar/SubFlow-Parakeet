@@ -694,7 +694,7 @@ def _run_harness_translate_command(
             log("ERROR", f"Error: windowed MFA failed: {error}")
             return 1
 
-    if args.proofread and not args.no_proofread and env.get("PROOFREAD", "0") != "0":
+    if args.proofread and not args.no_proofread and env.get("PROOFREAD", "1") != "0":
         if env_flag(env.get("HARNESS_POST_API_PROOFREAD", "0")):
             proofread_provider = env.get("PROOFREAD_PROVIDER", "").strip() or env.get("TRANSLATE_PROVIDER", "").strip()
             if not proofread_provider:

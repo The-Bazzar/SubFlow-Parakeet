@@ -916,6 +916,34 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertEqual([len(b) for b in _plan_stage2_batches(parts_17[:3], 2)], [2, 1])
         self.assertEqual(_plan_stage2_batches([], 10), [[]])
 
+    def test_runner_defaults_to_proofread_enabled_with_continuity_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_path, _, _ = _make_project(root)
+            source = t.load_transcript(str(source_path))
+            ctx = t.TranscriptContext.from_json(str(source_path), "", "en", "zh")
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            # PROOFREAD omitted -> defaults to enabled (Phase 2.5 active + proofread_prompt.md present)
+            config = ProjectConfig(
+                root,
+                {
+                    "SEMANTIC_BACKEND": "harness",
+                    "HARNESS_PROVIDER": "antigravity",
+                    "HARNESS_STAGED_SESSIONS": "1",
+                },
+            )
+            with patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                outcome = run_harness_semantic_workflow(
+                    source,
+                    ctx,
+                    config,
+                    mfa_enabled=True,
+                    split_enabled=True,
+                    skip_knowledge=False,
+                )
+            self.assertTrue((outcome.job_dir / "input" / "prompts" / "proofread_prompt.md").is_file())
+            self.assertIn("proofread_prompt.md", (outcome.job_dir / "TASK.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

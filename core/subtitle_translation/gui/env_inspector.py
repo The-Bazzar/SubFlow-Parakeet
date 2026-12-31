@@ -21,12 +21,13 @@ from ..config import (
     resolve_harness_model,
     resolve_harness_provider,
     resolve_mfa_backend,
-    resolve_mfa_enabled,
+    resolve_mfa_mode,
     resolve_positive_int,
     resolve_semantic_backend,
 )
 from ..facade_compat import resolve_module_compat
 from ..process import capture_command
+from ..secret_vault import is_keychain_ref, resolve_secret_value
 from .config_files import list_config_files
 from .env_schema import _read_example_text, is_placeholder_secret
 
@@ -119,11 +120,13 @@ def inspect_environment(
     whisperx_installed = importlib.util.find_spec("whisperx") is not None
     torch_installed = importlib.util.find_spec("torch") is not None
 
+    mfa_mode = "off"
     mfa_enabled = False
     mfa_backend = "native"
     mfa_config_error = None
     try:
-        mfa_enabled = resolve_mfa_enabled(None, config.values)
+        mfa_mode = resolve_mfa_mode(None, config.values)
+        mfa_enabled = mfa_mode != "off"
         mfa_backend = resolve_mfa_backend(config.values)
     except ValueError as error:
         mfa_config_error = str(error)
@@ -189,6 +192,8 @@ def inspect_environment(
         raw_url = str(pcfg.get("url") or "").strip().lower()
         is_local_provider = any(h in raw_url for h in ("localhost", "127.0.0.1", "[::1]", ".local"))
         raw_key = str(pcfg.get("api_key") or "").strip() or (config.get(env_key, "").strip() if env_key else "")
+        if is_keychain_ref(raw_key):
+            raw_key, _ = resolve_secret_value(raw_key)
         has_key = bool(raw_key) if is_local_provider else (bool(raw_key) and not is_placeholder_secret(raw_key))
         api_providers.append({
             "provider": str(pname),
@@ -228,13 +233,15 @@ def inspect_environment(
         "parakeet": {"ok": False, "engine": asr_engine, "backend": config.get("PARAKEET_BACKEND", "auto"), "detail": "探测中…", "probing": True},
         "mfa": {
             "enabled": mfa_enabled,
+            "mode": mfa_mode,
+            "optional": mfa_mode == "auto",
             "backend": mfa_backend,
             "config_error": mfa_config_error,
             "manifest_path": str(mfa_manifest_path),
             "manifest_exists": mfa_manifest_path.is_file(),
             "ready": False,
             "detail": None,
-            "mode": None,
+            "runtime_mode": None,
             "profile": None,
             "use_g2p": False,
             "num_jobs": 1,
@@ -278,6 +285,7 @@ def inspect_environment(
             "api_key_configured": api_key_configured,
             "any_cloud_api_key_configured": any_cloud_api_key_configured,
             "mfa_enabled": mfa_enabled,
+            "mfa_mode": mfa_mode,
             "proofread": config.flag("PROOFREAD"),
             "split_enabled": config.flag("SPLIT_ENABLED", True),
             "embedding_enabled": config.flag("EMBEDDING_ENABLED"),
@@ -354,13 +362,15 @@ def inspect_environment(
     def _probe_mfa() -> tuple[str, dict[str, Any]]:
         mfa_status: dict[str, Any] = {
             "enabled": mfa_enabled,
+            "mode": mfa_mode,
+            "optional": mfa_mode == "auto",
             "backend": mfa_backend,
             "config_error": mfa_config_error,
             "manifest_path": str(mfa_manifest_path),
             "manifest_exists": mfa_manifest_path.is_file(),
             "ready": False,
             "detail": None,
-            "mode": None,
+            "runtime_mode": None,
             "profile": None,
             "use_g2p": False,
             "num_jobs": 1,
@@ -376,15 +386,18 @@ def inspect_environment(
             mfa_status["use_g2p"] = bool(getattr(runtime, "use_g2p", False))
             mfa_status["num_jobs"] = int(getattr(runtime, "num_jobs", 1))
             if getattr(runtime, "profile", "") == MFA_WSL_HF_PROFILE:
-                mfa_status["mode"] = "wsl_hf (G2P)"
+                mfa_status["runtime_mode"] = "wsl_hf (G2P)"
                 mfa_status["distribution"] = getattr(runtime, "distribution", "Ubuntu")
             elif getattr(runtime, "transport", "native") == "wsl":
-                mfa_status["mode"] = "wsl"
+                mfa_status["runtime_mode"] = "wsl"
                 mfa_status["distribution"] = getattr(runtime, "distribution", "")
             else:
-                mfa_status["mode"] = "native"
+                mfa_status["runtime_mode"] = "native"
         except Exception as error:
-            mfa_status["detail"] = str(error)
+            if mfa_mode == "auto":
+                mfa_status["detail"] = f"可选（auto 模式）：未检测到 MFA 运行时，将自动回退原生词级轴（{error}）"
+            else:
+                mfa_status["detail"] = str(error)
         return "mfa", mfa_status
 
     def _probe_harness() -> tuple[str, dict[str, Any]]:

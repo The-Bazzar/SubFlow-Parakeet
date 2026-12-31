@@ -16,10 +16,12 @@ from typing import Any
 from openai import OpenAI
 
 from subtitle_translation.artifacts import read_json_object
+from subtitle_translation.config import _unquote_env_value
 from subtitle_translation.events import emit_metric
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.project_logging import current_stage, log
 from subtitle_translation.prompt_defaults import _BUILTIN_PROVIDERS
+from subtitle_translation.secret_vault import is_keychain_ref, resolve_env_secrets
 from subtitle_translation.transcript_models import (
     LanguageFields,
     LLMBatchItem,
@@ -94,9 +96,12 @@ def load_env(script_dir: str) -> dict[str, str]:
                     continue
                 key, _, val = line.partition("=")
                 key, val = key.strip(), val.strip()
+                unquoted = _unquote_env_value(val)
+                if is_keychain_ref(unquoted):
+                    val = unquoted
                 if key and key not in env:
                     env[key] = val
-    return env
+    return resolve_env_secrets(env)
 
 
 _ORIG_LOAD_ENV = load_env

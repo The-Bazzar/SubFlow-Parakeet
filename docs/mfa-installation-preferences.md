@@ -150,8 +150,8 @@ subtitle-translation batch "URL1" "URL2"
 | 缓存 | 绑定音频、采用稿、模型/VAD、解析器和环境；命中仍探测资源，不再重复 segment/align |
 | 失败 | 保留采用稿，词轴不可用时标记粗时间/人工任务，不切换对齐器、不恢复旧听录文字 |
 
-当前窗口化路径按定稿跨段关系合并来源范围，窗口上限 60 秒/12 源单元，零额外 padding，不改变安装版本及 CPU 配额。语义断句与翻译已在其前完成，MFA 失败保留已有整句双语内容及来源粗时间。所有有效窗口一次 corpus align/批量导出，旧全文、单窗口和 partial 解析入口已删除，旧缓存不能冒充新窗口结果；见[当前架构](v2.1-architecture.md)与[corpus 执行契约](superpowers/specs/2026-11-13-windowed-mfa-corpus-batching.md)。
-Windows 原生执行目录为工具派生路径预留 100 字符，总预算 240；完整缓存 SHA-256 和窗口 ID 不缩短。缓存 generation 内 execution.json 指向原生执行目录；命中缓存只探测环境，不另建执行目录。旧成功缓存继续按原身份/摘要验证，不因路径修复强制重译。详见 [短执行目录设计](superpowers/specs/2026-11-13-native-mfa-short-work-directory.md)。
+当前窗口化路径按定稿跨段关系合并来源范围，窗口上限 60 秒/12 源单元，零额外 padding，不改变安装版本及 CPU 配额。语义断句与翻译已在其前完成，MFA 失败保留已有整句双语内容及来源粗时间。所有有效窗口一次 corpus align/批量导出，旧全文、单窗口和 partial 解析入口已删除，旧缓存不能冒充新窗口结果；整体流水线与配置说明见 [项目概览](../README.md) 与 [CLI 与环境配置](cli-and-env.md)。
+Windows 原生执行目录为工具派生路径预留 100 字符，总预算 240；完整缓存 SHA-256 和窗口 ID 不缩短。缓存 generation 内 `execution.json` 指向原生短执行目录；命中缓存只探测环境，不另建执行目录。旧成功缓存继续按原身份/摘要验证，不因路径修复强制重译。
 
 `glossary.md` 是语义术语库，不等于 MFA 发音词典。MFA 只负责对轴，实际字幕语义断句仍交给前置 LLM 阶段。
 
@@ -161,4 +161,4 @@ Windows 原生执行目录为工具派生路径预留 100 字符，总预算 240
 
 已有声学实测覆盖 Windows CLI + WSL Debian 英文短样本与缓存复用。Windows 原生已验证完整 setup 的声学模型/词典检查、CPU VAD 实际加载及 runtime 注册，模型缓存与输出目录带空格的 VAD 加载也通过实测。这不等于原生 corpus 声学质量、长音频或完整平台矩阵已验收；OOV/口音及真实 LLM 质量仍需独立验证，不自动修改 MFA_ENABLED。
 
-实现依据：[安装器](../core/subtitle_translation/mfa_setup.py)、[MFA 调用与资源约束](../core/subtitle_translation/mfa.py)、[环境指纹与 TextGrid 导出](../core/subtitle_translation/mfa_export.py)。数据流与验收边界见[当前架构](v2.1-architecture.md)。
+实现依据：[安装器](../core/subtitle_translation/mfa_setup.py)、[MFA 调用与资源约束](../core/subtitle_translation/mfa.py)、[环境指纹与 TextGrid 导出](../core/subtitle_translation/mfa_export.py)。数据流与验收边界见 [项目概览](../README.md)。

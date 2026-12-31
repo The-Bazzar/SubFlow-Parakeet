@@ -28,6 +28,13 @@ function isOn(v?: string): boolean {
   return ["1", "true", "yes", "on"].includes((v || "0").toLowerCase());
 }
 
+function normalizeMfaMode(v?: string): "auto" | "1" | "0" {
+  const clean = (v ?? "").trim().toLowerCase();
+  if (clean === "auto") return "auto";
+  if (["1", "true", "yes", "on"].includes(clean)) return "1";
+  return "0";
+}
+
 export function CommonSettingsSection() {
   const api = useWorkbenchStore((s) => s.api);
   const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
@@ -137,12 +144,21 @@ export function CommonSettingsSection() {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col @[480px]:flex-row @[480px]:items-center justify-between gap-2.5 px-4 py-3">
             <div>
-              <div className="text-[13.5px] font-medium text-ink">启用 MFA 声学对轴</div>
-              <div className="text-xs text-ink-muted">英文词级强制对齐</div>
+              <div className="text-[13.5px] font-medium text-ink">MFA 声学对轴模式</div>
+              <div className="text-xs text-ink-muted">auto 自动探测英文与运行时，不可用时回退原生词级轴</div>
             </div>
-            <Switch checked={isOn(vals.MFA_ENABLED)} onCheckedChange={(c) => setKey("MFA_ENABLED", c ? "1" : "0")} />
+            <Select value={normalizeMfaMode(vals.MFA_ENABLED)} onValueChange={(v) => setKey("MFA_ENABLED", v)}>
+              <SelectTrigger className="w-full @[480px]:w-56"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="auto">智能自动（auto）</SelectItem>
+                  <SelectItem value="1">强制开启（仅英文）</SelectItem>
+                  <SelectItem value="0">关闭（原生词级轴）</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <div>

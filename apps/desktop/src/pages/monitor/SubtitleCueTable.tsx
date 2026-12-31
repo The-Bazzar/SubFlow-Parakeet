@@ -159,10 +159,11 @@ const CueRow = React.memo(function CueRow({
 
         {qc && qc.flags.length > 0 ? (
           <div className="flex flex-wrap gap-1">
-            {qc.flags.slice(0, 2).map((fl) => (
+            {qc.flags.slice(0, 3).map((fl) => (
               <Badge
                 key={fl.code}
                 tone={fl.severity === "danger" ? "danger" : "warn"}
+                title={fl.message || fl.label}
                 className="text-[10.5px] px-1.5 py-0"
               >
                 {fl.label}
@@ -547,7 +548,7 @@ export function SubtitleCueTable({ showReplace, onCloseReplace }: Props) {
               variant="outline"
               size="xs"
               onClick={jumpToNextQcIssue}
-              title="定位下一条存在读速、时长或重叠告警的字幕"
+              title="定位下一条存在读速、时长、重叠或语义质检告警的字幕"
               className="shrink-0"
             >
               <AlertTriangle className="size-3.5 text-warn" />

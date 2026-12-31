@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import re
 import subprocess
 import tempfile
 import unittest
@@ -177,6 +179,157 @@ class OssReleaseExporterTests(unittest.TestCase):
                 self.assertNotIn("CONTRIBUTING.md", win_names)
                 self.assertNotIn("scripts/setup.sh", win_names)
                 self.assertNotIn("scripts/export_oss_release.py", win_names)
+
+    def _init_minimal_repo(self, src_repo: Path, *, with_exe: bool) -> None:
+        src_repo.mkdir(parents=True, exist_ok=True)
+        (src_repo / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "6.0.0"\n', encoding="utf-8")
+        (src_repo / "README.md").write_text("# Demo OSS\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-b", "master"], cwd=src_repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=src_repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=src_repo, check=True, capture_output=True)
+        subprocess.run(["git", "add", "pyproject.toml", "README.md"], cwd=src_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial"], cwd=src_repo, check=True, capture_output=True)
+        if with_exe:
+            (src_repo / "dist").mkdir(parents=True, exist_ok=True)
+            (src_repo / "dist" / "SubFlowParakeet.exe").write_bytes(b"MZ-test")
+
+    def _parse_sha256sums(self, sums_path: Path) -> dict[str, str]:
+        entries: dict[str, str] = {}
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            digest, filename = line.split("  ", 1)
+            entries[filename] = digest
+        return entries
+
+    def test_export_with_prebuilt_exe_creates_source_and_windows_zips_and_matching_checksums(self) -> None:
+        mod = _load_exporter()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src_repo = base / "src"
+            out_dir = base / "out"
+            self._init_minimal_repo(src_repo, with_exe=True)
+
+            result = mod.export_clean_release(src_repo, out_dir, include_windows_launcher=True, init_git=False)
+            source_zip = Path(result["source_zip"])
+            windows_zip = Path(result["windows_zip"])
+            sums_file = Path(result["sha256sums"])
+
+            self.assertEqual(source_zip.name, "SubFlow-Parakeet-v6.0.0-source.zip")
+            self.assertEqual(windows_zip.name, "SubFlow-Parakeet-v6.0.0-windows.zip")
+            self.assertTrue(source_zip.is_file())
+            self.assertTrue(windows_zip.is_file())
+
+            sums = self._parse_sha256sums(sums_file)
+            self.assertEqual(set(sums.keys()), {source_zip.name, windows_zip.name})
+            self.assertEqual(sums[source_zip.name], hashlib.sha256(source_zip.read_bytes()).hexdigest())
+            self.assertEqual(sums[windows_zip.name], hashlib.sha256(windows_zip.read_bytes()).hexdigest())
+
+    def test_export_without_prebuilt_exe_creates_only_source_zip_and_matching_checksums(self) -> None:
+        mod = _load_exporter()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src_repo = base / "src"
+            out_dir = base / "out"
+            self._init_minimal_repo(src_repo, with_exe=False)
+
+            result = mod.export_clean_release(src_repo, out_dir, include_windows_launcher=True, init_git=False)
+            source_zip = Path(result["source_zip"])
+            sums_file = Path(result["sha256sums"])
+
+            self.assertEqual(source_zip.name, "SubFlow-Parakeet-v6.0.0-source.zip")
+            self.assertTrue(source_zip.is_file())
+            self.assertEqual(result["windows_zip"], "")
+            self.assertEqual(list(out_dir.glob("*windows.zip")), [])
+
+            sums = self._parse_sha256sums(sums_file)
+            self.assertEqual(set(sums.keys()), {source_zip.name})
+            self.assertEqual(sums[source_zip.name], hashlib.sha256(source_zip.read_bytes()).hexdigest())
+
+    def test_release_docs_and_cli_env_doc_match_actual_ci_artifacts_and_defaults(self) -> None:
+        stale_zip_re = re.compile(r"SubFlow-Parakeet-v[^\s`'\"]*windows\.zip", re.IGNORECASE)
+        required_artifacts = (
+            "SubFlow-Parakeet-*-x64-setup.exe",
+            "SubFlowParakeet.exe",
+            "SubFlow-Parakeet-v*-source.zip",
+            "SHA256SUMS.txt",
+        )
+        for rel in ("README.md", "README_EN.md", ".github/workflows/release.yml", "llms.txt"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIsNone(stale_zip_re.search(text), f"{rel} must not reference non-existent windows.zip bundle")
+            for artifact in required_artifacts:
+                self.assertIn(artifact, text, f"{rel} should document {artifact}")
+            # P1-D: standalone SubFlowParakeet.exe must not promise unconditional zero-Python auto-bootstrap
+            for bad_promise in (
+                "首次启动同样自动配置",
+                "first launch likewise provisions",
+                "same auto-bootstrap",
+            ):
+                self.assertNotIn(bad_promise, text, f"{rel} must not overpromise standalone EXE auto-bootstrap")
+            self.assertIn("resources/runtime/", text, f"{rel} should state NSIS vs standalone EXE runtime prerequisite")
+
+        cli_env = (ROOT / "docs" / "cli-and-env.md").read_text(encoding="utf-8")
+        mfa_line = next(line for line in cli_env.splitlines() if line.startswith("| MFA_ENABLED |"))
+        self.assertIn("模板 auto", mfa_line)
+        self.assertNotIn("模板 1", mfa_line)
+        qa_line = next(line for line in cli_env.splitlines() if line.startswith("| TRANSLATE_QA_REPAIR |"))
+        self.assertIn("直连 API", qa_line)
+        harness_line = next(line for line in cli_env.splitlines() if line.startswith("| HARNESS_PROVIDER |"))
+        for provider in ("antigravity", "codex", "deepseek"):
+            self.assertIn(provider, harness_line)
+        gui_line = next(line for line in cli_env.splitlines() if line.startswith("| gui |"))
+        self.assertNotIn("v4", gui_line)
+        self.assertIn("keychain:<KEY>", cli_env)
+        self.assertIn("ass_baseline.json", cli_env)
+        proofread_line = next(line for line in cli_env.splitlines() if line.startswith("| proofread |"))
+        self.assertIn("--reexport-only", proofread_line)
+        self.assertIn("--export-only", cli_env)
+        self.assertIn("零 LLM 请求", cli_env)
+
+        skill = (ROOT / "skills" / "subflow-parakeet" / "SKILL.md").read_text(encoding="utf-8")
+        skill_mfa = next(line for line in skill.splitlines() if line.startswith("| `MFA_ENABLED` |"))
+        self.assertIn("auto", skill_mfa)
+
+    def test_p2c_public_export_tree_has_zero_broken_relative_markdown_links(self) -> None:
+        import subprocess
+
+        mod = _load_exporter()
+        tracked = subprocess.check_output(
+            ["git", "ls-files"],
+            cwd=str(ROOT),
+            text=True,
+        ).splitlines()
+        pruned_prefixes = [p.rstrip("/") for p in mod.PRUNE_FROM_PUBLIC_EXPORT]
+
+        def is_pruned(rel: str) -> bool:
+            norm = rel.replace("\\", "/")
+            return any(norm == pref or norm.startswith(pref + "/") for pref in pruned_prefixes)
+
+        public_files = {f.replace("\\", "/") for f in tracked if not is_pruned(f)}
+        link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
+        broken: list[str] = []
+        for rel in sorted(public_files):
+            if not rel.endswith(".md"):
+                continue
+            md_path = ROOT / rel
+            text = md_path.read_text(encoding="utf-8", errors="replace")
+            for match in link_re.finditer(text):
+                target = match.group(1).strip()
+                if not target or "://" in target or target.startswith("mailto:"):
+                    continue
+                resolved = (md_path.parent / target).resolve()
+                try:
+                    rel_target = resolved.relative_to(ROOT.resolve()).as_posix()
+                except ValueError:
+                    rel_target = ""
+                exists_in_public = rel_target in public_files or (
+                    bool(rel_target) and any(k.startswith(rel_target + "/") for k in public_files)
+                )
+                if not exists_in_public:
+                    line_no = text[: match.start()].count("\n") + 1
+                    broken.append(f"{rel}:{line_no} -> {target}")
+        self.assertEqual(broken, [], f"Broken relative links in public export tree: {broken}")
 
 
 if __name__ == "__main__":

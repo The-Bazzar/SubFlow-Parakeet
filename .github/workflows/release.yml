@@ -156,7 +156,8 @@ jobs:
           body: |
             ### 下载指引 / Quick Download Guide
 
-            - **Windows（推荐 · 零 Python 开箱即用）**：下载 `SubFlow-Parakeet-*-x64-setup.exe` 安装器（首次启动自动图形化配置隔离 Python 3.13 环境）或便携单文件 `SubFlowParakeet.exe`；已有源码/环境包可下载 `SubFlow-Parakeet-v*-windows.zip` 后运行 `install.bat`。
-            - **macOS (Apple Silicon)**：下载 `.dmg` 镜像或运行 `./scripts/setup.sh --profile recommended`。
-            - **Linux (x64)**：下载 `.AppImage` / `.deb` 或运行 `./scripts/setup.sh --profile recommended`。
+            - **Windows 安装器（推荐，全新零 Python 首次安装）**：`SubFlow-Parakeet-*-x64-setup.exe`（随包携带 `resources/runtime/` 与 `uv.exe`，首次启动自动图形化配置隔离 Python 3.13 环境）。
+            - **Windows 独立桌面端二进制**：`SubFlowParakeet.exe`（单文件桌面壳，不含随包 `resources/runtime/`；适用于已初始化 `%LOCALAPPDATA%\subtitle-translation-parakeet\runtime`、同目录放置 `runtime/` 或本地源码 `.venv` 的环境；首次零 Python 安装请选上方 NSIS 安装器）。
+            - **跨平台源码包**：`SubFlow-Parakeet-v*-source.zip`（解压后可运行 `install.bat` / `./scripts/setup.sh` 从源码初始化）。
+            - **macOS (Apple Silicon)**：`.dmg` 镜像；**Linux (x64)**：`.AppImage` / `.deb`；全部附 `SHA256SUMS.txt` 校验。
           files: combined-artifacts/*

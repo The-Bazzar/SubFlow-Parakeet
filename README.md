@@ -103,12 +103,14 @@
 
 仓库内置标准化的 [llms.txt](llms.txt) 与 [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md)，供任意 AI Agent 直接读取安装决策树、CLI 契约与排障流程。
 
-### Windows 发行版（推荐：开箱即用零 Python 安装）
+### 发行版下载（推荐：零 Python 开箱即用）
 
-前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 下载（预构建安装包面向 **Windows**；macOS / Linux 同步提供 CI 构建产物与 `scripts/build_desktop.sh` / `scripts/dev_desktop.sh`）：
+前往 [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) 按平台下载（全部产物附 `SHA256SUMS.txt` 校验）：
 
-- **方式 A（推荐，纯新手零配置）**：下载运行 `SubFlow-Parakeet-6.0.0-x64-setup.exe`（约 28 MB，当前用户安装无需管理员权限，内嵌核心代码与 `uv.exe`）。安装后直接打开，首次启动以图形化界面自动配置隔离 Python 3.13 环境（支持界面内填代理重试，原子清单提交，断网中断可自动自愈），完成后直接进入 **「3 步新手向导」**。
-- **方式 B（便携版 / 已有源码 `.venv`）**：下载 `SubFlow-Parakeet-v6.0.0-windows.zip` 解压后运行一次 `install.bat`，再启动 `SubFlowParakeet.exe`。
+- **Windows 安装器（推荐，零 Python 开箱即用）**：`SubFlow-Parakeet-*-x64-setup.exe`（约 28 MB，当前用户安装无需管理员权限，随包携带 `resources/runtime/` 与 `uv.exe`）。首次启动以图形化界面自动配置隔离 Python 3.13 环境（支持界面内填代理重试，原子清单提交，断网中断可自动自愈），完成后直接进入 **「3 步新手向导」**。
+- **Windows 便携单文件桌面端**：`SubFlowParakeet.exe`（免安装桌面壳二进制，本身不包含随包 `resources/runtime/`；需在已通过安装器/源码初始化过的环境、`%LOCALAPPDATA%\subtitle-translation-parakeet\runtime` 已就绪，或同目录附带 `runtime/` 资源/源码 `.venv` 时使用；全新无 Python 机器请优先使用上方 NSIS 安装器）。
+- **跨平台源码包**：`SubFlow-Parakeet-v*-source.zip`（解压后可运行 `install.bat` / `./scripts/setup.sh` 从源码初始化）。
+- **macOS (Apple Silicon)**：`.dmg` 镜像；**Linux (x64)**：`.AppImage` / `.deb`。
 
 ### 最小 `.env` 快速配置（仅需 3–5 项）
 

@@ -16,6 +16,7 @@ import type {
   JobRecord,
   LogLine,
   MediaPeaksResponse,
+  MigrateSecretsResponse,
   ProjectSummary,
   ProviderModelsResponse,
   ProviderTestResponse,
@@ -29,10 +30,18 @@ import type {
 export class ApiError extends Error {
   status: number;
   detail: unknown;
-  constructor(status: number, message: string, detail?: unknown) {
+  code?: string;
+  payload: Record<string, unknown> | null;
+  constructor(status: number, message: string, detail?: unknown, code?: string) {
     super(message);
     this.status = status;
     this.detail = detail;
+    this.payload =
+      typeof detail === "object" && detail !== null && !Array.isArray(detail)
+        ? (detail as Record<string, unknown>)
+        : null;
+    this.code =
+      code ?? (typeof this.payload?.code === "string" ? this.payload.code : undefined);
   }
 }
 
@@ -168,16 +177,32 @@ export class SubFlowApiClient {
     filePath: string,
     expectedSha256: string,
     segmentsPatch: Record<string, unknown>[],
-    reexport = true
-  ): Promise<SubtitleDocument & { saved: boolean; changed_events?: number; exported_files?: string[] }> {
+    reexport = true,
+    options?: {
+      assPolicy?: "protect" | "overwrite" | "save_new";
+      overwriteAssSha256?: string | null;
+    }
+  ): Promise<
+    SubtitleDocument & {
+      saved: boolean;
+      changed_events?: number;
+      exported_files?: string[];
+      saved_ass_path?: string;
+    }
+  > {
+    const body: Record<string, unknown> = {
+      path: filePath,
+      expected_sha256: expectedSha256,
+      segments_patch: segmentsPatch,
+      reexport,
+      ass_policy: options?.assPolicy ?? "protect",
+    };
+    if (options?.overwriteAssSha256) {
+      body.overwrite_ass_sha256 = options.overwriteAssSha256;
+    }
     return this.req("/api/workspace/subtitles", {
       method: "PUT",
-      body: JSON.stringify({
-        path: filePath,
-        expected_sha256: expectedSha256,
-        segments_patch: segmentsPatch,
-        reexport,
-      }),
+      body: JSON.stringify(body),
     });
   }
   readArtifact(filePath: string): Promise<ArtifactDocument> {
@@ -198,11 +223,17 @@ export class SubFlowApiClient {
   exportSubtitles(
     filePath: string,
     format: "vtt" | "srt_bilingual" | "srt_target" | "fcpxml" | "csv" | "txt_bilingual" | "markdown",
-    bilingual = true
+    bilingual = true,
+    options?: { fps?: string; width?: number; height?: number; start_tc?: string }
   ): Promise<ExportSubtitleResponse> {
+    const body: Record<string, unknown> = { path: filePath, format, bilingual };
+    if (options?.fps) body.fps = options.fps;
+    if (typeof options?.width === "number") body.width = options.width;
+    if (typeof options?.height === "number") body.height = options.height;
+    if (options?.start_tc) body.start_tc = options.start_tc;
     return this.req("/api/workspace/subtitles/export", {
       method: "POST",
-      body: JSON.stringify({ path: filePath, format, bilingual }),
+      body: JSON.stringify(body),
     });
   }
   getSceneCuts(path: string): Promise<SceneCutsResponse> {
@@ -229,11 +260,18 @@ export class SubFlowApiClient {
   getEnvConfig(): Promise<EnvConfigResponse> {
     return this.req("/api/config/env");
   }
-  saveEnvConfig(payload: { updates?: Record<string, string>; raw_text?: string }): Promise<EnvConfigResponse> {
+  saveEnvConfig(payload: {
+    updates?: Record<string, string>;
+    raw_text?: string;
+    store_secrets_in_keychain?: boolean;
+  }): Promise<EnvConfigResponse> {
     return this.req("/api/config/env", { method: "PUT", body: JSON.stringify(payload) });
   }
   syncMissingEnv(): Promise<EnvConfigResponse> {
     return this.req("/api/config/env/sync", { method: "POST" });
+  }
+  migrateSecretsToKeychain(): Promise<MigrateSecretsResponse> {
+    return this.req("/api/config/secrets/migrate", { method: "POST" });
   }
   getProviders(): Promise<{
     path: string;

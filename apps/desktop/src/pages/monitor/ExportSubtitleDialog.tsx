@@ -134,10 +134,128 @@ interface Props {
   cueCount: number;
 }
 
+export const FCPXML_FPS_PRESETS: readonly { value: string; label: string }[] = [
+  { value: "", label: "自动探测视频" },
+  { value: "23.976", label: "23.976 fps" },
+  { value: "24", label: "24 fps" },
+  { value: "25", label: "25 fps" },
+  { value: "29.97", label: "29.97 fps" },
+  { value: "30", label: "30 fps" },
+  { value: "50", label: "50 fps" },
+  { value: "59.94", label: "59.94 fps" },
+  { value: "60", label: "60 fps" },
+];
+
+export const FCPXML_RESOLUTION_PRESETS: readonly { value: string; label: string; width?: number; height?: number }[] = [
+  { value: "", label: "自动探测分辨率" },
+  { value: "1280x720", label: "1280×720 (720p)", width: 1280, height: 720 },
+  { value: "1920x1080", label: "1920×1080 (1080p)", width: 1920, height: 1080 },
+  { value: "3840x2160", label: "3840×2160 (4K)", width: 3840, height: 2160 },
+];
+
+export interface FcpxmlPresetState {
+  fps: string;
+  res: string;
+  startTc: string;
+}
+
+export const DEFAULT_FCPXML_PRESET_STATE: FcpxmlPresetState = {
+  fps: "",
+  res: "",
+  startTc: "",
+};
+
+export interface FcpxmlExportOptions {
+  fps?: string;
+  width?: number;
+  height?: number;
+  start_tc?: string;
+}
+
+export function buildFcpxmlExportOptions(state: FcpxmlPresetState): FcpxmlExportOptions | undefined {
+  const resPreset = FCPXML_RESOLUTION_PRESETS.find((r) => r.value === state.res);
+  const opts: FcpxmlExportOptions = {};
+  const fps = state.fps.trim();
+  const startTc = state.startTc.trim();
+  if (fps) opts.fps = fps;
+  if (resPreset?.width && resPreset?.height) {
+    opts.width = resPreset.width;
+    opts.height = resPreset.height;
+  }
+  if (startTc) opts.start_tc = startTc;
+  return Object.keys(opts).length > 0 ? opts : undefined;
+}
+
+export interface ExportDialogSessionState {
+  docPath: string;
+  generation: number;
+  presets: FcpxmlPresetState;
+  exportedMap: Record<string, ExportSubtitleResponse>;
+}
+
+export function createExportDialogSession(docPath = ""): ExportDialogSessionState {
+  return {
+    docPath,
+    generation: 0,
+    presets: { ...DEFAULT_FCPXML_PRESET_STATE },
+    exportedMap: {},
+  };
+}
+
+export function reconcileExportDialogDocChange(
+  session: ExportDialogSessionState,
+  nextDocPath: string
+): ExportDialogSessionState {
+  if (session.docPath === nextDocPath) {
+    return session;
+  }
+  return {
+    docPath: nextDocPath,
+    generation: session.generation + 1,
+    presets: { ...DEFAULT_FCPXML_PRESET_STATE },
+    exportedMap: {},
+  };
+}
+
+export function applyExportResponseIfCurrent(
+  session: ExportDialogSessionState,
+  requestDocPath: string,
+  requestGeneration: number,
+  formatId: string,
+  response: ExportSubtitleResponse
+): { accepted: boolean; session: ExportDialogSessionState } {
+  if (session.docPath !== requestDocPath || session.generation !== requestGeneration) {
+    return { accepted: false, session };
+  }
+  return {
+    accepted: true,
+    session: {
+      ...session,
+      exportedMap: { ...session.exportedMap, [formatId]: response },
+    },
+  };
+}
+
+function formatTimelineSourceLabel(source: string): string {
+  switch (source) {
+    case "probed":
+      return "探测";
+    case "explicit":
+      return "手动";
+    default:
+      return "回落默认";
+  }
+}
+
 export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueCount }: Props) {
   const api = useWorkbenchStore((s) => s.api);
+  const docPath = doc?.path || "";
   const [busyId, setBusyId] = React.useState<string>("");
-  const [exportedMap, setExportedMap] = React.useState<Record<string, ExportSubtitleResponse>>({});
+  const [session, setSession] = React.useState<ExportDialogSessionState>(() =>
+    createExportDialogSession(docPath)
+  );
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
 
   React.useEffect(() => {
     if (!open) {
@@ -146,10 +264,27 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
   }, [open]);
 
   React.useEffect(() => {
-    setExportedMap({});
-  }, [doc?.path]);
+    setSession((prev) => {
+      const next = reconcileExportDialogDocChange(prev, docPath);
+      if (next !== prev) {
+        sessionRef.current = next;
+        setBusyId("");
+      }
+      return next;
+    });
+  }, [docPath]);
 
-  const docPath = doc?.path || "";
+  const { presets, exportedMap } = session;
+  const fcpxmlOptions = React.useMemo(() => buildFcpxmlExportOptions(presets), [presets]);
+
+  const updatePresets = React.useCallback((patch: Partial<FcpxmlPresetState>) => {
+    setSession((prev) => {
+      const next = { ...prev, presets: { ...prev.presets, ...patch } };
+      sessionRef.current = next;
+      return next;
+    });
+  }, []);
+
   const projectDir = doc?.project_path || (docPath ? docPath.replace(/[\\/][^\\/]+$/, "") : "");
   const stem = React.useMemo(() => {
     const name = basename(docPath);
@@ -161,10 +296,20 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
 
   const runExport = async (spec: ExportFormatSpec) => {
     if (!api || !docPath || busyId) return;
+    const reqDocPath = docPath;
+    const reqGeneration = sessionRef.current.generation;
+    const reqOptions = spec.id === "fcpxml" ? fcpxmlOptions : undefined;
     setBusyId(spec.id);
     try {
-      const res = await api.exportSubtitles(docPath, spec.id, true);
-      setExportedMap((prev) => ({ ...prev, [spec.id]: res }));
+      const res = await api.exportSubtitles(reqDocPath, spec.id, true, reqOptions);
+      let accepted = false;
+      setSession((prev) => {
+        const applied = applyExportResponseIfCurrent(prev, reqDocPath, reqGeneration, spec.id, res);
+        accepted = applied.accepted;
+        sessionRef.current = applied.session;
+        return applied.session;
+      });
+      if (!accepted) return;
       toast.success(`已导出 ${spec.title}：${res.filename}`, {
         action: {
           label: "定位文件",
@@ -172,23 +317,49 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
         },
       });
     } catch (err) {
+      if (sessionRef.current.docPath !== reqDocPath || sessionRef.current.generation !== reqGeneration) {
+        return;
+      }
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyId("");
+      if (sessionRef.current.docPath === reqDocPath && sessionRef.current.generation === reqGeneration) {
+        setBusyId("");
+      }
     }
   };
 
   const runExportAll = async () => {
     if (!api || !docPath || busyId) return;
+    const reqDocPath = docPath;
+    const reqGeneration = sessionRef.current.generation;
+    const reqFcpxmlOptions = fcpxmlOptions;
     setBusyId("__all__");
     let okCount = 0;
     let lastPath = "";
     try {
       for (const spec of EXPORT_FORMAT_SPECS) {
-        const res = await api.exportSubtitles(docPath, spec.id, true);
-        setExportedMap((prev) => ({ ...prev, [spec.id]: res }));
+        if (sessionRef.current.docPath !== reqDocPath || sessionRef.current.generation !== reqGeneration) {
+          return;
+        }
+        const res = await api.exportSubtitles(
+          reqDocPath,
+          spec.id,
+          true,
+          spec.id === "fcpxml" ? reqFcpxmlOptions : undefined
+        );
+        let accepted = false;
+        setSession((prev) => {
+          const applied = applyExportResponseIfCurrent(prev, reqDocPath, reqGeneration, spec.id, res);
+          accepted = applied.accepted;
+          sessionRef.current = applied.session;
+          return applied.session;
+        });
+        if (!accepted) return;
         okCount += 1;
         lastPath = res.path;
+      }
+      if (sessionRef.current.docPath !== reqDocPath || sessionRef.current.generation !== reqGeneration) {
+        return;
       }
       toast.success(`已一次性导出全部 ${okCount} 种格式至当前项目目录`, {
         action: lastPath
@@ -199,9 +370,14 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
           : undefined,
       });
     } catch (err) {
+      if (sessionRef.current.docPath !== reqDocPath || sessionRef.current.generation !== reqGeneration) {
+        return;
+      }
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyId("");
+      if (sessionRef.current.docPath === reqDocPath && sessionRef.current.generation === reqGeneration) {
+        setBusyId("");
+      }
     }
   };
 
@@ -305,6 +481,79 @@ export function ExportSubtitleDialog({ open, onOpenChange, doc, dirtyCount, cueC
                 <pre className="rounded-lg bg-canvas/75 border border-line/70 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-ink-muted overflow-x-auto whitespace-pre-wrap">
                   {spec.preview}
                 </pre>
+
+                {spec.id === "fcpxml" ? (
+                  <div className="flex flex-col gap-1.5 pt-0.5 text-[11.5px] text-ink-muted">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1.5">
+                        <span>帧率</span>
+                        <select
+                          value={presets.fps}
+                          onChange={(e) => updatePresets({ fps: e.target.value })}
+                          aria-label="FCPXML 帧率"
+                          className="h-6 rounded-md border border-line bg-canvas px-1.5 text-[11.5px] text-ink outline-none focus:border-accent"
+                        >
+                          {FCPXML_FPS_PRESETS.map((opt) => (
+                            <option key={opt.value || "auto"} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span>分辨率</span>
+                        <select
+                          value={presets.res}
+                          onChange={(e) => updatePresets({ res: e.target.value })}
+                          aria-label="FCPXML 分辨率"
+                          className="h-6 rounded-md border border-line bg-canvas px-1.5 text-[11.5px] text-ink outline-none focus:border-accent"
+                        >
+                          {FCPXML_RESOLUTION_PRESETS.map((opt) => (
+                            <option key={opt.value || "auto"} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span>起始时间码</span>
+                        <input
+                          type="text"
+                          value={presets.startTc}
+                          onChange={(e) => updatePresets({ startTc: e.target.value })}
+                          placeholder="自动（如 01:00:00:00）"
+                          aria-label="FCPXML 起始时间码"
+                          className="h-6 w-36 rounded-md border border-line bg-canvas px-2 font-mono text-[11px] text-ink outline-none placeholder:font-sans placeholder:text-ink-subtle focus:border-accent"
+                        />
+                      </label>
+                    </div>
+                    {presets.fps && !presets.startTc.trim() ? (
+                      <span className="text-[11px] text-ink-subtle">
+                        手动覆盖帧率时默认沿用原视频起始秒数换算时间码；如需固定时间码标签（如 01:00:00:00）请在上方填写。
+                      </span>
+                    ) : null}
+                    {done?.timeline ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={done.timeline.source === "fallback" ? "warn" : "ok"}>
+                          {done.timeline.width}×{done.timeline.height} · {done.timeline.fps_label} fps (
+                          {formatTimelineSourceLabel(done.timeline.source)}) · TC {done.timeline.start_tc}
+                        </Badge>
+                        {done.timeline.vfr_detected || done.timeline.note ? (
+                          <span
+                            className={
+                              done.timeline.vfr_detected
+                                ? "inline-flex items-center gap-1 text-[11px] text-warn"
+                                : "inline-flex items-center gap-1 text-[11px] text-ink-subtle"
+                            }
+                          >
+                            {done.timeline.vfr_detected ? <AlertCircle className="size-3 shrink-0" /> : null}
+                            {done.timeline.note || "检测到可变帧率，已近似为标准恒定帧率"}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             );
           })}

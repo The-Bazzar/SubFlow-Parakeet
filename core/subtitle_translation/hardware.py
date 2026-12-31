@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .secret_vault import is_keychain_ref, resolve_secret_value
 
 logger = logging.getLogger(__name__)
 
@@ -363,6 +364,8 @@ def _has_env_secret_or_harness(project_dir: Path) -> tuple[bool, str]:
                 for _name, cfg in data.items():
                     if isinstance(cfg, dict):
                         api_key = str(cfg.get("api_key") or "").strip()
+                        if is_keychain_ref(api_key):
+                            api_key, _ = resolve_secret_value(api_key)
                         if api_key and not api_key.startswith(("YOUR_", "<", "sk-xxx")):
                             return True, "LLM API (providers.json 已配置)"
         except (OSError, ValueError) as exc:
@@ -431,18 +434,18 @@ def run_doctor(project_dir: Path, workspace_dir: Path | None = None) -> dict[str
         "detail": f"Python {platform.python_version()} ({sys.executable})",
     })
 
-    has_v4_server = (
+    has_desktop_server = (
         importlib.util.find_spec("fastapi") is not None
         and importlib.util.find_spec("uvicorn") is not None
     )
     checks.append({
         "name": "desktop_ui",
         "ok": True,
-        "status": "ok" if has_v4_server else "optional_missing",
+        "status": "ok" if has_desktop_server else "optional_missing",
         "detail": (
-            "v4 桌面后端 (FastAPI + Uvicorn) 已就绪"
-            if has_v4_server
-            else "未安装 v4 桌面后端依赖（纯 CLI 可正常使用，安装桌面后端请运行 `uv sync --extra desktop`）"
+            "桌面后端 (FastAPI + Uvicorn) 已就绪"
+            if has_desktop_server
+            else "未安装桌面后端依赖（纯 CLI 可正常使用，安装桌面后端请运行 `uv sync --extra desktop`）"
         ),
     })
 

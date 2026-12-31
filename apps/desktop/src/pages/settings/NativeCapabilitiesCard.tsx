@@ -1,16 +1,27 @@
 import * as React from "react";
-import { Bell, ExternalLink, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { Bell, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { getPlatform, type AppUpdateInfo, type KeychainStatus } from "@/lib/platform";
+import type { EnvConfigResponse } from "@/lib/types";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
-export function NativeCapabilitiesCard() {
+interface NativeCapabilitiesCardProps {
+  refreshTrigger?: number;
+  onSecretsMigrated?: (env: EnvConfigResponse) => void;
+}
+
+export function NativeCapabilitiesCard({ refreshTrigger = 0, onSecretsMigrated }: NativeCapabilitiesCardProps = {}) {
+  const api = useWorkbenchStore((s) => s.api);
   const appVersion = useWorkbenchStore((s) => s.appVersion);
+  const refreshHealth = useWorkbenchStore((s) => s.refreshHealth);
   const platform = React.useMemo(() => getPlatform(), []);
   const [keychain, setKeychain] = React.useState<KeychainStatus | null>(null);
+  const [plaintextSecretKeys, setPlaintextSecretKeys] = React.useState<string[]>([]);
+  const [envKeychainAvailable, setEnvKeychainAvailable] = React.useState(false);
+  const [migrating, setMigrating] = React.useState(false);
   const [checkingUpdate, setCheckingUpdate] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<AppUpdateInfo | null>(null);
 
@@ -26,6 +37,45 @@ export function NativeCapabilitiesCard() {
       active = false;
     };
   }, [platform]);
+
+  React.useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api
+      .getEnvConfig()
+      .then((res) => {
+        if (!active) return;
+        setPlaintextSecretKeys(res.plaintext_secret_keys || []);
+        setEnvKeychainAvailable(Boolean(res.keychain_available));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [api, refreshTrigger]);
+
+  const handleMigrateSecrets = async () => {
+    if (!api || migrating) return;
+    setMigrating(true);
+    try {
+      const res = await api.migrateSecretsToKeychain();
+      setPlaintextSecretKeys(res.env.plaintext_secret_keys || []);
+      setEnvKeychainAvailable(Boolean(res.env.keychain_available));
+      onSecretsMigrated?.(res.env);
+      void refreshHealth();
+      if (res.ok) {
+        toast.success(`已将 ${res.migrated_keys.length} 个密钥迁入系统密钥库`);
+      } else {
+        const failedKeys = Object.keys(res.failed || {});
+        const failedDetail = failedKeys.length > 0 ? `（${failedKeys.join("、")}）` : "";
+        toast.warning(`已迁移 ${res.migrated_keys.length} 个密钥，${failedKeys.length} 个失败${failedDetail}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMigrating(false);
+    }
+  };
 
   const handleCheckAppUpdate = async () => {
     if (!platform.checkAppUpdate) {
@@ -92,20 +142,44 @@ export function NativeCapabilitiesCard() {
               <ShieldCheck className="size-4" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[13.5px] font-medium text-ink">系统密钥库与原生扫描</span>
                 <Badge tone={keychain?.available ? "ok" : "neutral"} dot>
                   {keychain?.available ? keychain.backendLabel : "Web 回退模式"}
                 </Badge>
+                {plaintextSecretKeys.length > 0 ? (
+                  <Badge tone="warn" title={plaintextSecretKeys.join(", ")}>
+                    明文密钥 {plaintextSecretKeys.length} 项
+                  </Badge>
+                ) : null}
               </div>
               <p className="mt-0.5 text-[11.5px] text-ink-subtle">
-                {platform.runtime === "tauri"
-                  ? "原生工作区扫描、系统密钥库与桌面通知已启用"
-                  : "浏览器预览模式 · 桌面端自动启用全部原生能力"}
+                {plaintextSecretKeys.length > 0
+                  ? `检测到 ${plaintextSecretKeys.length} 个明文密钥（${plaintextSecretKeys.join("、")}）`
+                  : platform.runtime === "tauri"
+                    ? "原生工作区扫描、系统密钥库与桌面通知已启用"
+                    : "浏览器预览模式 · 桌面端自动启用全部原生能力"}
               </p>
             </div>
           </div>
-          <span className="font-mono text-xs text-ink-muted shrink-0">v{appVersion}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {plaintextSecretKeys.length > 0 && keychain?.available && envKeychainAvailable ? (
+              <Button
+                variant="tonal"
+                size="xs"
+                disabled={migrating}
+                onClick={() => void handleMigrateSecrets()}
+              >
+                {migrating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="size-3.5" />
+                )}
+                {migrating ? "迁移中..." : "一键迁入系统密钥库"}
+              </Button>
+            ) : null}
+            <span className="font-mono text-xs text-ink-muted shrink-0">v{appVersion}</span>
+          </div>
         </div>
 
         {updateInfo ? (

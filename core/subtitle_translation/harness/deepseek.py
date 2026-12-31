@@ -30,6 +30,7 @@ from .adapter import (
     format_elapsed_brief,
     is_placeholder_api_key,
     normalize_cli_command,
+    resolve_config_secret,
     resolve_harness_stall_timeout,
     sanitized_subprocess_env,
     save_harness_session_state,
@@ -94,10 +95,9 @@ def resolve_dsh_executable(config: ProjectConfig) -> str:
 
 
 def _has_dsh_credentials(config: ProjectConfig) -> bool:
-    for source in (config.values, os.environ):
-        api_key = str(source.get("DEEPSEEK_API_KEY", "")).strip()
-        if api_key and not is_placeholder_api_key(api_key):
-            return True
+    api_key = resolve_config_secret(config, "DEEPSEEK_API_KEY")
+    if api_key and not is_placeholder_api_key(api_key):
+        return True
     dsh_home_raw = config.get("DSH_HOME", "").strip() or os.environ.get("DSH_HOME", "").strip()
     dsh_home = Path(dsh_home_raw).expanduser() if dsh_home_raw else (Path.home() / ".dsh")
     if dsh_home.is_dir():

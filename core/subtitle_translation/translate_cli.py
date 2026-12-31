@@ -38,6 +38,7 @@ from subtitle_translation import source_review  # noqa: F401
 from subtitle_translation.artifacts import (
     atomic_write_json, atomic_write_text, file_sha256, json_sha256, read_json_object,  # noqa: F401
 )
+from subtitle_translation.ass_baseline import AssConflictError
 from subtitle_translation.chapters import (
     original_chapter_media, read_original_chapters, translated_chapters,  # noqa: F401
 )
@@ -111,9 +112,10 @@ from subtitle_translation.source_alignment import (
 )
 from subtitle_translation.subtitle_export import (
     ASS_BILINGUAL_STYLE, ASS_OUTPUT_TRACKS, AssTrack, _apply_aegisub_project_garbage,  # noqa: F401
-    _validate_events, all_events, ass_escape, ass_time, bilingual_ass_text, export_subtitles,  # noqa: F401
-    has_subtitle_text, load_or_create_beautified, load_template, load_transcript,  # noqa: F401
-    save_transcript, srt_time, translate_description, write_ass, write_srt_events,  # noqa: F401
+    _validate_events, all_events, ass_escape, ass_time, bilingual_ass_text, check_ass_targets_preflight,  # noqa: F401
+    export_subtitles, has_subtitle_text, load_or_create_beautified, load_template, load_transcript,  # noqa: F401
+    log_exported_subtitle_paths, publish_translation_outputs, resolve_isolated_asr_checkpoint, save_transcript,  # noqa: F401
+    srt_time, translate_description, write_ass, write_srt_events,  # noqa: F401
 )
 from subtitle_translation.tavily_search import (
     GENERIC_TAVILY_TAGS, _tavily_client_search, build_tavily_search_plan,  # noqa: F401
@@ -188,14 +190,15 @@ def main(
     args = parser.parse_args(argv)
     from subtitle_translation.config import (
         ProjectConfig,
-        resolve_mfa_enabled,
+        resolve_mfa_mode,
         resolve_positive_int,
         resolve_semantic_backend,
     )
     try:
         settings = ProjectConfig(Path(script_dir), env)
         validate_log_level(env.get("LOG_LEVEL", "INFO"))
-        args.mfa = resolve_mfa_enabled(None, env)
+        args.mfa_mode = resolve_mfa_mode(None, env)
+        args.mfa = args.mfa_mode != "off"
         args.semantic_backend = resolve_semantic_backend(env)
         if args.semantic_backend == "harness":
             resolve_positive_int(env, "HARNESS_TIMEOUT", 1800)
@@ -283,8 +286,28 @@ def _run_translate_command(args, env, script_dir, admission_guard):
             log("ERROR", f"Error: unsupported EMBEDDING_STORE={embedding_config.store}; only chroma is available.")
             sys.exit(1)
 
-    from subtitle_translation.config import ProjectConfig
+    from subtitle_translation.config import ProjectConfig, resolve_effective_mfa
     from subtitle_translation.stages import _ffprobe_path
+
+    if (
+        getattr(args, "mfa_mode", "off") == "auto"
+        and not args.only_scenes
+        and not args.only_glossary
+        and not args.export_only
+    ):
+        media_candidate = Path(video_path) if video_path else Path(ctx.dir) / f"{ctx.base}.wav"
+        effective_mfa, mfa_reason = resolve_effective_mfa(
+            "auto",
+            project_dir=Path(script_dir),
+            env=env,
+            source_lang_code=ctx.source_lang_code,
+            media_path=media_candidate,
+            fast=False,
+        )
+        if not effective_mfa:
+            log("INFO", f"MFA auto fallback to ASR word timing: {mfa_reason}", stage="translate")
+            args.mfa = False
+            args.mfa_mode = "off"
 
     scene_config = ProjectConfig(Path(script_dir), env)
     ffmpeg_path = scene_config.resolve_tool(
@@ -303,22 +326,26 @@ def _run_translate_command(args, env, script_dir, admission_guard):
         if not os.path.isfile(template_path):
             log("ERROR", f"Error: template.ass not found: {template_path}")
             return 1
+        force_rebuild = env_flag(str(env.get("FORCE_REBUILD", "0") or "0"))
+        if not force_rebuild and not check_ass_targets_preflight(ctx, mode_label="--export-only", allow_force_hint=True):
+            return 1
+        beautified_sha = file_sha256(ctx.beautified_json)
         transcript = load_transcript(ctx.beautified_json)
         export_video = str(original_chapter_media(ctx.dir, ctx.base) or video_path or "")
-        export_subtitles(
-            transcript,
-            ctx,
-            template_path,
-            env=env,
-            video_path=export_video,
-            ffprobe_path=scene_options.ffprobe_path,
-        )
-        log("INFO", f"SRT:      {ctx.split_source_srt}")
-        log("INFO", f"          {ctx.split_target_srt}")
-        log("INFO", f"ASS:      {ctx.source_ass}")
-        log("INFO", f"          {ctx.target_ass}")
-        log("INFO", f"          {ctx.bilingual_ass}")
+        try:
+            publish_translation_outputs(
+                transcript, ctx, template_path, env=env, video_path=export_video,
+                ffprobe_path=scene_options.ffprobe_path, publish_json=False,
+                input_json_path=ctx.beautified_json, expected_input_sha256=beautified_sha,
+                protect_external_ass=not force_rebuild,
+            )
+        except (AssConflictError, OSError, ValueError) as error:
+            log("ERROR", f"Error: --export-only failed: {error}")
+            return 1
+        log_exported_subtitle_paths(ctx)
         return 0
+    if not args.only_scenes and not args.only_glossary and not check_ass_targets_preflight(ctx, mode_label="translate"):
+        return 1
     if getattr(args, "semantic_backend", "api") == "harness" and not args.only_scenes and not args.only_glossary:
         return _run_harness_translate_command(
             args,
@@ -332,12 +359,14 @@ def _run_translate_command(args, env, script_dir, admission_guard):
             ffmpeg_path,
             admission_guard,
         )
+    input_json_sha256 = file_sha256(args.json)
+    beautified_dest = Path(ctx.beautified_json).resolve()
+    initial_beautified_sha256 = file_sha256(beautified_dest) if beautified_dest.is_file() else None
     knowledge_done = args.mfa and not args.only_scenes and not args.only_glossary
     text_checkpoint = ctx.beautified_json
     timing_marker = timing_key = None
     if knowledge_done:
         try:
-            mfa_input_sha256 = file_sha256(args.json)
             if admission_guard:
                 admission_guard()
             from subtitle_translation import windowed_mfa
@@ -359,15 +388,21 @@ def _run_translate_command(args, env, script_dir, admission_guard):
     if admission_guard:
         admission_guard()
     if not knowledge_done:
-        transcript = load_or_create_beautified(
-            ctx,
-            source,
-            video_path,
-            scene_options,
-            args.skip_scene_detection,
-            args.force or args.rerun_translation,
-            source_identity=source_identity,
-        )
+        stage_only_mode = args.only_scenes or args.only_glossary
+        force_or_rerun = args.force or args.rerun_translation
+        if stage_only_mode:
+            transcript = load_or_create_beautified(
+                ctx, source, video_path, scene_options, args.skip_scene_detection,
+                force_or_rerun, source_identity=source_identity,
+            )
+        else:
+            transcript = load_or_create_beautified(
+                ctx, source, video_path, scene_options, args.skip_scene_detection,
+                force_or_rerun, source_identity=source_identity, write_output=False,
+            )
+            transcript, text_checkpoint = resolve_isolated_asr_checkpoint(
+                ctx, transcript, beautified_dest, source_identity, force_or_rerun=force_or_rerun,
+            )
     for segment in transcript.segments:
         segment.proofread_text = ""
         if args.rerun_translation:
@@ -459,6 +494,16 @@ def _run_translate_command(args, env, script_dir, admission_guard):
     )
     desc_context = load_description(ctx.desc)
     glossary_path = args.glossary or ctx.glossary
+    raw_glossary = ""
+    if glossary_path and os.path.isfile(glossary_path):
+        try:
+            raw_glossary = "\n".join(
+                line
+                for line in _read_text_file(glossary_path).splitlines()
+                if not line.startswith(GLOSSARY_FALLBACK_MARKER)
+            ).strip()
+        except OSError:
+            raw_glossary = ""
     glossary_text = load_glossary_prompt_context(glossary_path)
     if desc_context:
         system_prompt += desc_context
@@ -472,6 +517,10 @@ def _run_translate_command(args, env, script_dir, admission_guard):
             admission_guard()
         from subtitle_translation.bilingual_translation import translate_events
 
+        def _save_text_checkpoint() -> None:
+            Path(text_checkpoint).parent.mkdir(parents=True, exist_ok=True)
+            save_transcript(transcript, str(text_checkpoint))
+
         # Two sequential LLM stages: whole-sentence translation, then split; timing is local.
         changed = translate_events(
             transcript,
@@ -480,7 +529,9 @@ def _run_translate_command(args, env, script_dir, admission_guard):
             system_prompt,
             retriever,
             split_enabled=not args.no_split,
-            checkpoint=lambda: save_transcript(transcript, str(text_checkpoint)),
+            checkpoint=_save_text_checkpoint,
+            qa_repair=env_flag(env.get("TRANSLATE_QA_REPAIR", "0")),
+            glossary_markdown=raw_glossary,
             **admission_kwargs,
         )
     except ValueError as error:
@@ -532,17 +583,9 @@ def _run_translate_command(args, env, script_dir, admission_guard):
             )
             or changed
         )
-    if changed:
+    publish_json = bool(changed) or not beautified_dest.is_file()
+    if publish_json:
         transcript.raw["subtitle_languages"] = {"source": ctx.source_lang_code, "target": ctx.target_lang_code}
-        if knowledge_done and file_sha256(args.json) != mfa_input_sha256:
-            raise ValueError("source JSON changed during windowed translation")
-        if admission_guard:
-            admission_guard()
-        save_transcript(transcript, ctx.beautified_json)
-        if timing_marker is not None:
-            if admission_guard:
-                admission_guard()
-            atomic_write_json(timing_marker, {"key": timing_key, "sha256": file_sha256(ctx.beautified_json)})
 
     if admission_guard:
         admission_guard()
@@ -551,30 +594,24 @@ def _run_translate_command(args, env, script_dir, admission_guard):
         sys.exit(1)
 
     export_video = str(original_chapter_media(ctx.dir, ctx.base) or args.video or "")
-    export_subtitles(
-        transcript,
-        ctx,
-        template_path,
-        env=env,
-        video_path=export_video,
-        ffprobe_path=scene_options.ffprobe_path,
-    )
+    try:
+        publish_translation_outputs(
+            transcript, ctx, template_path, env=env, video_path=export_video,
+            ffprobe_path=scene_options.ffprobe_path, publish_json=publish_json,
+            input_json_path=args.json, expected_input_sha256=input_json_sha256,
+            expected_beautified_sha256=initial_beautified_sha256, protect_external_ass=True,
+            timing_marker=timing_marker if publish_json else None,
+            timing_key=timing_key if publish_json else None, admission_guard=admission_guard,
+        )
+    except (AssConflictError, OSError, ValueError) as error:
+        log("ERROR", f"Error: subtitle publish failed: {error}")
+        return 1
 
     if os.path.isfile(ctx.desc) or original_chapter_media(ctx.dir, ctx.base) is not None:
         if admission_guard:
             admission_guard()
-        translate_description(
-            ctx,
-            llm,
-            retriever=retriever,
-            glossary_path=glossary_path,
-            ffmpeg_path=ffmpeg_path,
-        )
-    log("INFO", f"SRT:      {ctx.split_source_srt}")
-    log("INFO", f"          {ctx.split_target_srt}")
-    log("INFO", f"ASS:      {ctx.source_ass}")
-    log("INFO", f"          {ctx.target_ass}")
-    log("INFO", f"          {ctx.bilingual_ass}")
+        translate_description(ctx, llm, retriever=retriever, glossary_path=glossary_path, ffmpeg_path=ffmpeg_path)
+    log_exported_subtitle_paths(ctx)
 
 
 def _run_harness_translate_command(
@@ -595,7 +632,9 @@ def _run_harness_translate_command(
 
     admission_kwargs = {"admission_guard": admission_guard} if admission_guard else {}
     mfa_media = mfa_runtime = None
-    mfa_input_sha256 = None
+    input_json_sha256 = file_sha256(args.json)
+    beautified_dest = Path(ctx.beautified_json).resolve()
+    initial_beautified_sha256 = file_sha256(beautified_dest) if beautified_dest.is_file() else None
     timing_marker = timing_key = None
 
     if args.mfa:
@@ -607,7 +646,6 @@ def _run_harness_translate_command(
             mfa_media = Path(video_path) if video_path else wav
             if not mfa_media.is_file():
                 raise ValueError(f"MFA requires --video or canonical audio: {mfa_media}")
-            mfa_input_sha256 = file_sha256(args.json)
         except (OSError, ValueError) as error:
             log("ERROR", f"Error: MFA preflight failed before harness run: {error}")
             return 1
@@ -690,16 +728,6 @@ def _run_harness_translate_command(
             )
 
     transcript.raw["subtitle_languages"] = {"source": ctx.source_lang_code, "target": ctx.target_lang_code}
-    if args.mfa and mfa_input_sha256 and file_sha256(args.json) != mfa_input_sha256:
-        raise ValueError("source JSON changed during harness translation")
-    if admission_guard:
-        admission_guard()
-    save_transcript(transcript, ctx.beautified_json)
-    if timing_marker is not None:
-        if admission_guard:
-            admission_guard()
-        atomic_write_json(timing_marker, {"key": timing_key, "sha256": file_sha256(ctx.beautified_json)})
-
     if admission_guard:
         admission_guard()
     if not os.path.isfile(template_path):
@@ -707,20 +735,19 @@ def _run_harness_translate_command(
         sys.exit(1)
 
     export_video = str(original_chapter_media(ctx.dir, ctx.base) or args.video or "")
-    export_subtitles(
-        transcript,
-        ctx,
-        template_path,
-        env=env,
-        video_path=export_video,
-        ffprobe_path=scene_options.ffprobe_path,
-    )
+    try:
+        publish_translation_outputs(
+            transcript, ctx, template_path, env=env, video_path=export_video,
+            ffprobe_path=scene_options.ffprobe_path, publish_json=True,
+            input_json_path=args.json, expected_input_sha256=input_json_sha256,
+            expected_beautified_sha256=initial_beautified_sha256, protect_external_ass=True,
+            timing_marker=timing_marker, timing_key=timing_key, admission_guard=admission_guard,
+        )
+    except (AssConflictError, OSError, ValueError) as error:
+        log("ERROR", f"Error: harness subtitle publish failed: {error}")
+        return 1
     write_translated_metadata(ctx, outcome.imported.translated_metadata, outcome.chapters)
-    log("INFO", f"SRT:      {ctx.split_source_srt}")
-    log("INFO", f"          {ctx.split_target_srt}")
-    log("INFO", f"ASS:      {ctx.source_ass}")
-    log("INFO", f"          {ctx.target_ass}")
-    log("INFO", f"          {ctx.bilingual_ass}")
+    log_exported_subtitle_paths(ctx)
     return 0
 
 

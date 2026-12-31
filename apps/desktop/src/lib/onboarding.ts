@@ -14,9 +14,12 @@ const PLACEHOLDER_EXACT = new Set([
   "<api-key>",
 ]);
 
+const KEYCHAIN_REF_RE = /^keychain:[A-Z][A-Z0-9_]{1,63}$/;
+
 export function isPlaceholderSecret(value?: string | null): boolean {
   const clean = (value || "").trim();
   if (!clean) return true;
+  if (KEYCHAIN_REF_RE.test(clean)) return false;
   const lower = clean.toLowerCase();
   if (PLACEHOLDER_EXACT.has(lower)) return true;
   return lower.endsWith("-xxx") || lower.endsWith("_xxx");

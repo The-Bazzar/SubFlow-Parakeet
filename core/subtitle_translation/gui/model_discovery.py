@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ProjectConfig
+from ..secret_vault import is_keychain_ref, resolve_secret_value
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,8 @@ def fetch_provider_models(
     base_url = str(pcfg.get("url") or "").strip()
     env_key = str(pcfg.get("env_key") or "").strip()
     api_key = str(pcfg.get("api_key") or "").strip() or (config.get(env_key, "").strip() if env_key else "")
+    if is_keychain_ref(api_key):
+        api_key, _ = resolve_secret_value(api_key)
     default_model = str(pcfg.get("default_model") or "").strip()
     active_env_provider = config.get("TRANSLATE_PROVIDER", "").strip()
     active_env_model = config.get("TRANSLATE_MODEL", "").strip()
@@ -513,6 +516,8 @@ def test_provider_connection(
 
     saved_key = str(pcfg.get("api_key") or "").strip() or (config.get(env_key, "").strip() if env_key else "")
     api_key = api_key_override.strip() or saved_key
+    if is_keychain_ref(api_key):
+        api_key, _ = resolve_secret_value(api_key)
 
     if not is_local and is_placeholder_secret(api_key):
         return {

@@ -101,21 +101,40 @@ def project_run(directory, level="INFO", *, filename=LOG_FILENAME, capture_child
     handler = token = project_token = None
     try:
         identity = uuid.uuid4().hex
-        handler = logger.add(directory / filename, mode="w", encoding="utf-8", level=level_number,
-                             format=FORMAT, colorize=False, backtrace=False, diagnose=False,
-                             filter=lambda r: r["extra"].get("run_id") == identity)
-        session = Session(directory, identity, level_number, capture_children, filename)
-        token = _session.set(session)
-        project_token = _project.set(directory.name)
-        log("INFO", f"Run started; log={directory / filename}")
-        try:
-            yield session
-        except BaseException as error:
-            log("WARNING" if isinstance(error, (KeyboardInterrupt, SystemExit)) else "ERROR",
-                f"Run stopped: {type(error).__name__}")
-            raise
-        else:
-            log("INFO", "Run closed")
+        log_path = directory / filename
+        with open(log_path, "w", encoding="utf-8") as log_stream:
+            try:
+                handler = logger.add(
+                    log_stream,
+                    level=level_number,
+                    format=FORMAT,
+                    colorize=False,
+                    backtrace=False,
+                    diagnose=False,
+                    filter=lambda r: r["extra"].get("run_id") == identity,
+                )
+                session = Session(directory, identity, level_number, capture_children, filename)
+                token = _session.set(session)
+                project_token = _project.set(directory.name)
+                log("INFO", f"Run started; log={log_path}")
+                try:
+                    yield session
+                except BaseException as error:
+                    log("WARNING" if isinstance(error, (KeyboardInterrupt, SystemExit)) else "ERROR",
+                        f"Run stopped: {type(error).__name__}")
+                    raise
+                else:
+                    log("INFO", "Run closed")
+            finally:
+                if token is not None:
+                    _session.reset(token)
+                    token = None
+                if project_token is not None:
+                    _project.reset(project_token)
+                    project_token = None
+                if handler is not None:
+                    logger.remove(handler)
+                    handler = None
     finally:
         if token is not None:
             _session.reset(token)

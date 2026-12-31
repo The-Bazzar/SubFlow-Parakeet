@@ -27,6 +27,7 @@ from .adapter import (
     format_elapsed_brief,
     is_placeholder_api_key,
     normalize_cli_command,
+    resolve_config_secret,
     resolve_harness_stall_timeout,
     sanitized_subprocess_env,
     save_harness_session_state,
@@ -75,7 +76,7 @@ def resolve_codex_executable(config: ProjectConfig) -> str:
 
 def _has_direct_codex_token(config: ProjectConfig) -> bool:
     for key in _CODEX_PRESERVED_KEYS:
-        val = config.get(key, "").strip() or os.environ.get(key, "").strip()
+        val = resolve_config_secret(config, key)
         if val and not is_placeholder_api_key(val):
             return True
     return False

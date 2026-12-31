@@ -850,8 +850,8 @@ class ParakeetWslServer:
                 proc.stdin.write(json.dumps({"op": "shutdown"}) + "\n")
                 proc.stdin.flush()
                 proc.wait(timeout=10)
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            log("DEBUG", f"WSL Parakeet server shutdown handshake failed: {type(exc).__name__}: {exc}", stage="asr")
         if proc.poll() is None:
             terminate_process_tree(proc)
             with contextlib.suppress(Exception):

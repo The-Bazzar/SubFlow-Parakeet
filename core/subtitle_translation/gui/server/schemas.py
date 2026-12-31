@@ -6,7 +6,7 @@ TypeScript codegen (`scripts/export_openapi.py` -> `apps/desktop/src/lib/api.gen
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -82,6 +82,7 @@ class JobPreviewResponse(_OpenModel):
     semantic_backend: str = "api"
     harness_provider: str = ""
     mfa_enabled: bool = False
+    mfa_mode: str = "off"
     dry_run: bool = False
     proofread: bool = False
     split_enabled: bool = True
@@ -210,6 +211,13 @@ class ProjectListResponse(_OpenModel):
     projects: list[ProjectSummaryModel] = Field(default_factory=list)
 
 
+class CueQaFlagModel(_OpenModel):
+    code: str
+    severity: str
+    label: str
+    message: str = ""
+
+
 class SplitEventItemModel(_OpenModel):
     id: str
     start: float
@@ -220,6 +228,7 @@ class SplitEventItemModel(_OpenModel):
     has_display_en: bool = False
     coarse: bool = False
     timing_quality: str = ""
+    qa_flags: list[CueQaFlagModel] = Field(default_factory=list)
 
 
 class SubtitleSegmentModel(_OpenModel):
@@ -245,6 +254,10 @@ class SubtitleDocumentModel(_OpenModel):
     json_mtime: float | None = None
     ass_mtime: float | None = None
     ass_modified_externally: bool = False
+    ass_sha256: str | None = None
+    ass_conflict_reason: str | None = None
+    ass_conflicting_paths: list[str] = Field(default_factory=list)
+    saved_ass_path: str | None = None
     segments: list[SubtitleSegmentModel] = Field(default_factory=list)
 
 
@@ -257,6 +270,19 @@ class ArtifactDocumentModel(_OpenModel):
     exists: bool = True
 
 
+class FcpxmlTimelineModel(_OpenModel):
+    fps_num: int
+    fps_den: int
+    fps_label: str
+    width: int
+    height: int
+    start_tc: str
+    start_tc_seconds: float
+    source: str
+    vfr_detected: bool = False
+    note: str = ""
+
+
 class ExportSubtitleResponse(_OpenModel):
     ok: bool = True
     format: str
@@ -264,6 +290,7 @@ class ExportSubtitleResponse(_OpenModel):
     filename: str
     cue_count: int
     bytes: int
+    timeline: FcpxmlTimelineModel | None = None
 
 
 class SceneCutsResponse(_OpenModel):
@@ -344,6 +371,27 @@ class ProviderTestResponseModel(_OpenModel):
 
 class DiagnosticsExportResponse(_OpenModel):
     path: str
+
+
+class EnvConfigResponse(_OpenModel):
+    path: str = ""
+    exists: bool = False
+    groups: list[dict[str, Any]] = Field(default_factory=list)
+    values: dict[str, str] = Field(default_factory=dict)
+    file_values: dict[str, str] = Field(default_factory=dict)
+    missing_keys: list[str] = Field(default_factory=list)
+    raw_text: str = ""
+    secret_sources: dict[str, Literal["keychain", "plaintext", "empty"]] = Field(default_factory=dict)
+    plaintext_secret_keys: list[str] = Field(default_factory=list)
+    keychain_available: bool = False
+    keychain_backend: str = ""
+
+
+class MigrateSecretsResponse(_OpenModel):
+    ok: bool
+    migrated_keys: list[str] = Field(default_factory=list)
+    failed: dict[str, str] = Field(default_factory=dict)
+    env: EnvConfigResponse
 
 
 class CookiesTestResponseModel(_OpenModel):

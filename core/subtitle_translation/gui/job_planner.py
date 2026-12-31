@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..config import ProjectConfig, resolve_harness_provider, resolve_mfa_enabled, resolve_semantic_backend
+from ..config import ProjectConfig, resolve_harness_provider, resolve_mfa_mode, resolve_semantic_backend
 from ..events import parse_event_line
 from ..process import terminate_process_tree
 from .env_schema import is_secret_key, validate_env_updates
@@ -358,10 +358,12 @@ def preview_stage_plan(
     errors: list[str] = []
     warnings: list[str] = []
     try:
-        mfa_enabled = resolve_mfa_enabled(None, merged)
+        mfa_mode = resolve_mfa_mode(None, merged)
+        mfa_enabled = mfa_mode != "off"
     except ValueError:
+        mfa_mode = "off"
         mfa_enabled = False
-        errors.append("MFA_ENABLED 配置值无效（请使用 0 或 1）")
+        errors.append("MFA_ENABLED 配置值无效（请使用 auto、0 或 1）")
 
     try:
         semantic_backend = resolve_semantic_backend(merged)
@@ -428,6 +430,7 @@ def preview_stage_plan(
         "semantic_backend": semantic_backend,
         "harness_provider": harness_provider,
         "mfa_enabled": mfa_enabled,
+        "mfa_mode": mfa_mode,
         "dry_run": effective.flag("DRY_RUN"),
         "proofread": effective.flag("PROOFREAD"),
         "split_enabled": effective.flag("SPLIT_ENABLED", True),

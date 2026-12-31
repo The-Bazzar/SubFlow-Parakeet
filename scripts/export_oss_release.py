@@ -44,7 +44,6 @@ PRUNE_FROM_PUBLIC_EXPORT: tuple[str, ...] = (
     "docs/superpowers",
     "docs/archive",
     "docs/releases",
-    "docs/htranslate-borrow-checklist.md",
     "docs/v2.1-architecture.md",
     "scripts/export_oss_release.ps1",
     "tests/manual_mfa_smoke.py",
@@ -99,6 +98,7 @@ def _active_leak_patterns() -> list[tuple[str, re.Pattern[str]]]:
 _SECRET_TEST_ALLOWLIST = frozenset({
     "tests/test_desktop_maintenance.py",
     "tests/test_oss_export.py",
+    "tests/test_secret_vault.py",
 })
 
 

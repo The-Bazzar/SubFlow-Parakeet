@@ -8,6 +8,7 @@ binary downloads when a tool is missing or standalone mode is requested.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -423,8 +424,8 @@ def fetch_latest_release_info(
                     "downloadUrl": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
                     "releaseUrl": "https://www.gyan.dev/ffmpeg/builds/",
                 }
-        except Exception:
-            pass
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+            logger.debug("gyan.dev ffmpeg version check failed, falling back to GitHub API: %s", exc)
         data = _http_get_json(
             "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest",
             proxy_url=proxy_url,

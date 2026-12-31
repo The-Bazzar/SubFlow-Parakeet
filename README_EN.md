@@ -103,12 +103,14 @@ Clone https://github.com/The-Bazzar/SubFlow-Parakeet, read llms.txt and skills/s
 
 The repository ships a standard [llms.txt](llms.txt) and Agent Skill at [skills/subflow-parakeet/SKILL.md](skills/subflow-parakeet/SKILL.md) covering installation decisions, CLI contracts, and troubleshooting playbooks.
 
-### Windows Release (Recommended: Zero-Python Out-of-the-Box Installer)
+### Prebuilt Releases (Recommended: Zero-Python Out-of-the-Box)
 
-Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) *(pre-built installers target **Windows**, with macOS / Linux CI pipelines via `scripts/build_desktop.sh` and `scripts/dev_desktop.sh`)*:
+Download from [Releases](https://github.com/The-Bazzar/SubFlow-Parakeet/releases/latest) (all artifacts ship with `SHA256SUMS.txt` checksums):
 
-- **Option A (Recommended, Zero Setup)**: Run `SubFlow-Parakeet-6.0.0-x64-setup.exe` (~28 MB, per-user install, bundles core package + `uv.exe`). First launch runs a graphical atomic bootstrapper to provision an isolated Python 3.13 environment under `%LOCALAPPDATA%` (with inline proxy retry and zero terminal windows), then opens the **3-step onboarding wizard**.
-- **Option B (Portable / Existing `.venv`)**: Extract `SubFlow-Parakeet-v6.0.0-windows.zip`, run `install.bat` once, and launch `SubFlowParakeet.exe`.
+- **Windows Installer (Recommended for First-Time Zero-Python Setup)**: `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, per-user install, bundles `resources/runtime/` core package + `uv.exe`). First launch runs a graphical atomic bootstrapper to provision an isolated Python 3.13 environment under `%LOCALAPPDATA%` (with inline proxy retry and zero terminal windows), then opens the **3-step onboarding wizard**.
+- **Windows Standalone Desktop Shell**: `SubFlowParakeet.exe` (single portable desktop binary without bundled `resources/runtime/`; requires an already-initialized runtime under `%LOCALAPPDATA%\subtitle-translation-parakeet\runtime`, a sibling `runtime/` resource folder, or a local source checkout/`.venv`. For first-time zero-Python machines, use the NSIS installer above).
+- **Cross-Platform Source Archive**: `SubFlow-Parakeet-v*-source.zip` (extract and run `install.bat` or `./scripts/setup.sh` to initialize from source).
+- **macOS (Apple Silicon)**: `.dmg` disk image; **Linux (x64)**: `.AppImage` / `.deb`.
 
 ### Minimal `.env` Quick Start (3–5 Keys)
 

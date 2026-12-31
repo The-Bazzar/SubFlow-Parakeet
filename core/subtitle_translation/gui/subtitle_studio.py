@@ -10,11 +10,36 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ..artifacts import atomic_write_json, file_sha256, json_sha256, read_json_object
+from ..ass_baseline import (
+    AssConflictError,
+    allocate_versioned_ass_path,
+    inspect_ass_targets_overwrite,
+)
 from ..config import ProjectConfig
+from ..subtitle_qa import audit_bilingual_row, detect_number_drift, parse_glossary_terms
 from .project_scanner import ConflictError, _classify_project_dir
+
+# Mirrors project_metadata.GLOSSARY_FALLBACK_MARKER to avoid importing openai on the fast read path.
+_GLOSSARY_FALLBACK_MARKER = "<!-- subtitle-translation: glossary fallback -->"
+
+
+def _load_sibling_glossary_terms(project_dir: Path) -> list[tuple[str, str]]:
+    glossary_path = project_dir / "glossary.md"
+    if not glossary_path.is_file():
+        return []
+    try:
+        raw_text = glossary_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    cleaned = "\n".join(
+        line
+        for line in raw_text.splitlines()
+        if not line.lstrip("\ufeff").lstrip().startswith(_GLOSSARY_FALLBACK_MARKER)
+    ).strip()
+    return parse_glossary_terms(cleaned) if cleaned else []
 
 _FAST_LANG_ALIASES = {
     "english": "en",
@@ -307,8 +332,10 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
 
     raw_segments_val = payload.get("segments")
     raw_segments = raw_segments_val if isinstance(raw_segments_val, list) else []
+    glossary_terms = _load_sibling_glossary_terms(target.parent)
+    max_visual_width = 52.0 if target_lang.strip().lower().startswith("zh") else 0.0
     segments_out: list[dict[str, Any]] = []
-    stats = {"segments": 0, "events": 0, "fallback_count": 0, "coarse_count": 0, "proofread_count": 0}
+    stats = {"segments": 0, "events": 0, "fallback_count": 0, "coarse_count": 0, "proofread_count": 0, "qa_issues": 0}
 
     for idx, row in enumerate(raw_segments):
         if not isinstance(row, dict):
@@ -327,6 +354,15 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
         events_out: list[dict[str, Any]] = []
         raw_events_val = row.get("split_events")
         raw_events = raw_events_val if isinstance(raw_events_val, list) else []
+        valid_events = [ev for ev in raw_events if isinstance(ev, dict)]
+        whole_drift_remaining: set[str] | None = None
+        if len(valid_events) > 1:
+            joined_src = " ".join(
+                (str(ev.get("display_en") or "").strip() or str(ev.get("en") or "")).strip()
+                for ev in valid_events
+            ).strip()
+            joined_tgt = " ".join(str(ev.get("zh") or "").strip() for ev in valid_events).strip()
+            whole_drift_remaining = set(detect_number_drift(joined_src, joined_tgt))
         for ev_idx, ev in enumerate(raw_events):
             if not isinstance(ev, dict):
                 continue
@@ -340,6 +376,31 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
             raw_en = str(ev.get("en") or "")
             raw_display_en = str(ev.get("display_en") or "").strip()
             effective_display_en = raw_display_en or raw_en
+            zh_text = str(ev.get("zh") or "")
+            qa_flags = audit_bilingual_row(
+                effective_display_en,
+                zh_text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                terms=glossary_terms,
+                check_number_drift=(whole_drift_remaining is None),
+                max_visual_width=max_visual_width,
+            )
+            if whole_drift_remaining and zh_text.strip():
+                ev_missing = [
+                    tok for tok in detect_number_drift(effective_display_en, zh_text) if tok in whole_drift_remaining
+                ]
+                if ev_missing:
+                    qa_flags.append(
+                        {
+                            "code": "number_drift",
+                            "severity": "warn",
+                            "label": "数字偏差",
+                            "message": f"target omits source numbers {ev_missing!r}",
+                        }
+                    )
+            if qa_flags:
+                stats["qa_issues"] += 1
             events_out.append({
                 "id": str(ev.get("id") or f"{seg_id}:{ev_idx}"),
                 "start": ev.get("start"),
@@ -347,10 +408,11 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
                 "en": raw_en,
                 "display_en": effective_display_en,
                 "has_display_en": bool(raw_display_en and raw_display_en != raw_en.strip()),
-                "zh": str(ev.get("zh") or ""),
+                "zh": zh_text,
                 "timing_status": ev_timing_status,
                 "timing_quality": ev_quality,
                 "coarse": is_coarse,
+                "qa_flags": qa_flags,
             })
         stats["segments"] += 1
         stats["events"] += len(events_out)
@@ -370,9 +432,21 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
     sibling_videos = project_info["artifacts"]["videos"] if project_info else []
     ass_files = project_info["artifacts"]["ass_files"] if project_info else []
     primary_ass_path = _find_primary_bilingual_ass(target, source_lang, target_lang, ass_files)
+    stem = target.name
+    base = stem[:-len(".beautified.json")] if stem.lower().endswith(".beautified.json") else target.stem
+    canonical_bilingual_ass = target.parent / f"{base}.{source_lang}-{target_lang}.ass"
+    sibling_ass_targets = [
+        canonical_bilingual_ass,
+        target.parent / f"{base}.{source_lang}.ass",
+        target.parent / f"{base}.{target_lang}.ass",
+    ]
     json_mtime = float(target.stat().st_mtime)
     ass_mtime = float(primary_ass_path.stat().st_mtime) if primary_ass_path and primary_ass_path.is_file() else None
-    ass_modified_externally = bool(ass_mtime is not None and ass_mtime > json_mtime + 1.5)
+    ass_check = inspect_ass_targets_overwrite(
+        sibling_ass_targets,
+        project_dir=target.parent,
+        primary_path=canonical_bilingual_ass,
+    )
     template_path = _resolve_template_path(project_root)
 
     return {
@@ -389,7 +463,10 @@ def load_subtitle_document(path: Path, project_dir: Path) -> dict[str, Any]:
         "ass_path": str(primary_ass_path) if primary_ass_path else None,
         "json_mtime": round(json_mtime, 3),
         "ass_mtime": round(ass_mtime, 3) if ass_mtime is not None else None,
-        "ass_modified_externally": ass_modified_externally,
+        "ass_modified_externally": bool(ass_check["modified"]),
+        "ass_sha256": ass_check["ass_sha256"],
+        "ass_conflict_reason": ass_check["reason"],
+        "ass_conflicting_paths": ass_check["conflicting_paths"],
         "ass_styles": parse_ass_styles(template_path),
     }
 
@@ -443,12 +520,16 @@ def save_subtitle_document(
     segments_patch: list[dict[str, Any]],
     *,
     reexport: bool = True,
+    ass_policy: Literal["protect", "overwrite", "save_new"] = "protect",
+    overwrite_ass_sha256: str | None = None,
 ) -> dict[str, Any]:
     target = Path(path).expanduser().resolve()
     if not target.is_file():
         raise FileNotFoundError(f"subtitle JSON does not exist: {target}")
     if not isinstance(segments_patch, list):
         raise ValueError("segments must be a list")
+    if ass_policy not in {"protect", "overwrite", "save_new"}:
+        raise ValueError(f"unsupported ass_policy: {ass_policy}")
 
     current_hash = file_sha256(target)
     if expected_sha256 and current_hash != expected_sha256:
@@ -550,6 +631,7 @@ def save_subtitle_document(
     destination, ctx = pr.output_paths(args, target, source_lang, target_lang)
 
     exported_files: list[str] = []
+    saved_ass_path: str | None = None
     if reexport:
         from ..stage_common import _ffprobe_path
         from ..subtitle_export import load_template
@@ -558,40 +640,93 @@ def save_subtitle_document(
         primary_video = str((project_info or {}).get("primary_video") or "")
         ffmpeg_bin = config.resolve_tool("FFMPEG_PATH_WIN" if os.name == "nt" else "FFMPEG_PATH_LINUX", "ffmpeg") or "ffmpeg"
         ffprobe_bin = _ffprobe_path(ffmpeg_bin)
-        local_template = _resolve_template_path(project_root)
-        if local_template is not None:
-            load_template(str(local_template))
-            pr.publish_results(
-                transcript,
-                payload,
-                target,
-                current_hash,
-                destination,
-                current_hash,
-                ctx,
-                str(local_template),
-                env=config.values,
-                video_path=primary_video,
-                ffprobe_path=ffprobe_bin,
+        export_ctx = ctx
+        export_fields: tuple[str, ...] = pr.EXPORT_FIELDS
+        protect_external_ass = True
+        confirmed_sha: str | None = None
+        if ass_policy == "protect":
+            ass_check = inspect_ass_targets_overwrite(
+                [ctx.bilingual_ass, ctx.source_ass, ctx.target_ass],
+                project_dir=destination.parent,
+                primary_path=Path(ctx.bilingual_ass).resolve(),
             )
+            if ass_check["modified"]:
+                names = ", ".join(Path(p).name for p in ass_check["conflicting_paths"])
+                raise AssConflictError(
+                    ass_path=str(ass_check["ass_path"]),
+                    ass_sha256=str(ass_check["ass_sha256"]),
+                    reason=str(ass_check["reason"]),
+                    conflicting_paths=ass_check["conflicting_paths"],
+                    detail=(
+                        f"External ASS modification detected ({ass_check['reason']}): {names}. "
+                        "Refusing to overwrite without confirmation."
+                    ),
+                )
+        elif ass_policy == "save_new":
+            export_fields = ("split_source_srt", "split_target_srt", "bilingual_ass")
+            protect_external_ass = True
+        elif ass_policy == "overwrite":
+            confirmed_sha = (overwrite_ass_sha256 or "").strip() or None
+            if confirmed_sha is None:
+                ass_check = inspect_ass_targets_overwrite(
+                    [ctx.bilingual_ass, ctx.source_ass, ctx.target_ass],
+                    project_dir=destination.parent,
+                    primary_path=Path(ctx.bilingual_ass).resolve(),
+                )
+                if ass_check["modified"]:
+                    names = ", ".join(Path(p).name for p in ass_check["conflicting_paths"])
+                    raise AssConflictError(
+                        ass_path=str(ass_check["ass_path"]),
+                        ass_sha256=str(ass_check["ass_sha256"]),
+                        reason=str(ass_check["reason"]),
+                        conflicting_paths=ass_check["conflicting_paths"],
+                        detail=(
+                            f"External ASS modification detected ({ass_check['reason']}): {names}. "
+                            "Confirmation digest is required to overwrite."
+                        ),
+                    )
+        local_template = _resolve_template_path(project_root)
+
+        def _publish_with_template(template_str: str) -> None:
+            nonlocal export_ctx, saved_ass_path
+            load_template(template_str)
+            max_attempts = 4 if ass_policy == "save_new" else 1
+            for attempt in range(max_attempts):
+                if ass_policy == "save_new":
+                    new_ass_path = allocate_versioned_ass_path(Path(ctx.bilingual_ass))
+                    export_ctx = copy.copy(ctx)
+                    export_ctx.bilingual_ass = str(new_ass_path)
+                    saved_ass_path = str(new_ass_path.resolve())
+                try:
+                    pr.publish_results(
+                        transcript,
+                        payload,
+                        target,
+                        current_hash,
+                        destination,
+                        current_hash,
+                        export_ctx,
+                        template_str,
+                        env=config.values,
+                        video_path=primary_video,
+                        ffprobe_path=ffprobe_bin,
+                        protect_external_ass=protect_external_ass,
+                        overwrite_ass_sha256=confirmed_sha,
+                        export_fields=export_fields,
+                    )
+                    return
+                except AssConflictError:
+                    if ass_policy == "save_new" and attempt + 1 < max_attempts:
+                        continue
+                    raise
+
+        if local_template is not None:
+            _publish_with_template(str(local_template))
         else:
             resource = importlib.resources.files("subtitle_translation").joinpath("examples").joinpath("template.ass.example")
             with importlib.resources.as_file(resource) as fallback_template:
-                load_template(str(fallback_template))
-                pr.publish_results(
-                    transcript,
-                    payload,
-                    target,
-                    current_hash,
-                    destination,
-                    current_hash,
-                    ctx,
-                    str(fallback_template),
-                    env=config.values,
-                    video_path=primary_video,
-                    ffprobe_path=ffprobe_bin,
-                )
-        exported_files = [str(Path(getattr(ctx, field)).resolve()) for field in pr.EXPORT_FIELDS]
+                _publish_with_template(str(fallback_template))
+        exported_files = [str(Path(getattr(export_ctx, field)).resolve()) for field in export_fields]
     else:
         updated = copy.deepcopy(payload)
         for row, segment in zip(updated["segments"], transcript.segments, strict=False):
@@ -624,4 +759,6 @@ def save_subtitle_document(
     refreshed["changed_segments"] = changed_segments
     refreshed["changed_events"] = changed_events
     refreshed["exported_files"] = exported_files
+    if saved_ass_path is not None:
+        refreshed["saved_ass_path"] = saved_ass_path
     return refreshed

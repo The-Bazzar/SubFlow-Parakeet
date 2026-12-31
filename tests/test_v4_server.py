@@ -864,6 +864,487 @@ class V4ServerTests(unittest.TestCase):
             reloaded = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
             self.assertTrue(reloaded["ass_modified_externally"])
 
+    def test_ass_external_conflict_protection_repro_a_b_legacy_save_new_and_overwrite(self) -> None:
+        with TestClient(self.app) as client:
+            # Initial load & clean export creates baseline
+            initial = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            res = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": initial["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "你好世界v1",
+                            "split_events": [{"id": "1:0", "zh": "你好世界v1", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            doc = res.json()
+            self.assertFalse(doc["ass_modified_externally"])
+            ass_path = Path(doc["ass_path"])
+            baseline_path = self.vid_dir / ".asr_work" / "export_state" / "ass_baseline.json"
+            self.assertTrue(baseline_path.is_file())
+            # D3 invariant: .beautified.json must not carry baseline fields
+            raw_json = json.loads(self.sub_path.read_text(encoding="utf-8"))
+            self.assertNotIn("ass_baseline", raw_json)
+
+            # Unmodified re-export succeeds cleanly (matching baseline)
+            ok_reexport = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "你好世界v2",
+                            "split_events": [{"id": "1:0", "zh": "你好世界v2", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "protect",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(ok_reexport.status_code, 200, ok_reexport.text)
+            doc = ok_reexport.json()
+            self.assertFalse(doc["ass_modified_externally"])
+
+            # Repro A: same-second content edit (force identical mtime to exported ASS!)
+            orig_stat = ass_path.stat()
+            edited_v1 = ass_path.read_text(encoding="utf-8") + "; Aegisub hand edit v1\n"
+            ass_path.write_text(edited_v1, encoding="utf-8")
+            os.utime(ass_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+            edited_v1_bytes = ass_path.read_bytes()
+            json_before_conflict = self.sub_path.read_bytes()
+
+            conflict = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "被拦截修改",
+                            "split_events": [{"id": "1:0", "zh": "被拦截修改", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "protect",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            body = conflict.json()
+            self.assertEqual(body["code"], "ass_external_conflict")
+            self.assertEqual(body["reason"], "content_changed")
+            self.assertEqual(Path(body["ass_path"]).resolve(), ass_path.resolve())
+            self.assertTrue(body["ass_sha256"])
+            self.assertEqual(ass_path.read_bytes(), edited_v1_bytes)
+            self.assertEqual(self.sub_path.read_bytes(), json_before_conflict)
+
+            # Repro B: save JSON-only (reexport=False) -> JSON becomes newer than ASS,
+            # yet reload STILL reports ass_modified_externally=True and next protect save STILL returns 409!
+            json_only = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "仅存JSON修改",
+                            "split_events": [{"id": "1:0", "zh": "仅存JSON修改", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": False,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(json_only.status_code, 200, json_only.text)
+            # Push JSON mtime strictly ahead of ASS mtime
+            future_json = ass_path.stat().st_mtime + 120.0
+            os.utime(self.sub_path, (future_json, future_json))
+            reloaded = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            self.assertTrue(reloaded["ass_modified_externally"])
+            self.assertEqual(reloaded["ass_conflict_reason"], "content_changed")
+            self.assertEqual(reloaded["ass_sha256"], body["ass_sha256"])
+            self.assertEqual(ass_path.read_bytes(), edited_v1_bytes)
+
+            conflict_again = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": reloaded["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "再次尝试覆盖",
+                            "split_events": [{"id": "1:0", "zh": "再次尝试覆盖", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "protect",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(conflict_again.status_code, 409)
+            self.assertEqual(conflict_again.json()["code"], "ass_external_conflict")
+            self.assertEqual(ass_path.read_bytes(), edited_v1_bytes)
+
+            # ass_policy="save_new": writes JSON + creates <stem>.en-zh.edited.ass while keeping original ASS intact
+            save_new = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": reloaded["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "另存新版ASS",
+                            "split_events": [{"id": "1:0", "zh": "另存新版ASS", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "save_new",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(save_new.status_code, 200, save_new.text)
+            save_new_doc = save_new.json()
+            edited_ass = self.vid_dir / "demo.en-zh.edited.ass"
+            self.assertTrue(edited_ass.is_file())
+            self.assertIn("另存新版ASS", edited_ass.read_text(encoding="utf-8"))
+            self.assertEqual(Path(save_new_doc["saved_ass_path"]).resolve(), edited_ass.resolve())
+            self.assertEqual(ass_path.read_bytes(), edited_v1_bytes)
+            self.assertTrue(save_new_doc["ass_modified_externally"])
+
+            # Secondary ASS (source_ass) edit alongside bilingual_ass requires composite snapshot token
+            source_ass = self.vid_dir / "demo.en.ass"
+            orig_source_text = source_ass.read_text(encoding="utf-8")
+            edited_source_text = orig_source_text + "; Aegisub source edit v1\n"
+            source_ass.write_text(edited_source_text, encoding="utf-8")
+            edited_source_bytes = source_ass.read_bytes()
+            both_doc = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            self.assertTrue(both_doc["ass_modified_externally"])
+            self.assertEqual(len(both_doc["ass_conflicting_paths"]), 2)
+            # Confirming only the old bilingual_ass sha must NOT bypass source_ass protection
+            wrong_single_confirm = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": save_new_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "尝试绕过source_ass",
+                            "split_events": [{"id": "1:0", "zh": "尝试绕过source_ass", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "overwrite",
+                    "overwrite_ass_sha256": body["ass_sha256"],
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(wrong_single_confirm.status_code, 409)
+            composite_token = wrong_single_confirm.json()["ass_sha256"]
+            self.assertNotEqual(composite_token, body["ass_sha256"])
+            self.assertEqual(len(wrong_single_confirm.json()["conflicting_paths"]), 2)
+            self.assertEqual(source_ass.read_bytes(), edited_source_bytes)
+            self.assertEqual(ass_path.read_bytes(), edited_v1_bytes)
+
+            # Mutating source_ass again invalidates the composite token
+            edited_source_v2 = edited_source_text + "; Aegisub source edit v2\n"
+            source_ass.write_text(edited_source_v2, encoding="utf-8")
+            edited_source_v2_bytes = source_ass.read_bytes()
+            stale_composite = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": save_new_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "过期组合指纹",
+                            "split_events": [{"id": "1:0", "zh": "过期组合指纹", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "overwrite",
+                    "overwrite_ass_sha256": composite_token,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(stale_composite.status_code, 409)
+            self.assertNotEqual(stale_composite.json()["ass_sha256"], composite_token)
+            self.assertEqual(source_ass.read_bytes(), edited_source_v2_bytes)
+
+            # Restoring source_ass matches the original baseline, leaving only bilingual_ass in conflict
+            # (wait: re-record won't happen here; write v1 edited_v2 on bilingual_ass and check overwrite)
+            # First confirm the fresh composite snapshot token actually succeeds
+            ok_composite = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": save_new_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "组合指纹确认",
+                            "split_events": [{"id": "1:0", "zh": "组合指纹确认", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "overwrite",
+                    "overwrite_ass_sha256": stale_composite.json()["ass_sha256"],
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(ok_composite.status_code, 200, ok_composite.text)
+            save_new_doc = ok_composite.json()
+            self.assertFalse(save_new_doc["ass_modified_externally"])
+
+            # ass_policy="overwrite" with stale overwrite_ass_sha256 -> returns 409 with NEW ass_sha256
+            edited_v2 = ass_path.read_text(encoding="utf-8") + "; Aegisub hand edit v2\n"
+            ass_path.write_text(edited_v2, encoding="utf-8")
+            edited_v2_bytes = ass_path.read_bytes()
+            stale_overwrite = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": save_new_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "覆盖确认v2",
+                            "split_events": [{"id": "1:0", "zh": "覆盖确认v2", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "overwrite",
+                    "overwrite_ass_sha256": body["ass_sha256"],
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(stale_overwrite.status_code, 409)
+            fresh_sha = stale_overwrite.json()["ass_sha256"]
+            self.assertNotEqual(fresh_sha, body["ass_sha256"])
+            self.assertEqual(ass_path.read_bytes(), edited_v2_bytes)
+
+            # ass_policy="overwrite" with matching overwrite_ass_sha256 -> succeeds 200 & updates baseline
+            confirmed_overwrite = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": save_new_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "覆盖确认v2",
+                            "split_events": [{"id": "1:0", "zh": "覆盖确认v2", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "overwrite",
+                    "overwrite_ass_sha256": fresh_sha,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(confirmed_overwrite.status_code, 200, confirmed_overwrite.text)
+            after_overwrite = confirmed_overwrite.json()
+            self.assertFalse(after_overwrite["ass_modified_externally"])
+            self.assertIn("覆盖确认v2", ass_path.read_text(encoding="utf-8"))
+
+            # Subsequent unmodified re-export succeeds without warning
+            follow_up = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": after_overwrite["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "后续正常保存",
+                            "split_events": [{"id": "1:0", "zh": "后续正常保存", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "protect",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(follow_up.status_code, 200, follow_up.text)
+
+            # Editing ONLY source_ass must surface ass_modified_externally=True on load and block save
+            only_source_edit = source_ass.read_text(encoding="utf-8") + "; solo source edit\n"
+            source_ass.write_text(only_source_edit, encoding="utf-8")
+            solo_doc = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            self.assertTrue(solo_doc["ass_modified_externally"])
+            self.assertEqual([Path(p).resolve() for p in solo_doc["ass_conflicting_paths"]], [source_ass.resolve()])
+
+            # Legacy missing baseline: delete sidecar -> reports missing_baseline and blocks protect overwrite
+            baseline_path.unlink()
+            legacy_doc = client.get("/api/workspace/subtitles", params={"path": str(self.sub_path)}, headers=self.headers).json()
+            self.assertTrue(legacy_doc["ass_modified_externally"])
+            self.assertEqual(legacy_doc["ass_conflict_reason"], "missing_baseline")
+            legacy_bytes = ass_path.read_bytes()
+            legacy_conflict = client.put(
+                "/api/workspace/subtitles",
+                json={
+                    "path": str(self.sub_path),
+                    "expected_sha256": legacy_doc["sha256"],
+                    "segments_patch": [
+                        {
+                            "id": 1,
+                            "translation": "试图覆盖无基线ASS",
+                            "split_events": [{"id": "1:0", "zh": "试图覆盖无基线ASS", "start": 0.5, "end": 2.4}],
+                        }
+                    ],
+                    "reexport": True,
+                    "ass_policy": "protect",
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(legacy_conflict.status_code, 409)
+            self.assertEqual(legacy_conflict.json()["reason"], "missing_baseline")
+            self.assertEqual(ass_path.read_bytes(), legacy_bytes)
+
+    def test_p0b_desktop_protects_legacy_untracked_mono_ass_ignores_unrelated_and_handles_save_new_race(self) -> None:
+        from subtitle_translation import proofread as pr
+        from subtitle_translation.ass_baseline import record_exported_ass_files
+
+        base_json_bytes = self.sub_path.read_bytes()
+        # 1) Unrelated ASS in the project directory must NOT trigger false conflicts
+        unrelated = self.vid_dir / "other_episode.zh.ass"
+        unrelated.write_text("; unrelated episode\n", encoding="utf-8")
+        with TestClient(self.app) as client:
+            clean_doc = client.get(
+                "/api/workspace/subtitles",
+                params={"path": str(self.sub_path)},
+                headers=self.headers,
+            ).json()
+            self.assertFalse(clean_doc["ass_modified_externally"])
+        unrelated.unlink()
+
+        # 2) Legacy untracked mono / bilingual / mixed / corrupt baseline all report missing_baseline and 409 on protect
+        cases = [
+            ("only_en", ["demo.en.ass"], False, False),
+            ("only_zh", ["demo.zh.ass"], False, False),
+            ("only_bi", ["demo.en-zh.ass"], False, False),
+            ("mixed_missing_entry", ["demo.en.ass", "demo.zh.ass"], True, False),
+            ("corrupt_baseline", ["demo.zh.ass"], False, True),
+        ]
+        baseline_file = self.vid_dir / ".asr_work" / "export_state" / "ass_baseline.json"
+        for label, files, track_first_only, corrupt_baseline in cases:
+            with self.subTest(case=label):
+                for name in ("demo.en.ass", "demo.zh.ass", "demo.en-zh.ass"):
+                    (self.vid_dir / name).unlink(missing_ok=True)
+                baseline_file.unlink(missing_ok=True)
+                self.sub_path.write_bytes(base_json_bytes)
+                snapshots = {}
+                for name in files:
+                    p = self.vid_dir / name
+                    p.write_text(f"; legacy desktop {name}\n", encoding="utf-8")
+                    snapshots[name] = p.read_bytes()
+                if track_first_only:
+                    record_exported_ass_files(self.vid_dir, [self.vid_dir / files[0]])
+                if corrupt_baseline:
+                    baseline_file.parent.mkdir(parents=True, exist_ok=True)
+                    baseline_file.write_text("{broken json", encoding="utf-8")
+
+                with TestClient(self.app) as client:
+                    loaded = client.get(
+                        "/api/workspace/subtitles",
+                        params={"path": str(self.sub_path)},
+                        headers=self.headers,
+                    ).json()
+                    self.assertTrue(loaded["ass_modified_externally"], f"{label} should flag external modification")
+                    self.assertEqual(loaded["ass_conflict_reason"], "missing_baseline")
+
+                    res = client.put(
+                        "/api/workspace/subtitles",
+                        json={
+                            "path": str(self.sub_path),
+                            "expected_sha256": loaded["sha256"],
+                            "segments_patch": [
+                                {
+                                    "id": 1,
+                                    "translation": f"尝试覆盖-{label}",
+                                    "split_events": [{"id": "1:0", "zh": f"尝试覆盖-{label}", "start": 0.5, "end": 2.4}],
+                                }
+                            ],
+                            "reexport": True,
+                            "ass_policy": "protect",
+                        },
+                        headers=self.headers,
+                    )
+                    self.assertEqual(res.status_code, 409, f"{label}: {res.text}")
+                    body = res.json()
+                    self.assertEqual(body["code"], "ass_external_conflict")
+                    self.assertEqual(body["reason"], "missing_baseline")
+                for name, expected in snapshots.items():
+                    self.assertEqual((self.vid_dir / name).read_bytes(), expected)
+                self.assertEqual(self.sub_path.read_bytes(), base_json_bytes)
+
+        # 3) save_new race: if demo.en-zh.edited.ass gets occupied concurrently before publish,
+        # save_new must NOT overwrite it and must re-allocate demo.en-zh.edited-2.ass cleanly.
+        for name in ("demo.en.ass", "demo.zh.ass", "demo.en-zh.ass", "demo.en-zh.edited.ass", "demo.en-zh.edited-2.ass"):
+            (self.vid_dir / name).unlink(missing_ok=True)
+        baseline_file.unlink(missing_ok=True)
+        self.sub_path.write_bytes(base_json_bytes)
+        (self.vid_dir / "demo.zh.ass").write_text("; legacy zh untouched\n", encoding="utf-8")
+        zh_bytes = (self.vid_dir / "demo.zh.ass").read_bytes()
+        raced_target = self.vid_dir / "demo.en-zh.edited.ass"
+        raced_content = "; concurrent external writer grabbed edited.ass\n"
+        orig_publish = pr.publish_results
+        injected = False
+
+        def race_before_publish(*args, **kwargs):
+            nonlocal injected
+            if not injected:
+                injected = True
+                raced_target.write_text(raced_content, encoding="utf-8")
+            return orig_publish(*args, **kwargs)
+
+        with TestClient(self.app) as client:
+            loaded = client.get(
+                "/api/workspace/subtitles",
+                params={"path": str(self.sub_path)},
+                headers=self.headers,
+            ).json()
+            with mock.patch.object(pr, "publish_results", side_effect=race_before_publish):
+                res = client.put(
+                    "/api/workspace/subtitles",
+                    json={
+                        "path": str(self.sub_path),
+                        "expected_sha256": loaded["sha256"],
+                        "segments_patch": [
+                            {
+                                "id": 1,
+                                "translation": "并发安全另存",
+                                "split_events": [{"id": "1:0", "zh": "并发安全另存", "start": 0.5, "end": 2.4}],
+                            }
+                        ],
+                        "reexport": True,
+                        "ass_policy": "save_new",
+                    },
+                    headers=self.headers,
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            saved_doc = res.json()
+            self.assertEqual(Path(saved_doc["saved_ass_path"]).resolve(), (self.vid_dir / "demo.en-zh.edited-2.ass").resolve())
+            self.assertEqual(raced_target.read_text(encoding="utf-8"), raced_content)
+            self.assertEqual((self.vid_dir / "demo.zh.ass").read_bytes(), zh_bytes)
+            self.assertTrue((self.vid_dir / "demo.en-zh.edited-2.ass").is_file())
+
     def test_v42_delete_running_job_returns_409_and_ass_alpha_and_tool_lock(self) -> None:
         from subtitle_translation.gui.server import routes_config
 

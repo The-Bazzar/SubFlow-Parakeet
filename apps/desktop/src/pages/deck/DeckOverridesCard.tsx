@@ -230,6 +230,7 @@ export function DeckOverridesCard({ expanded, onToggle, value, onChange, embedde
                 <SelectContent>
                   <SelectGroup>
                     <SelectItem value="__default__">沿用默认</SelectItem>
+                    <SelectItem value="auto">智能自动 (auto)</SelectItem>
                     <SelectItem value="1">强制开启</SelectItem>
                     <SelectItem value="0">本次关闭</SelectItem>
                   </SelectGroup>

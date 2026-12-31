@@ -1,9 +1,29 @@
 import type { CueRow } from "@/stores/useMonitorStore";
 
+export type SemanticQcCode =
+  | "repetition_degradation"
+  | "untranslated_target"
+  | "number_drift"
+  | "glossary_term_mismatch"
+  | "overwide_target";
+
 export interface QcFlag {
-  code: "empty_zh" | "overlap" | "too_short" | "too_long" | "too_fast";
+  code: "empty_zh" | "overlap" | "too_short" | "too_long" | "too_fast" | SemanticQcCode;
   label: string;
   severity: "warn" | "danger";
+  message?: string;
+}
+
+const SEMANTIC_QC_CODES = new Set<string>([
+  "repetition_degradation",
+  "untranslated_target",
+  "number_drift",
+  "glossary_term_mismatch",
+  "overwide_target",
+]);
+
+function isSemanticQcCode(code: string): code is SemanticQcCode {
+  return SEMANTIC_QC_CODES.has(code);
 }
 
 export interface CueQcMetrics {
@@ -41,6 +61,40 @@ export function evaluateCueQc(cue: CueRow, nextCue?: CueRow | null): CueQcMetric
   if (zhChars >= 6 && cps > 18) {
     flags.push({ code: "too_fast", label: `超速 ${Math.round(cps)}字/s`, severity: "warn" });
   }
+
+  // Only surface backend semantic QA flags while the cue matches its last loaded/saved text.
+  if (cue.qaFlags?.length && cue.zh === cue.origZh && cue.displayEn === cue.origDisplayEn) {
+    const flagIndexByCode = new Map<string, number>();
+    flags.forEach((f, idx) => flagIndexByCode.set(f.code, idx));
+    for (const qf of cue.qaFlags) {
+      if (!isSemanticQcCode(qf.code)) continue;
+      const severity: "warn" | "danger" = qf.severity === "danger" ? "danger" : "warn";
+      const existingIdx = flagIndexByCode.get(qf.code);
+      if (existingIdx !== undefined) {
+        const existing = flags[existingIdx];
+        if (severity === "danger") {
+          existing.severity = "danger";
+        }
+        if (qf.message) {
+          const parts = existing.message ? existing.message.split("；") : [];
+          if (!parts.includes(qf.message)) {
+            parts.push(qf.message);
+            existing.message = parts.join("；");
+          }
+        }
+        continue;
+      }
+      flagIndexByCode.set(qf.code, flags.length);
+      flags.push({
+        code: qf.code,
+        label: qf.label,
+        severity,
+        ...(qf.message ? { message: qf.message } : {}),
+      });
+    }
+  }
+
+  flags.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "danger" ? -1 : 1));
 
   return {
     durationSec,

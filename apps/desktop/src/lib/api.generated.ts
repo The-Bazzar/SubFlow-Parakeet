@@ -32,6 +32,13 @@ export interface CookiesTestResponseModel {
   youtube_cookie_count?: number;
 }
 
+export interface CueQaFlagModel {
+  code: string;
+  label: string;
+  message?: string;
+  severity: string;
+}
+
 export interface DeleteJobResponse {
   deleted: boolean;
   job_id: string;
@@ -65,6 +72,20 @@ export interface DiagnosticsExportResponse {
   path: string;
 }
 
+export interface EnvConfigResponse {
+  exists?: boolean;
+  file_values?: Record<string, string>;
+  groups?: Record<string, unknown>[];
+  keychain_available?: boolean;
+  keychain_backend?: string;
+  missing_keys?: string[];
+  path?: string;
+  plaintext_secret_keys?: string[];
+  raw_text?: string;
+  secret_sources?: Record<string, "keychain" | "plaintext" | "empty">;
+  values?: Record<string, string>;
+}
+
 export interface EnvHealthRefreshResponse {
   loading: boolean;
   started: boolean;
@@ -78,7 +99,11 @@ export interface EnvHealthResponse {
 export interface ExportSubtitlePayload {
   bilingual?: boolean;
   format?: string;
+  fps?: string | null;
+  height?: number | null;
   path: string;
+  start_tc?: string | null;
+  width?: number | null;
 }
 
 export interface ExportSubtitleResponse {
@@ -88,6 +113,20 @@ export interface ExportSubtitleResponse {
   format: string;
   ok?: boolean;
   path: string;
+  timeline?: FcpxmlTimelineModel | null;
+}
+
+export interface FcpxmlTimelineModel {
+  fps_den: number;
+  fps_label: string;
+  fps_num: number;
+  height: number;
+  note?: string;
+  source: string;
+  start_tc: string;
+  start_tc_seconds: number;
+  vfr_detected?: boolean;
+  width: number;
 }
 
 export interface HarnessAuthCodePayload {
@@ -165,6 +204,7 @@ export interface JobPreviewResponse {
   harness_provider?: string;
   limits?: Record<string, unknown> | null;
   mfa_enabled?: boolean;
+  mfa_mode?: string;
   proofread?: boolean;
   semantic_backend?: string;
   skip_burn?: boolean;
@@ -242,6 +282,13 @@ export interface MediaPeaksResponse {
   peaks?: number[];
 }
 
+export interface MigrateSecretsResponse {
+  env: EnvConfigResponse;
+  failed?: Record<string, string>;
+  migrated_keys?: string[];
+  ok: boolean;
+}
+
 export interface OkResponse {
   ok: boolean;
 }
@@ -314,6 +361,7 @@ export interface SaveConfigFilePayload {
 
 export interface SaveEnvPayload {
   raw_text?: string | null;
+  store_secrets_in_keychain?: boolean;
   updates?: Record<string, string> | null;
 }
 
@@ -322,7 +370,9 @@ export interface SaveProvidersPayload {
 }
 
 export interface SaveSubtitlePayload {
+  ass_policy?: "protect" | "overwrite" | "save_new";
   expected_sha256: string;
+  overwrite_ass_sha256?: string | null;
   path: string;
   reexport?: boolean;
   segments_patch?: Record<string, unknown>[];
@@ -341,6 +391,7 @@ export interface SplitEventItemModel {
   end: number;
   has_display_en?: boolean;
   id: string;
+  qa_flags?: CueQaFlagModel[];
   start: number;
   timing_quality?: string;
   zh?: string;
@@ -375,14 +426,18 @@ export interface SubmitJobPayload {
 }
 
 export interface SubtitleDocumentModel {
+  ass_conflict_reason?: string | null;
+  ass_conflicting_paths?: string[];
   ass_modified_externally?: boolean;
   ass_mtime?: number | null;
   ass_path?: string | null;
+  ass_sha256?: string | null;
   editable: boolean;
   json_mtime?: number | null;
   path: string;
   project_path?: string;
   readonly_reason?: string | null;
+  saved_ass_path?: string | null;
   segments?: SubtitleSegmentModel[];
   sha256: string;
   source_lang: string;
@@ -455,6 +510,7 @@ export const OPENAPI_PATHS = [
   "/api/config/providers",
   "/api/config/providers/{provider_name}/models",
   "/api/config/providers/{provider_name}/test",
+  "/api/config/secrets/migrate",
   "/api/harness/{provider}/account",
   "/api/harness/{provider}/auth",
   "/api/harness/{provider}/auth/cancel",

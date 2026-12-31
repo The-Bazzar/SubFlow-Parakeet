@@ -32,7 +32,7 @@ export function UnsavedConfirmDialog() {
   };
 
   return (
-    <Dialog open={Boolean(req)} onOpenChange={(o) => !o && close()}>
+    <Dialog open={Boolean(req)} onOpenChange={(o) => { if (!o && !saving) close(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <div className="flex items-center gap-2.5">

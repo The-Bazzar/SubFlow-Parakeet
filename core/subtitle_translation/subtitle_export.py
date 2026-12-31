@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from subtitle_translation.artifacts import atomic_write_json, atomic_write_text
+from subtitle_translation.artifacts import atomic_write_json, atomic_write_text, file_sha256, json_sha256
+from subtitle_translation.ass_baseline import (
+    AssConflictError,
+    inspect_ass_targets_overwrite,
+    record_exported_ass_files,
+)
 from subtitle_translation.chapters import read_original_chapters, translated_chapters
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.language_utils import render_prompt_template
@@ -88,6 +97,8 @@ def load_or_create_beautified(
     skip_scene_detection: bool,
     force: bool,
     source_identity: str = "",
+    *,
+    write_output: bool = True,
 ) -> Transcript:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
     load_transcript_fn = resolve_compat("load_transcript", load_transcript, _ORIG_LOAD_TRANSCRIPT)
@@ -105,15 +116,17 @@ def load_or_create_beautified(
         if cached is not None and (not source_identity or cached.raw.get("_source_first_input") == source_identity):
             if "word_segments" in cached.raw:
                 cached.raw.pop("word_segments")
-                save_transcript(cached, ctx.beautified_json)
+                if write_output:
+                    save_transcript(cached, ctx.beautified_json)
             log_fn("INFO", f"Beautified JSON cache: {ctx.beautified_json}")
             return cached
 
-    transcript = source
+    transcript = source if write_output else copy.deepcopy(source)
     if source_identity:
         transcript.raw["_source_first_input"] = source_identity
-    save_transcript(transcript, ctx.beautified_json)
-    log_fn("INFO", f"Beautified JSON: {ctx.beautified_json}")
+    if write_output:
+        save_transcript(transcript, ctx.beautified_json)
+        log_fn("INFO", f"Beautified JSON: {ctx.beautified_json}")
     return transcript
 
 
@@ -319,6 +332,7 @@ def export_subtitles(
     env: Mapping[str, str] | None = None,
     video_path: str = "",
     ffprobe_path: str = "",
+    record_baseline: bool = True,
 ) -> list[SplitEvent]:
     log_fn = resolve_compat("log", log, _ORIG_LOG)
     write_ass_fn = resolve_compat("write_ass", write_ass, _ORIG_WRITE_ASS)
@@ -419,6 +433,225 @@ def export_subtitles(
     )
     write_srt_events(ctx.split_source_srt, events, "en", validate=False)
     write_srt_events(ctx.split_target_srt, events, "zh", validate=False)
+    if record_baseline:
+        ass_targets = [Path(ctx.source_ass), Path(ctx.target_ass), Path(ctx.bilingual_ass)]
+        record_exported_ass_files(Path(ctx.dir), ass_targets)
+    return events
+
+
+_ORIG_EXPORT_SUBTITLES = export_subtitles
+_EXPORT_OUTPUT_FIELDS = ("split_source_srt", "split_target_srt", "source_ass", "target_ass", "bilingual_ass")
+_UNSET_HASH = object()
+
+
+def check_ass_targets_preflight(
+    ctx: TranscriptContext,
+    *,
+    mode_label: str,
+    allow_force_hint: bool = False,
+) -> bool:
+    """Preflight-check all target ASS outputs before running semantic or export work."""
+    log_fn = resolve_compat("log", log, _ORIG_LOG)
+    ass_check = inspect_ass_targets_overwrite(
+        [ctx.bilingual_ass, ctx.source_ass, ctx.target_ass],
+        project_dir=Path(ctx.dir),
+        primary_path=Path(ctx.bilingual_ass),
+    )
+    if not ass_check["modified"]:
+        return True
+    names = ", ".join(Path(p).name for p in ass_check["conflicting_paths"])
+    hint = (
+        " Set FORCE_REBUILD=1 to overwrite."
+        if allow_force_hint
+        else " Move or back up the edited ASS files (or pass -o for a new bilingual path when mono ASS files are clean) before retrying."
+    )
+    log_fn(
+        "ERROR",
+        f"External ASS modification detected ({ass_check['reason']}): {names}. "
+        f"Refusing to overwrite during {mode_label}.{hint}",
+    )
+    return False
+
+
+def resolve_isolated_asr_checkpoint(
+    ctx: TranscriptContext,
+    transcript: Transcript,
+    beautified_dest: Path,
+    source_identity: str,
+    *,
+    force_or_rerun: bool,
+) -> tuple[Transcript, str]:
+    """Return an isolated text checkpoint path (resuming only when safe) without touching beautified JSON."""
+    checkpoint_key = json_sha256(
+        {
+            "version": "asr-text-checkpoint-v1",
+            "beautified": str(beautified_dest),
+            "source_identity": source_identity,
+        }
+    )
+    isolated = Path(ctx.dir) / ".asr_work" / "text_events" / f"{checkpoint_key}.json"
+    if not force_or_rerun and not beautified_dest.is_file() and isolated.is_file():
+        load_transcript_fn = resolve_compat("load_transcript", load_transcript, _ORIG_LOAD_TRANSCRIPT)
+        try:
+            resumed = load_transcript_fn(str(isolated))
+            if resumed.raw.get("_source_first_input") == source_identity:
+                return resumed, str(isolated)
+        except (OSError, ValueError, TypeError, KeyError, SystemExit):
+            pass
+    return transcript, str(isolated)
+
+
+def log_exported_subtitle_paths(ctx: TranscriptContext) -> None:
+    log_fn = resolve_compat("log", log, _ORIG_LOG)
+    log_fn("INFO", f"SRT:      {ctx.split_source_srt}")
+    log_fn("INFO", f"          {ctx.split_target_srt}")
+    log_fn("INFO", f"ASS:      {ctx.source_ass}")
+    log_fn("INFO", f"          {ctx.target_ass}")
+    log_fn("INFO", f"          {ctx.bilingual_ass}")
+
+
+@logged_stage("export")
+def publish_translation_outputs(
+    transcript: Transcript,
+    ctx: TranscriptContext,
+    template_path: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    video_path: str = "",
+    ffprobe_path: str = "",
+    publish_json: bool = False,
+    input_json_path: str | Path | None = None,
+    expected_input_sha256: str | None = None,
+    expected_beautified_sha256: Any = _UNSET_HASH,
+    protect_external_ass: bool = True,
+    timing_marker: Path | None = None,
+    timing_key: str | None = None,
+    admission_guard=None,
+) -> list[SplitEvent]:
+    """Stage ASS/SRT and working JSON, verify external ASS/JSON invariants, and atomically publish."""
+    log_fn = resolve_compat("log", log, _ORIG_LOG)
+    export_subtitles_fn = resolve_compat("export_subtitles", export_subtitles, _ORIG_EXPORT_SUBTITLES)
+    beautified_dest = Path(ctx.beautified_json).resolve()
+    project_dir = Path(ctx.dir).resolve()
+
+    with ExitStack() as stack:
+        directories: dict[Path, Path] = {}
+        staged_ctx = copy.copy(ctx)
+        staged_exports: list[tuple[Path, Path]] = []
+
+        def temporary(target: Path) -> Path:
+            parent = target.parent
+            if parent not in directories:
+                directories[parent] = Path(
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix=".translate-", dir=parent))
+                )
+            return directories[parent] / target.name
+
+        for field in _EXPORT_OUTPUT_FIELDS:
+            target = Path(getattr(ctx, field)).resolve()
+            staged_path = temporary(target)
+            setattr(staged_ctx, field, str(staged_path))
+            staged_exports.append((staged_path, target))
+
+        if export_subtitles_fn is _ORIG_EXPORT_SUBTITLES:
+            events = export_subtitles_fn(
+                transcript,
+                staged_ctx,
+                template_path,
+                env=env,
+                video_path=video_path,
+                ffprobe_path=ffprobe_path,
+                record_baseline=False,
+            )
+        else:
+            events = export_subtitles_fn(
+                transcript,
+                staged_ctx,
+                template_path,
+                env=env,
+                video_path=video_path,
+                ffprobe_path=ffprobe_path,
+            )
+
+        staged_json: Path | None = None
+        if publish_json:
+            payload = transcript.to_json()
+            payload.pop("word_segments", None)
+            staged_json = temporary(beautified_dest)
+            atomic_write_json(staged_json, payload)
+
+        if admission_guard:
+            admission_guard()
+
+        if input_json_path is not None and expected_input_sha256 and file_sha256(input_json_path) != expected_input_sha256:
+            raise ValueError("source JSON changed during translation; results were not published")
+
+        if expected_beautified_sha256 is not _UNSET_HASH:
+            current_beautified_sha = file_sha256(beautified_dest) if beautified_dest.is_file() else None
+            if current_beautified_sha != expected_beautified_sha256:
+                raise ValueError("working JSON changed during translation; results were not published")
+
+        if protect_external_ass:
+            ass_targets = [target for _, target in staged_exports if target.suffix.lower() == ".ass"]
+            check_result = inspect_ass_targets_overwrite(
+                ass_targets,
+                project_dir=project_dir,
+                primary_path=Path(ctx.bilingual_ass).resolve(),
+            )
+            if check_result["modified"]:
+                names = ", ".join(Path(p).name for p in check_result["conflicting_paths"])
+                raise AssConflictError(
+                    ass_path=str(check_result["ass_path"]),
+                    ass_sha256=str(check_result["ass_sha256"]),
+                    reason=str(check_result["reason"]),
+                    conflicting_paths=check_result["conflicting_paths"],
+                    detail=(
+                        f"External ASS modification detected ({check_result['reason']}): {names}. "
+                        "Refusing to overwrite."
+                    ),
+                )
+
+        replace_pairs: list[tuple[Path, Path]] = [
+            (staged_path, target) for staged_path, target in staged_exports if staged_path.exists()
+        ]
+        if staged_json is not None:
+            replace_pairs.append((staged_json, beautified_dest))
+
+        backups: dict[Path, Path | None] = {}
+        attempted: list[Path] = []
+        for _, target in replace_pairs:
+            backup = temporary(target).with_name(target.name + ".before") if target.exists() else None
+            if backup is not None:
+                shutil.copy2(target, backup)
+            backups[target] = backup
+
+        committed = False
+        try:
+            for staged_path, target in replace_pairs:
+                attempted.append(target)
+                os.replace(staged_path, target)
+            committed = True
+        finally:
+            if not committed:
+                for target in reversed(attempted):
+                    try:
+                        backup_path = backups[target]
+                        if backup_path is None:
+                            target.unlink(missing_ok=True)
+                        else:
+                            os.replace(backup_path, target)
+                    except OSError:
+                        log_fn("ERROR", f"Could not restore output after interrupted publish: {target}")
+
+    if staged_json is not None:
+        transcript.path = str(beautified_dest)
+    written_ass = [target for _, target in replace_pairs if target.suffix.lower() == ".ass"]
+    if written_ass:
+        record_exported_ass_files(project_dir, written_ass)
+    if timing_marker is not None and beautified_dest.is_file():
+        if admission_guard:
+            admission_guard()
+        atomic_write_json(timing_marker, {"key": timing_key, "sha256": file_sha256(beautified_dest)})
     return events
 
 

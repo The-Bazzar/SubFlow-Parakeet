@@ -43,7 +43,7 @@ Key workflow toggles in `.env`:
 | Key | Purpose |
 | --- | --- |
 | `ASR_ENGINE` | `parakeet` (default), `qwen_asr`, or `whisperx` |
-| `MFA_ENABLED` | `1` for post-translation acoustic word alignment (English source), `0` for ASR word timestamps |
+| `MFA_ENABLED` | `auto` (template default: windowed MFA when English & ready, else ASR fallback), `1` (strict), or `0` (ASR word timestamps) |
 | `PIPELINE_SKIP_BURN` | `1` to output `.ass` / `.srt` / `.beautified.json` only without burning hardsubs |
 | `PROOFREAD` | `1` to enable standalone post-split target proofread pass |
 | `ZH_VARIANT` | Optional OpenCC Chinese regional script conversion (`cn`, `tw`, `twp`, `hk`; empty = disabled) |

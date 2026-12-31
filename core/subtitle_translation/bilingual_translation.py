@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
+from collections import Counter
+from typing import Any
 
 from .artifacts import json_sha256
 from .model_context import window_for
 from .project_logging import log, logged_stage
+from .subtitle_qa import audit_bilingual_row, detect_number_drift, parse_glossary_terms
 from .translation_context import TranslationContext
+
+try:
+    from openai import OpenAIError
+except ImportError:  # pragma: no cover - optional runtime guard
+    _REPAIR_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError)
+else:
+    _REPAIR_ERRORS = (OSError, ValueError, RuntimeError, OpenAIError)
 
 TRANSLATE_VERSION = "translation-whole-sentences-v3"
 SPLIT_VERSION = "subtitle-split-v3"
@@ -331,8 +342,148 @@ def _split_translated_events(transcript, ctx, llm, split_system, budget, *, chec
     return changed
 
 
+def _qa_defect_score(findings: list[dict[str, str]]) -> tuple[int, int]:
+    danger = sum(1 for item in findings if item.get("severity") == "danger")
+    return (danger, len(findings))
+
+
+def _danger_code_counts(findings: list[dict[str, str]]) -> Counter[str]:
+    return Counter(item.get("code", "") for item in findings if item.get("severity") == "danger")
+
+
+def _repair_batch_qa_issues(
+    session,
+    accepted,
+    plans,
+    ctx,
+    terms,
+    history,
+    admission_guard,
+    *,
+    qa_repair: bool = True,
+) -> None:
+    """Audit accepted whole-sentence translations and optionally run 1 targeted repair round."""
+    from . import translate_cli as t
+
+    flagged: dict[int, tuple[Any, str, list[dict[str, str]]]] = {}
+    for item_id, current_target in list(accepted.items()):
+        segment = plans[item_id][0]
+        findings = audit_bilingual_row(
+            segment.text,
+            current_target,
+            source_lang=ctx.source_lang_code,
+            target_lang=ctx.target_lang_code,
+            terms=terms,
+            max_visual_width=0.0,
+        )
+        if findings:
+            for finding in findings:
+                log(
+                    "WARNING",
+                    f"Translate QA sentence #{item_id} code={finding['code']} "
+                    f"severity={finding['severity']} project={ctx.base!r} {finding['message']}",
+                )
+            flagged[item_id] = (segment, current_target, findings)
+
+    if not qa_repair or not flagged or session is None:
+        return
+    if admission_guard:
+        admission_guard()
+
+    repair_items = [
+        t.LLMBatchItem(
+            item_id,
+            {
+                ctx.source_lang_code: segment.text,
+                "previous_target": current_target,
+                "qa_issues": [f["message"] for f in findings],
+            },
+        )
+        for item_id, (segment, current_target, findings) in flagged.items()
+    ]
+    expected_ids = list(flagged)
+    request = t.LLMBatchRequest(repair_items).to_json_text()
+    history_snapshot = copy.deepcopy(session.messages)
+    if history is not None:
+        history.prepare(session, request)
+
+    ids_text = ",".join(str(i) for i in expected_ids)
+    log(
+        "INFO",
+        f"Translate QA repair: request items={len(expected_ids)} ids=[{ids_text}] "
+        f"chars={len(request)} project={ctx.base!r}",
+    )
+    try:
+        _, rows = session.ask_validated(
+            request,
+            lambda answer: t.source_first_rows(answer, expected_ids),
+            retry_template=t.CompletionRetryTemplate(attempts=1, base_delay=0.0),
+        )
+    except _REPAIR_ERRORS as error:
+        session.messages[:] = history_snapshot
+        session.last_prompt_tokens = session.usage_messages = None
+        session.request_start = None
+        log(
+            "WARNING",
+            f"Translate QA repair failed type={type(error).__name__}; "
+            f"keeping original translations project={ctx.base!r}",
+        )
+        return
+
+    rows_map = rows if isinstance(rows, dict) else {}
+    repaired_count = 0
+    for item_id, (segment, current_target, original_findings) in flagged.items():
+        if item_id not in rows_map:
+            continue
+        try:
+            candidate = translation_row_text(rows_map[item_id], ctx)
+        except (TypeError, ValueError, KeyError) as error:
+            log(
+                "WARNING",
+                f"Translate QA repair invalid sentence #{item_id} error={error}; "
+                f"keeping original translation project={ctx.base!r}",
+            )
+            continue
+        candidate_findings = audit_bilingual_row(
+            segment.text,
+            candidate,
+            source_lang=ctx.source_lang_code,
+            target_lang=ctx.target_lang_code,
+            terms=terms,
+            max_visual_width=0.0,
+        )
+        old_score = _qa_defect_score(original_findings)
+        new_score = _qa_defect_score(candidate_findings)
+        old_drift = Counter(detect_number_drift(segment.text, current_target))
+        new_drift = Counter(detect_number_drift(segment.text, candidate))
+        old_danger_codes = _danger_code_counts(original_findings)
+        new_danger_codes = _danger_code_counts(candidate_findings)
+        if new_score < old_score and new_danger_codes <= old_danger_codes and new_drift <= old_drift:
+            accepted[item_id] = candidate
+            repaired_count += 1
+            if history is not None:
+                history.remember(item_id, segment.text, candidate)
+            log(
+                "INFO",
+                f"Translate QA repair accepted sentence #{item_id} "
+                f"defects={old_score}->{new_score} project={ctx.base!r}",
+            )
+        else:
+            log(
+                "WARNING",
+                f"Translate QA repair rejected sentence #{item_id} "
+                f"defects={old_score}->{new_score}; keeping original translation project={ctx.base!r}",
+            )
+
+    if repaired_count == 0:
+        session.messages[:] = history_snapshot
+        session.last_prompt_tokens = session.usage_messages = None
+        session.request_start = None
+
+
 def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, budget, *,
-                               checkpoint=None, admission_guard=None):
+                               checkpoint=None, admission_guard=None, qa_repair=False,
+                               glossary_markdown=""):
     """Phase 1: translate complete sentences with the shared session, glossary and RAG."""
     from . import translate_cli as t
 
@@ -341,6 +492,7 @@ def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, b
     window = window_for(llm)
     history = TranslationContext(window, ctx.source_lang_code, ctx.target_lang_code,
                                  llm.cfg().get("request_kwargs") or {})
+    terms = parse_glossary_terms(glossary_markdown) if glossary_markdown else []
     plans = {}
     changed = False
 
@@ -388,6 +540,17 @@ def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, b
             round_log=round_log, session=session, attempts=TRANSLATE_ATTEMPTS,
             retry_delay=TRANSLATE_RETRY_DELAY, history=history,
         )
+        if accepted:
+            _repair_batch_qa_issues(
+                session,
+                accepted,
+                plans,
+                ctx,
+                terms,
+                history,
+                admission_guard,
+                qa_repair=qa_repair,
+            )
         for item_id, whole in accepted.items():
             segment, key = plans[item_id]
             if segment.translation != whole or segment.translation_key != key:
@@ -406,7 +569,7 @@ def _translate_whole_sentences(transcript, ctx, llm, system_prompt, retriever, b
 
 @logged_stage("translate")
 def translate_events(transcript, ctx, llm, system_prompt, retriever=None, *, split_enabled=True,
-                     checkpoint=None, admission_guard=None):
+                     checkpoint=None, admission_guard=None, qa_repair=False, glossary_markdown=""):
     """Translate complete sentences, then split them into subtitle events.
 
     Phase 1 uses the shared translation session, glossary and RAG; phase 2 uses
@@ -419,6 +582,7 @@ def translate_events(transcript, ctx, llm, system_prompt, retriever=None, *, spl
     changed = _translate_whole_sentences(
         transcript, ctx, llm, system_prompt, retriever, budget,
         checkpoint=checkpoint, admission_guard=admission_guard,
+        qa_repair=qa_repair, glossary_markdown=glossary_markdown,
     )
 
     if not split_enabled:

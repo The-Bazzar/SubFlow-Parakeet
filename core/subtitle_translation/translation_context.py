@@ -19,6 +19,10 @@ class TranslationContext:
         self.recent = deque(maxlen=128)
 
     def remember(self, item_id, source, translation):
+        for idx, (existing_id, _, _) in enumerate(self.recent):
+            if existing_id == item_id:
+                self.recent[idx] = (item_id, source, translation)
+                return
         self.recent.append((item_id, source, translation))
 
     def prepare(self, session, request):

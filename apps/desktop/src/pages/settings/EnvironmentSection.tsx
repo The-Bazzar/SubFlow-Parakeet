@@ -26,13 +26,15 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isPlaceholderSecret } from "@/lib/onboarding";
 import { getPlatform } from "@/lib/platform";
-import type { ModelOption, ProviderTestResponse, ToolInfo } from "@/lib/types";
+import type { EnvConfigResponse, ModelOption, ProviderTestResponse, ToolInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ExternalToolsCard } from "@/pages/settings/ExternalToolsCard";
 import { HarnessAccountCard } from "@/pages/settings/HarnessAccountCard";
 import { HarnessInstallWizard } from "@/pages/settings/HarnessInstallWizard";
 import { NativeCapabilitiesCard } from "@/pages/settings/NativeCapabilitiesCard";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+
+const KEYCHAIN_REF_RE = /^keychain:[A-Z][A-Z0-9_]{1,63}$/;
 
 const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Google Gemini",
@@ -57,7 +59,11 @@ export function EnvironmentSection() {
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
   const setTab = useWorkbenchStore((s) => s.setTab);
 
+  const platform = React.useMemo(() => getPlatform(), []);
   const [envVals, setEnvVals] = React.useState<Record<string, string>>({});
+  const [secretSources, setSecretSources] = React.useState<Record<string, "keychain" | "plaintext" | "empty">>({});
+  const [keychainAvailable, setKeychainAvailable] = React.useState(false);
+  const [secretsVersion, setSecretsVersion] = React.useState(0);
   const [providers, setProviders] = React.useState<Record<string, Record<string, unknown>>>({});
   const [models, setModels] = React.useState<ModelOption[]>([]);
   const [modelSource, setModelSource] = React.useState("");
@@ -73,30 +79,57 @@ export function EnvironmentSection() {
   const [toolsLoaded, setToolsLoaded] = React.useState(false);
   const [checkingTools, setCheckingTools] = React.useState(false);
 
+  const isKeychainStored = React.useCallback(
+    (envKey: string, rawVal: string, sources: Record<string, "keychain" | "plaintext" | "empty">) =>
+      Boolean(envKey && (sources[envKey] === "keychain" || KEYCHAIN_REF_RE.test(rawVal.trim()))),
+    []
+  );
+
+  const applyEnvState = React.useCallback(
+    (
+      res: EnvConfigResponse,
+      mergedProviders: Record<string, Record<string, unknown>>,
+      targetProvider?: string
+    ) => {
+      const vals = res.values || {};
+      const sources = res.secret_sources || {};
+      setEnvVals(vals);
+      setSecretSources(sources);
+      setKeychainAvailable(Boolean(res.keychain_available));
+      const provKey = (targetProvider || vals.TRANSLATE_PROVIDER || "deepseek").toLowerCase();
+      const provEnvKey = String(mergedProviders[provKey]?.env_key || "");
+      const rawKey = (provEnvKey ? vals[provEnvKey] || "" : "").trim();
+      const hideInput =
+        isKeychainStored(provEnvKey, rawKey, sources) ||
+        (provKey !== "llama" && isPlaceholderSecret(rawKey));
+      setApiKeyInput(hideInput ? "" : rawKey);
+    },
+    [isKeychainStored]
+  );
+
   const loadConfigAndTools = React.useCallback(async () => {
     if (!api) return;
     const [envRes, provRes, toolRes] = await Promise.all([
-      api.getEnvConfig().catch(() => ({ values: {} as Record<string, string> })),
+      api.getEnvConfig().catch(() => null),
       api.getProviders().catch(() => ({ providers: {}, example: {} })),
       api.listTools().catch(() => ({ tools: [] as ToolInfo[] })),
     ]);
-    const vals = envRes.values || {};
+    const vals = envRes?.values || {};
     const mergedProviders: Record<string, Record<string, unknown>> =
       provRes && Object.keys(provRes.providers || {}).length > 0
         ? provRes.providers
         : provRes?.example || {};
     const provKey = (vals.TRANSLATE_PROVIDER || "deepseek").toLowerCase();
     const provDefault = String(mergedProviders[provKey]?.default_model || "");
-    const provEnvKey = String(mergedProviders[provKey]?.env_key || "");
-    const rawKey = provEnvKey ? vals[provEnvKey] || "" : "";
-    setEnvVals(vals);
     setProviders(mergedProviders);
     setTools(toolRes.tools || []);
     setToolsLoaded(true);
     setDefaultModelHint(provDefault);
     setCustomModel(vals.TRANSLATE_MODEL || provDefault);
-    setApiKeyInput(provKey !== "llama" && isPlaceholderSecret(rawKey) ? "" : rawKey);
-  }, [api]);
+    if (envRes) {
+      applyEnvState(envRes, mergedProviders, provKey);
+    }
+  }, [api, applyEnvState]);
 
   React.useEffect(() => {
     void loadConfigAndTools();
@@ -123,9 +156,10 @@ export function EnvironmentSection() {
     activeApiProvider === "llama" ||
     /localhost|127\.0\.0\.1|\[::1\]/i.test(String(providers[activeApiProvider]?.url || ""));
   const savedApiKeyRaw = activeApiEnvKey ? envVals[activeApiEnvKey] || "" : "";
+  const isKeychainManaged = isKeychainStored(activeApiEnvKey, savedApiKeyRaw, secretSources);
   const hasSavedApiKey = isLocalApiProvider
     ? Boolean(savedApiKeyRaw.trim())
-    : !isPlaceholderSecret(savedApiKeyRaw);
+    : isKeychainManaged || !isPlaceholderSecret(savedApiKeyRaw);
 
   const fetchModels = React.useCallback(
     async (providerName: string, force = false) => {
@@ -172,13 +206,10 @@ export function EnvironmentSection() {
   const handleProviderChange = async (providerName: string) => {
     if (!api) return;
     const defModel = String(providers[providerName]?.default_model || "");
-    const nextEnvKey = String(providers[providerName]?.env_key || "");
-    const rawKey = nextEnvKey ? envVals[nextEnvKey] || "" : "";
     const updates: Record<string, string> = { TRANSLATE_PROVIDER: providerName, TRANSLATE_MODEL: defModel };
-    await api.saveEnvConfig({ updates });
-    setEnvVals((p) => ({ ...p, ...updates }));
+    const savedEnv = await api.saveEnvConfig({ updates });
     setCustomModel(defModel);
-    setApiKeyInput(providerName !== "llama" && isPlaceholderSecret(rawKey) ? "" : rawKey);
+    applyEnvState(savedEnv, providers, providerName);
     setApiTestResult(null);
     void fetchModels(providerName, false);
     void refreshHealth();
@@ -187,17 +218,31 @@ export function EnvironmentSection() {
   const handleSaveApiKey = async () => {
     if (!api || !activeApiEnvKey) return;
     const clean = apiKeyInput.trim();
+    if (!clean && isKeychainManaged) {
+      toast.info("当前密钥已由系统密钥库托管，如需替换请输入新密钥");
+      return;
+    }
     if (!isLocalApiProvider && isPlaceholderSecret(clean)) {
       toast.warning(`请填写有效的 ${activeApiEnvKey}`);
       return;
     }
     setSavingApiKey(true);
     try {
-      await api.saveEnvConfig({ updates: { [activeApiEnvKey]: clean } });
-      setEnvVals((p) => ({ ...p, [activeApiEnvKey]: clean }));
+      const useKeychain = platform.runtime === "tauri" && keychainAvailable;
+      const savedEnv = await api.saveEnvConfig({
+        updates: { [activeApiEnvKey]: clean },
+        store_secrets_in_keychain: useKeychain,
+      });
+      applyEnvState(savedEnv, providers, activeApiProvider);
+      setSecretsVersion((n) => n + 1);
       setApiTestResult(null);
       void refreshHealth();
-      toast.success(`${activeApiEnvKey} 已保存至 .env`);
+      const storedInKeychain = savedEnv.secret_sources?.[activeApiEnvKey] === "keychain";
+      toast.success(
+        storedInKeychain
+          ? `${activeApiEnvKey} 已安全存入系统密钥库`
+          : `${activeApiEnvKey} 已保存至 .env`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -211,12 +256,18 @@ export function EnvironmentSection() {
     setApiTestResult(null);
     try {
       const clean = apiKeyInput.trim();
-      const res = await api.testProviderConnection(activeApiProvider, clean);
+      const effectiveTestKey = clean || (isKeychainManaged ? savedApiKeyRaw.trim() : "");
+      const res = await api.testProviderConnection(activeApiProvider, effectiveTestKey);
       setApiTestResult(res);
       if (res.ok) {
-        if (activeApiEnvKey && clean && clean !== savedApiKeyRaw) {
-          await api.saveEnvConfig({ updates: { [activeApiEnvKey]: clean } });
-          setEnvVals((p) => ({ ...p, [activeApiEnvKey]: clean }));
+        if (activeApiEnvKey && clean && clean !== savedApiKeyRaw.trim()) {
+          const useKeychain = platform.runtime === "tauri" && keychainAvailable;
+          const savedEnv = await api.saveEnvConfig({
+            updates: { [activeApiEnvKey]: clean },
+            store_secrets_in_keychain: useKeychain,
+          });
+          applyEnvState(savedEnv, providers, activeApiProvider);
+          setSecretsVersion((n) => n + 1);
           void refreshHealth();
         }
         toast.success(res.message);
@@ -378,8 +429,8 @@ export function EnvironmentSection() {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0 pl-11 @[560px]:pl-0">
-              <Badge tone={mfaOk ? "ok" : "warn"} dot>
-                {mfaOk ? "就绪" : "未就绪"}
+              <Badge tone={mfaOk ? "ok" : health?.mfa?.mode === "auto" ? "neutral" : "warn"} dot>
+                {mfaOk ? "就绪" : health?.mfa?.mode === "auto" ? "自动回退 ASR" : "未就绪"}
               </Badge>
               <Button variant="outline" size="xs" onClick={() => void submitSetup("setup-mfa")}>
                 安装 / 修复 MFA
@@ -517,9 +568,20 @@ export function EnvironmentSection() {
                       <span>API Key</span>
                       <code className="font-mono text-[11px] text-ink-muted">{activeApiEnvKey}</code>
                     </label>
-                    <Badge tone={hasSavedApiKey ? "ok" : "warn"} dot>
-                      {hasSavedApiKey ? "已配置" : isLocalApiProvider ? "本机免 Key" : "待填写"}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      {isKeychainManaged ? (
+                        <Badge tone="ok" className="text-[10px] px-1.5 py-0">
+                          密钥库托管中
+                        </Badge>
+                      ) : secretSources[activeApiEnvKey] === "plaintext" ? (
+                        <Badge tone="warn" className="text-[10px] px-1.5 py-0">
+                          明文
+                        </Badge>
+                      ) : null}
+                      <Badge tone={hasSavedApiKey ? "ok" : "warn"} dot>
+                        {hasSavedApiKey ? "已配置" : isLocalApiProvider ? "本机免 Key" : "待填写"}
+                      </Badge>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex flex-1 min-w-[180px] items-center gap-1.5">
@@ -528,9 +590,11 @@ export function EnvironmentSection() {
                         value={apiKeyInput}
                         onChange={(e) => setApiKeyInput(e.target.value)}
                         placeholder={
-                          isLocalApiProvider
-                            ? "本机 Ollama 填 ollama 或留空"
-                            : `粘贴你的 ${activeApiEnvKey}`
+                          isKeychainManaged
+                            ? "已由系统密钥库托管（留空可直接测试连接，输入新值可替换）"
+                            : isLocalApiProvider
+                              ? "本机 Ollama 填 ollama 或留空"
+                              : `粘贴你的 ${activeApiEnvKey}`
                         }
                         mono
                         className="flex-1 min-w-0"
@@ -628,7 +692,10 @@ export function EnvironmentSection() {
       <ExternalToolsCard />
 
       {/* Native OS Capabilities (Keychain, Notifications, App Update Check) */}
-      <NativeCapabilitiesCard />
+      <NativeCapabilitiesCard
+        refreshTrigger={secretsVersion}
+        onSecretsMigrated={(env) => applyEnvState(env, providers, activeApiProvider)}
+      />
 
       {/* Media Tools Updater */}
       <section className="flex flex-col gap-2">
@@ -710,7 +777,10 @@ export function EnvironmentSection() {
       </section>
 
       <HarnessInstallWizard
-        onEnvUpdated={(updates) => setEnvVals((prev) => ({ ...prev, ...updates }))}
+        onEnvUpdated={(updates) => {
+          setEnvVals((prev) => ({ ...prev, ...updates }));
+          setSecretsVersion((n) => n + 1);
+        }}
       />
     </div>
   );

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ...ass_baseline import AssConflictError
 from .. import subtitle_exporter, workspace_api
 from ..workspace_api import ConflictError
 from . import schemas
@@ -24,6 +26,8 @@ class SaveSubtitlePayload(BaseModel):
     expected_sha256: str
     segments_patch: list[dict[str, Any]] = Field(default_factory=list)
     reexport: bool = True
+    ass_policy: Literal["protect", "overwrite", "save_new"] = "protect"
+    overwrite_ass_sha256: str | None = None
 
 
 class WriteArtifactPayload(BaseModel):
@@ -40,6 +44,10 @@ class ExportSubtitlePayload(BaseModel):
     path: str
     format: str = "vtt"
     bilingual: bool = True
+    fps: str | None = None
+    width: int | None = Field(default=None, gt=0, le=16384)
+    height: int | None = Field(default=None, gt=0, le=16384)
+    start_tc: str | None = None
 
 
 def _state(request: Request) -> ServerState:
@@ -81,7 +89,7 @@ def load_subtitles(request: Request, path: str = Query(...)) -> dict[str, Any]:
 
 
 @router.put("/subtitles", response_model=schemas.SubtitleDocumentModel)
-def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, Any]:
+def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> Any:
     st = _state(request)
     patch_errors = workspace_api.validate_subtitle_patches(payload.segments_patch)
     if patch_errors:
@@ -99,10 +107,24 @@ def save_subtitles(payload: SaveSubtitlePayload, request: Request) -> dict[str, 
             payload.expected_sha256,
             payload.segments_patch,
             reexport=payload.reexport,
+            ass_policy=payload.ass_policy,
+            overwrite_ass_sha256=payload.overwrite_ass_sha256,
         )
     except PermissionError as exc:
         logger.warning("Blocked out-of-scope subtitle save: %s", exc)
         raise HTTPException(status_code=403, detail="字幕文件路径不在工作区允许范围内") from exc
+    except AssConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": exc.detail,
+                "code": "ass_external_conflict",
+                "ass_path": exc.ass_path,
+                "ass_sha256": exc.ass_sha256,
+                "conflicting_paths": exc.conflicting_paths,
+                "reason": exc.reason,
+            },
+        )
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="字幕文件在编辑期间已被外部修改，请刷新后重试") from exc
     except FileNotFoundError as exc:
@@ -130,6 +152,10 @@ def export_subtitles(payload: ExportSubtitlePayload, request: Request) -> dict[s
             payload.format,
             bilingual=payload.bilingual,
             env=cfg.values,
+            fps=payload.fps,
+            width=payload.width,
+            height=payload.height,
+            start_tc=payload.start_tc,
         )
     except PermissionError as exc:
         logger.warning("Blocked out-of-scope subtitle export: %s", exc)

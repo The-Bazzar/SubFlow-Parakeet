@@ -597,6 +597,543 @@ class MfaTimingAsrAndGuiBackendTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_local_file(str(root / ".." / "cookies.txt"), allowed_exts={".txt"})
 
+    def test_fcpxml_escapes_special_chars_and_preserves_multiline_text(self) -> None:
+        from subtitle_translation.gui.subtitle_exporter import render_export_content
+
+        cues = [
+            {"start": 0.5, "end": 2.0, "zh": '中文 "标题" & <剪辑>', "en": 'The "Lost" <Tape> & More'},
+        ]
+        for special_title in (
+            'The "Lost" Tape',
+            "Rock & Roll <2026>",
+            '双语 "测试" & 字幕',
+        ):
+            xml_text, suffix = render_export_content(cues, "fcpxml", title=special_title, bilingual=True)
+            self.assertEqual(suffix, ".export.fcpxml")
+            parsed = ET.fromstring(xml_text)
+            self.assertEqual(parsed.tag, "fcpxml")
+            event = parsed.find(".//event")
+            project = parsed.find(".//project")
+            self.assertIsNotNone(event)
+            self.assertIsNotNone(project)
+            assert event is not None and project is not None
+            self.assertEqual(event.attrib["name"], special_title)
+            self.assertEqual(project.attrib["name"], special_title)
+            text_style = parsed.find(".//title/text/text-style")
+            self.assertIsNotNone(text_style)
+            assert text_style is not None
+            self.assertEqual(text_style.text, '中文 "标题" & <剪辑>\nThe "Lost" <Tape> & More')
+
+    def test_fcpxml_frame_rate_matrix_and_exact_frame_alignment(self) -> None:
+        from fractions import Fraction
+
+        from subtitle_translation.gui.subtitle_exporter import FcpxmlTimelineSpec, render_export_content
+
+        cues = [
+            {"start": 0.0, "end": 1.234, "zh": "第一句", "en": "First"},
+            {"start": 1.5, "end": 3.789, "zh": "第二句", "en": "Second"},
+            {"start": 10.01, "end": 12.012, "zh": "第三句", "en": "Third"},
+        ]
+        matrix = [
+            (24000, 1001, 1920, 1080, "FFVideoFormat1080p2398"),
+            (25, 1, 1920, 1080, "FFVideoFormat1080p25"),
+            (30000, 1001, 1920, 1080, "FFVideoFormat1080p2997"),
+            (50, 1, 1920, 1080, "FFVideoFormat1080p50"),
+            (60, 1, 3840, 2160, "FFVideoFormat2160p60"),
+        ]
+        for fps_num, fps_den, width, height, expected_name in matrix:
+            spec = FcpxmlTimelineSpec(fps_num=fps_num, fps_den=fps_den, width=width, height=height, source="explicit")
+            xml_text, _ = render_export_content(cues, "fcpxml", title="Matrix", timeline=spec)
+            parsed = ET.fromstring(xml_text)
+            fmt_el = parsed.find(".//format")
+            self.assertIsNotNone(fmt_el)
+            assert fmt_el is not None
+            self.assertEqual(fmt_el.attrib["name"], expected_name)
+            self.assertEqual(fmt_el.attrib["width"], str(width))
+            self.assertEqual(fmt_el.attrib["height"], str(height))
+            expected_fd = Fraction(fps_den, fps_num)
+            self.assertEqual(Fraction(fmt_el.attrib["frameDuration"][:-1]), expected_fd)
+
+            seq_el = parsed.find(".//sequence")
+            gap_el = parsed.find(".//gap")
+            assert seq_el is not None and gap_el is not None
+            seq_dur = Fraction(seq_el.attrib["duration"][:-1])
+            gap_dur = Fraction(gap_el.attrib["duration"][:-1])
+            self.assertEqual(seq_dur, gap_dur)
+            self.assertEqual((seq_dur / expected_fd).denominator, 1)
+
+            for title_el in parsed.findall(".//title"):
+                off = Fraction(title_el.attrib["offset"][:-1])
+                dur = Fraction(title_el.attrib["duration"][:-1])
+                self.assertEqual((off / expected_fd).denominator, 1)
+                self.assertEqual((dur / expected_fd).denominator, 1)
+                self.assertGreaterEqual(dur, expected_fd)
+                self.assertLessEqual(off + dur, gap_dur)
+
+    def test_fcpxml_long_timeline_no_drift_and_ultra_short_last_cue_no_overflow(self) -> None:
+        from fractions import Fraction
+
+        from subtitle_translation.gui.subtitle_exporter import FcpxmlTimelineSpec, render_export_content
+
+        spec = FcpxmlTimelineSpec(fps_num=30000, fps_den=1001, width=1920, height=1080, source="explicit")
+        fps = Fraction(30000, 1001)
+        fd = Fraction(1001, 30000)
+        cues = [
+            {"start": 0.0, "end": 1.0, "zh": "开场", "en": "Intro"},
+            {"start": 7200.0, "end": 7200.001, "zh": "尾帧", "en": "Last frame"},
+        ]
+        xml_text, _ = render_export_content(cues, "fcpxml", title="Long", timeline=spec)
+        parsed = ET.fromstring(xml_text)
+        seq_el = parsed.find(".//sequence")
+        gap_el = parsed.find(".//gap")
+        titles = parsed.findall(".//title")
+        assert seq_el is not None and gap_el is not None
+        self.assertEqual(len(titles), 2)
+
+        seq_dur = Fraction(seq_el.attrib["duration"][:-1])
+        gap_dur = Fraction(gap_el.attrib["duration"][:-1])
+        last_off = Fraction(titles[-1].attrib["offset"][:-1])
+        last_dur = Fraction(titles[-1].attrib["duration"][:-1])
+        expected_last_frame = round(Fraction("7200.0") * fps)
+        self.assertEqual(last_off, expected_last_frame * fd)
+        self.assertEqual(last_dur, fd)
+        self.assertLessEqual(last_off + last_dur, gap_dur)
+        self.assertEqual(gap_dur, seq_dur)
+
+    def test_fcpxml_nonzero_start_timecode_alignment(self) -> None:
+        from fractions import Fraction
+
+        from subtitle_translation.gui.subtitle_exporter import render_export_content, resolve_fcpxml_timeline
+
+        cues = [{"start": 5.0, "end": 7.5, "zh": "测试", "en": "Test"}]
+        for tc_str, fps_str, expected_tc_frames, expected_tc_fmt in (
+            ("01:00:00:00", "30000/1001", 3600 * 30, "NDF"),
+            ("00:10:00:00", "25", 600 * 25, "NDF"),
+            ("01:00:00;00", "29.97", 3600 * 30 - 108, "DF"),
+        ):
+            spec = resolve_fcpxml_timeline(fps=fps_str, start_tc=tc_str)
+            self.assertEqual(spec.source, "explicit")
+            xml_text, _ = render_export_content(cues, "fcpxml", title="TC", timeline=spec)
+            parsed = ET.fromstring(xml_text)
+            seq_el = parsed.find(".//sequence")
+            gap_el = parsed.find(".//gap")
+            title_el = parsed.find(".//title")
+            assert seq_el is not None and gap_el is not None and title_el is not None
+
+            fd = Fraction(spec.fps_den, spec.fps_num)
+            expected_tc_start = expected_tc_frames * fd
+            self.assertEqual(seq_el.attrib["tcFormat"], expected_tc_fmt)
+            self.assertEqual(Fraction(seq_el.attrib["tcStart"][:-1]), expected_tc_start)
+            self.assertEqual(Fraction(gap_el.attrib["offset"][:-1]), expected_tc_start)
+            self.assertEqual(Fraction(gap_el.attrib["start"][:-1]), expected_tc_start)
+
+            cue_start_frames = round(Fraction("5.0") * Fraction(spec.fps_num, spec.fps_den))
+            self.assertEqual(Fraction(title_el.attrib["offset"][:-1]), (expected_tc_frames + cue_start_frames) * fd)
+            self.assertLessEqual(
+                Fraction(title_el.attrib["offset"][:-1]) + Fraction(title_el.attrib["duration"][:-1]),
+                expected_tc_start + Fraction(gap_el.attrib["duration"][:-1]),
+            )
+
+    def test_fcpxml_export_probes_cfr_vfr_explicit_and_fallback(self) -> None:
+        import subprocess
+        from fractions import Fraction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Double quotes are illegal in Windows filenames; & and ' are valid and still break naive XML escaping.
+            sub_path = root / "Rock & Roll '2026'.beautified.json"
+            sub_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "subtitle_languages": {"source": "en", "target": "zh"},
+                        "segments": [
+                            {
+                                "id": 1,
+                                "start": 1.0,
+                                "end": 2.5,
+                                "text": "Hello",
+                                "translation": "你好",
+                                "split_events": [{"id": "1:0", "start": 1.0, "end": 2.5, "en": "Hello", "zh": "你好"}],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            # 1) No sibling video -> fallback 1920x1080 @ 30000/1001
+            fb = export_subtitle_format(sub_path, "fcpxml")
+            self.assertEqual(fb["timeline"]["source"], "fallback")
+            self.assertEqual((fb["timeline"]["width"], fb["timeline"]["height"]), (1920, 1080))
+            self.assertEqual((fb["timeline"]["fps_num"], fb["timeline"]["fps_den"]), (30000, 1001))
+            parsed_fb = ET.fromstring(pathlib.Path(fb["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(parsed_fb.find(".//event").attrib["name"], "Rock & Roll '2026'")
+
+            # Create sibling edit proxy video
+            video_path = root / "Rock & Roll '2026'.mkv"
+            video_path.write_bytes(b"mock-video")
+
+            # 2) CFR 4K 60fps with timecode 01:00:00:00
+            cfr_payload = {
+                "streams": [
+                    {
+                        "width": 3840,
+                        "height": 2160,
+                        "r_frame_rate": "60/1",
+                        "avg_frame_rate": "60/1",
+                        "tags": {"timecode": "01:00:00:00"},
+                    }
+                ]
+            }
+            completed_cfr = subprocess.CompletedProcess(
+                args=["ffprobe"], returncode=0, stdout=json.dumps(cfr_payload), stderr=""
+            )
+            with mock.patch("subprocess.run", return_value=completed_cfr) as run_mock:
+                cfr_res = export_subtitle_format(sub_path, "fcpxml")
+            self.assertTrue(run_mock.called)
+            tl = cfr_res["timeline"]
+            self.assertEqual(tl["source"], "probed")
+            self.assertEqual((tl["width"], tl["height"]), (3840, 2160))
+            self.assertEqual((tl["fps_num"], tl["fps_den"]), (60, 1))
+            self.assertFalse(tl["vfr_detected"])
+            self.assertEqual(tl["start_tc"], "01:00:00:00")
+            parsed_cfr = ET.fromstring(pathlib.Path(cfr_res["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(parsed_cfr.find(".//format").attrib["name"], "FFVideoFormat2160p60")
+            self.assertEqual(Fraction(parsed_cfr.find(".//sequence").attrib["tcStart"][:-1]), Fraction(3600, 1))
+
+            # 3) VFR video -> vfr_detected=True, snaps to 30000/1001 with note
+            vfr_payload = {
+                "streams": [
+                    {
+                        "width": 1920,
+                        "height": 1080,
+                        "r_frame_rate": "1000/1",
+                        "avg_frame_rate": "29970/1000",
+                    }
+                ]
+            }
+            completed_vfr = subprocess.CompletedProcess(
+                args=["ffprobe"], returncode=0, stdout=json.dumps(vfr_payload), stderr=""
+            )
+            with mock.patch("subprocess.run", return_value=completed_vfr):
+                vfr_res = export_subtitle_format(sub_path, "fcpxml")
+            vtl = vfr_res["timeline"]
+            self.assertEqual(vtl["source"], "probed")
+            self.assertTrue(vtl["vfr_detected"])
+            self.assertEqual((vtl["fps_num"], vtl["fps_den"]), (30000, 1001))
+            self.assertTrue(bool(vtl["note"]))
+
+            # 4) Explicit override takes precedence over probed video
+            with mock.patch("subprocess.run", return_value=completed_cfr):
+                exp_res = export_subtitle_format(
+                    sub_path,
+                    "fcpxml",
+                    fps="24000/1001",
+                    width=1280,
+                    height=720,
+                    start_tc="00:10:00:00",
+                )
+            etl = exp_res["timeline"]
+            self.assertEqual(etl["source"], "explicit")
+            self.assertEqual((etl["width"], etl["height"]), (1280, 720))
+            self.assertEqual((etl["fps_num"], etl["fps_den"]), (24000, 1001))
+            self.assertEqual(etl["start_tc"], "00:10:00:00")
+            self.assertFalse(etl["vfr_detected"])
+
+    def test_fcpxml_no_lane_overlap_and_multilane_for_source_overlaps(self) -> None:
+        from fractions import Fraction
+
+        from subtitle_translation.gui.subtitle_exporter import FcpxmlTimelineSpec, render_export_content
+
+        spec = FcpxmlTimelineSpec(fps_num=24, fps_den=1, width=1920, height=1080, source="explicit")
+        fd = Fraction(1, 24)
+        # Case 1: adjacent non-overlapping source cues that collide at 24 fps rounding/clamping
+        cues = [
+            {"start": 1.000, "end": 1.001, "zh": "甲", "en": "A"},
+            {"start": 1.002, "end": 2.000, "zh": "乙", "en": "B"},
+        ]
+        xml_text, _ = render_export_content(cues, "fcpxml", title="Adj", timeline=spec)
+        parsed = ET.fromstring(xml_text)
+        gap_el = parsed.find(".//gap")
+        assert gap_el is not None
+        gap_dur = Fraction(gap_el.attrib["duration"][:-1])
+        titles = parsed.findall(".//title")
+        self.assertEqual(len(titles), 2)
+        self.assertEqual(titles[0].attrib["lane"], "1")
+        self.assertEqual(titles[1].attrib["lane"], "1")
+        t0_end = Fraction(titles[0].attrib["offset"][:-1]) + Fraction(titles[0].attrib["duration"][:-1])
+        t1_start = Fraction(titles[1].attrib["offset"][:-1])
+        t1_end = t1_start + Fraction(titles[1].attrib["duration"][:-1])
+        self.assertGreaterEqual(t1_start, t0_end)
+        self.assertLessEqual(t1_end, gap_dur)
+
+        # Case 2: genuinely overlapping source cues move to lane 2 (no overlap within any lane)
+        overlap_cues = [
+            {"start": 1.0, "end": 3.0, "zh": "长", "en": "Long"},
+            {"start": 1.5, "end": 2.5, "zh": "叠", "en": "Overlap"},
+            {"start": 3.0, "end": 4.0, "zh": "后", "en": "After"},
+        ]
+        ov_xml, _ = render_export_content(overlap_cues, "fcpxml", title="Ov", timeline=spec)
+        ov_parsed = ET.fromstring(ov_xml)
+        ov_titles = ov_parsed.findall(".//title")
+        self.assertEqual([el.attrib["lane"] for el in ov_titles], ["1", "2", "1"])
+        ov_gap_dur = Fraction(ov_parsed.find(".//gap").attrib["duration"][:-1])
+        by_lane: dict[str, list[tuple[Fraction, Fraction]]] = {}
+        for el in ov_titles:
+            off = Fraction(el.attrib["offset"][:-1])
+            dur = Fraction(el.attrib["duration"][:-1])
+            self.assertGreaterEqual(dur, fd)
+            self.assertLessEqual(off + dur, ov_gap_dur)
+            by_lane.setdefault(el.attrib["lane"], []).append((off, off + dur))
+        for spans in by_lane.values():
+            spans.sort()
+            for (_, prev_end), (cur_start, _) in zip(spans, spans[1:], strict=False):
+                self.assertGreaterEqual(cur_start, prev_end)
+
+    def test_fcpxml_rejects_overflow_numeric_inputs_and_strips_control_chars(self) -> None:
+        from subtitle_translation.gui.subtitle_exporter import (
+            parse_fps_rational,
+            parse_timecode_to_seconds,
+            render_export_content,
+            resolve_fcpxml_timeline,
+        )
+
+        for bad in ("1e309", "1" + "0" * 400, "1e1000000"):
+            with self.assertRaises(ValueError):
+                parse_fps_rational(bad)
+            with self.assertRaises(ValueError):
+                parse_timecode_to_seconds(bad)
+        with self.assertRaises(ValueError):
+            parse_timecode_to_seconds(10**400)
+
+        # Partial explicit override without probed video transparently documents fallback fields
+        partial = resolve_fcpxml_timeline(width=1280, height=720)
+        self.assertEqual(partial.source, "explicit")
+        self.assertIn("29.97 fps", partial.note)
+
+        # Illegal XML 1.0 control chars (\x0b, \x00, \x0c) are stripped while preserving \n
+        xml_text, _ = render_export_content(
+            [{"start": 0.0, "end": 1.0, "zh": "你好\x0b世界\x00", "en": "Hello\x0cWorld"}],
+            "fcpxml",
+            title="Bad\x0bTitle\x08",
+        )
+        parsed = ET.fromstring(xml_text)
+        self.assertEqual(parsed.find(".//event").attrib["name"], "BadTitle")
+        self.assertEqual(parsed.find(".//title/text/text-style").text, "你好世界\nHelloWorld")
+
+    def test_fcpxml_does_not_probe_unrelated_video_in_multi_video_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sub_path = root / "alpha.beautified.json"
+            sub_path.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "subtitle_languages": {"source": "en", "target": "zh"},
+                        "segments": [
+                            {
+                                "id": 1,
+                                "start": 0.5,
+                                "end": 1.5,
+                                "text": "Hi",
+                                "translation": "嗨",
+                                "split_events": [{"id": "1:0", "start": 0.5, "end": 1.5, "en": "Hi", "zh": "嗨"}],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (root / "beta.mkv").write_bytes(b"unrelated-video")
+            with mock.patch("subprocess.run", side_effect=AssertionError("ffprobe must not run on unrelated video")):
+                res = export_subtitle_format(sub_path, "fcpxml")
+            self.assertEqual(res["timeline"]["source"], "fallback")
+            self.assertEqual((res["timeline"]["width"], res["timeline"]["height"]), (1920, 1080))
+            self.assertEqual((res["timeline"]["fps_num"], res["timeline"]["fps_den"]), (30000, 1001))
+
+    def test_p1a_fcpxml_exact_sibling_video_matrix_and_multidot_stem(self) -> None:
+        sample_payload = {
+            "language": "en",
+            "subtitle_languages": {"source": "en", "target": "zh"},
+            "segments": [
+                {
+                    "id": 1,
+                    "start": 0.5,
+                    "end": 2.0,
+                    "text": "Hello",
+                    "translation": "你好",
+                    "split_events": [{"id": "1:0", "start": 0.5, "end": 2.0, "en": "Hello", "zh": "你好"}],
+                }
+            ],
+        }
+        specs_by_name = {
+            "film.2.mp4": (640, 360, "60/1"),
+            "film.mp4": (1280, 720, "25/1"),
+            "film.original.mkv": (2560, 1440, "24000/1001"),
+            "film.mkv": (3840, 2160, "50/1"),
+            "film.part.1.2.mp4": (640, 360, "60/1"),
+            "film.part.1.mp4": (1920, 1080, "24/1"),
+            "film.part.1.original.mkv": (2560, 1440, "25/1"),
+        }
+        matrix = [
+            ("only_prefix_neighbor", "film.beautified.json", ["film.2.mp4"], None, (1920, 1080), (30000, 1001), "fallback"),
+            ("neighbor_plus_direct_mp4", "film.beautified.json", ["film.2.mp4", "film.mp4"], "film.mp4", (1280, 720), (25, 1), "probed"),
+            ("neighbor_plus_original_mkv", "film.beautified.json", ["film.2.mp4", "film.original.mkv"], "film.original.mkv", (2560, 1440), (24000, 1001), "probed"),
+            ("original_plus_edit_mkv", "film.beautified.json", ["film.original.mkv", "film.mkv"], "film.mkv", (3840, 2160), (50, 1), "probed"),
+            ("multidot_stem_direct_over_neighbor", "film.part.1.beautified.json", ["film.part.1.2.mp4", "film.part.1.mp4", "film.part.1.original.mkv"], "film.part.1.mp4", (1920, 1080), (24, 1), "probed"),
+            ("multidot_stem_original_over_neighbor", "film.part.1.beautified.json", ["film.part.1.2.mp4", "film.part.1.original.mkv"], "film.part.1.original.mkv", (2560, 1440), (25, 1), "probed"),
+        ]
+        for label, json_name, video_names, expected_video, exp_dims, exp_fps, exp_source in matrix:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                sub_path = root / json_name
+                sub_path.write_text(json.dumps(sample_payload, ensure_ascii=False), encoding="utf-8")
+                for vname in video_names:
+                    (root / vname).write_bytes(b"video")
+
+                probed_paths: list[str] = []
+
+                def fake_run(cmd, *args, **kwargs):
+                    target_name = pathlib.Path(cmd[-1]).name
+                    probed_paths.append(target_name)
+                    w, h, rate = specs_by_name[target_name]
+                    payload = {"streams": [{"width": w, "height": h, "r_frame_rate": rate, "avg_frame_rate": rate}]}
+                    return mock.MagicMock(returncode=0, stdout=json.dumps(payload), stderr="")
+
+                with mock.patch("subprocess.run", side_effect=fake_run):
+                    res = export_subtitle_format(sub_path, "fcpxml")
+
+                if expected_video is None:
+                    self.assertEqual(probed_paths, [])
+                else:
+                    self.assertEqual(probed_paths, [expected_video])
+                self.assertEqual(res["timeline"]["source"], exp_source)
+                self.assertEqual((res["timeline"]["width"], res["timeline"]["height"]), exp_dims)
+                self.assertEqual((res["timeline"]["fps_num"], res["timeline"]["fps_den"]), exp_fps)
+                xml_root = ET.fromstring(pathlib.Path(res["path"]).read_text(encoding="utf-8"))
+                fmt_el = xml_root.find(".//resources/format")
+                self.assertIsNotNone(fmt_el)
+                assert fmt_el is not None
+                self.assertEqual(fmt_el.attrib["width"], str(exp_dims[0]))
+                self.assertEqual(fmt_el.attrib["height"], str(exp_dims[1]))
+                self.assertEqual(fmt_el.attrib["frameDuration"], f"{exp_fps[1]}/{exp_fps[0]}s")
+
+    def test_p2a_fps_override_explains_seconds_preserved_start_tc_and_honors_explicit_start_tc(self) -> None:
+        from subtitle_translation.gui.subtitle_exporter import (
+            FcpxmlTimelineSpec,
+            resolve_fcpxml_timeline,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vid = root / "clip.mkv"
+            vid.write_bytes(b"video")
+            sub = root / "clip.beautified.json"
+            sub.write_text(
+                json.dumps(
+                    {
+                        "language": "en",
+                        "subtitle_languages": {"source": "en", "target": "zh"},
+                        "segments": [
+                            {
+                                "id": 1,
+                                "start": 1.0,
+                                "end": 2.0,
+                                "text": "Hi",
+                                "translation": "嗨",
+                                "split_events": [{"id": "1:0", "start": 1.0, "end": 2.0, "en": "Hi", "zh": "嗨"}],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            probed_2997 = FcpxmlTimelineSpec(
+                fps_num=30000,
+                fps_den=1001,
+                width=1920,
+                height=1080,
+                start_tc_seconds=3603.6,
+                source="probed",
+                drop_frame=False,
+            )
+            with mock.patch(
+                "subtitle_translation.gui.subtitle_exporter.probe_video_timeline_spec",
+                return_value=probed_2997,
+            ):
+                # Overriding FPS without explicit start_tc preserves 3603.6s and explains the converted 01:00:03:15 label
+                overridden = resolve_fcpxml_timeline(video_path=vid, fps="25")
+                self.assertEqual((overridden.fps_num, overridden.fps_den), (25, 1))
+                self.assertAlmostEqual(overridden.start_tc_seconds, 3603.6, places=4)
+                self.assertIn("01:00:03:15", overridden.note)
+                self.assertIn("3603.600s", overridden.note)
+
+                res_auto = export_subtitle_format(sub, "fcpxml", fps="25")
+                self.assertEqual(res_auto["timeline"]["start_tc"], "01:00:03:15")
+                self.assertIn("01:00:03:15", res_auto["timeline"]["note"])
+
+                # Supplying an explicit start_tc uses the user's requested label at the overridden FPS
+                res_manual = export_subtitle_format(sub, "fcpxml", fps="25", start_tc="01:00:00:00")
+                self.assertEqual(res_manual["timeline"]["start_tc"], "01:00:00:00")
+                self.assertAlmostEqual(res_manual["timeline"]["start_tc_seconds"], 3600.0, places=4)
+                self.assertEqual(res_manual["timeline"]["note"], "")
+
+    def test_p2b_high_fps_and_broadcast_timecode_roundtrip_and_strict_bounds(self) -> None:
+        from fractions import Fraction
+
+        from subtitle_translation.gui.subtitle_exporter import (
+            format_timecode_from_frames,
+            parse_timecode_to_seconds,
+        )
+
+        # High-FPS boundary frames (120 fps and 240 fps) round-trip with 0-frame error
+        for fps_num, fps_den, frames_list in (
+            (120, 1, [0, 99, 100, 119, 120, 3600 * 120 + 119]),
+            (240, 1, [0, 99, 100, 239, 240, 3600 * 240 + 239]),
+            (24000, 1001, [0, 23, 24, 86400]),
+            (25, 1, [0, 24, 25, 90000]),
+            (30000, 1001, [0, 29, 30, 108000]),
+            (60000, 1001, [0, 59, 60, 216000]),
+        ):
+            for frame_idx in frames_list:
+                with self.subTest(fps=(fps_num, fps_den), frame=frame_idx):
+                    tc = format_timecode_from_frames(frame_idx, fps_num, fps_den, drop_frame=False)
+                    sec = parse_timecode_to_seconds(tc, fps_num, fps_den)
+                    recovered = round(Fraction(str(sec)) * Fraction(fps_num, fps_den))
+                    self.assertEqual(recovered, frame_idx, f"{tc} round-tripped to {recovered} != {frame_idx}")
+
+        # Drop-frame round-trip at 29.97 and 59.94 across 1-min and 10-min boundaries
+        for fps_num, fps_den, frames_list in (
+            (30000, 1001, [0, 1799, 1800, 1801, 17982, 17983]),
+            (60000, 1001, [0, 3599, 3600, 3601, 35964, 35965]),
+        ):
+            for frame_idx in frames_list:
+                with self.subTest(df_fps=(fps_num, fps_den), frame=frame_idx):
+                    tc = format_timecode_from_frames(frame_idx, fps_num, fps_den, drop_frame=True)
+                    self.assertIn(";", tc)
+                    sec = parse_timecode_to_seconds(tc, fps_num, fps_den)
+                    recovered = round(Fraction(str(sec)) * Fraction(fps_num, fps_den))
+                    self.assertEqual(recovered, frame_idx)
+
+        # Out-of-range frame numbers (>= nominal_fps) and invalid drop-frame labels must still be rejected
+        for bad_tc, fps_num, fps_den in (
+            ("00:00:00:120", 120, 1),
+            ("00:00:00:240", 240, 1),
+            ("00:00:00:25", 25, 1),
+            ("00:00:00:005", 25, 1),
+            ("00:01:00;00", 30000, 1001),
+            ("00:01:00;01", 30000, 1001),
+            ("00:01:00;03", 60000, 1001),
+            ("00:00:00;00", 120, 1),
+        ):
+            with self.subTest(rejected=(bad_tc, fps_num, fps_den)), self.assertRaises(ValueError):
+                parse_timecode_to_seconds(bad_tc, fps_num, fps_den)
+
+
 
 if __name__ == "__main__":
     unittest.main()

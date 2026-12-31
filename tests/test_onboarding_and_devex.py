@@ -182,7 +182,8 @@ class EnvTemplateAndDevExContractsTests(unittest.TestCase):
                 self.assertIn(required, first_keys)
             all_keys = [f["key"] for g in groups for f in g["fields"]]
             self.assertEqual(len(all_keys), len(set(all_keys)))
-            self.assertEqual(len(all_keys), 135)
+            self.assertIn("TRANSLATE_QA_REPAIR", all_keys)
+            self.assertEqual(len(all_keys), 136)
 
     def test_install_scripts_architecture_doc_and_check_all(self) -> None:
         install_bat = (REPO_ROOT / "install.bat").read_text(encoding="utf-8")

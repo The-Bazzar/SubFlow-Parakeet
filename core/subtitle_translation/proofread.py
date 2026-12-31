@@ -14,6 +14,12 @@ from pathlib import Path
 
 from . import translate_cli as t
 from .artifacts import atomic_write_json, file_sha256, json_sha256, read_json_object
+from .ass_baseline import (
+    AssConflictError,
+    inspect_ass_targets_overwrite,
+    record_exported_ass_files,
+)
+from .llm_session import env_flag
 from .project_logging import log, project_run, validate_log_level
 
 EXPORT_FIELDS = ("split_source_srt", "split_target_srt", "source_ass", "target_ass", "bilingual_ass")
@@ -101,6 +107,10 @@ def publish_results(
     env=None,
     video_path: str = "",
     ffprobe_path: str = "",
+    protect_external_ass: bool = False,
+    overwrite_ass_sha256: str | None = None,
+    check_missing_baseline_paths: set[Path] | None = None,
+    export_fields: tuple[str, ...] = EXPORT_FIELDS,
 ):
     updated = copy.deepcopy(payload)
     for row, segment in zip(updated["segments"], transcript.segments, strict=False):
@@ -136,11 +146,13 @@ def publish_results(
                 directories[parent] = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".proofread-", dir=parent)))
             return directories[parent] / target.name
 
+        active_fields = set(export_fields)
         for field in EXPORT_FIELDS:
             target = Path(getattr(ctx, field)).resolve()
             path = temporary(target)
             setattr(staged, field, str(path))
-            exports.append((path, target))
+            if field in active_fields:
+                exports.append((path, target))
         t.export_subtitles(
             transcript,
             staged,
@@ -148,6 +160,7 @@ def publish_results(
             env=env,
             video_path=video_path,
             ffprobe_path=ffprobe_path,
+            record_baseline=False,
         )
         json_path = temporary(destination)
         atomic_write_json(json_path, updated)
@@ -156,6 +169,29 @@ def publish_results(
         current_hash = file_sha256(destination) if destination.exists() else None
         if current_hash != destination_hash:
             raise ValueError("translation output changed during proofreading; results were not published")
+        if protect_external_ass:
+            primary_target = Path(ctx.bilingual_ass).resolve()
+            ass_targets = [target for _, target in exports if target.suffix.lower() == ".ass"]
+            check_result = inspect_ass_targets_overwrite(
+                ass_targets,
+                project_dir=destination.parent,
+                primary_path=primary_target,
+                missing_baseline_paths=check_missing_baseline_paths,
+            )
+            if check_result["modified"] and (
+                not overwrite_ass_sha256 or overwrite_ass_sha256 != check_result["ass_sha256"]
+            ):
+                names = ", ".join(Path(p).name for p in check_result["conflicting_paths"])
+                raise AssConflictError(
+                    ass_path=str(check_result["ass_path"]),
+                    ass_sha256=str(check_result["ass_sha256"]),
+                    reason=str(check_result["reason"]),
+                    conflicting_paths=check_result["conflicting_paths"],
+                    detail=(
+                        f"External ASS modification detected ({check_result['reason']}): {names}. "
+                        "Refusing to overwrite without confirmation."
+                    ),
+                )
         exports.append((json_path, destination))
         backups, attempted = {}, []
         for _, target in exports:
@@ -177,6 +213,10 @@ def publish_results(
                 except OSError:
                     log("ERROR", f"Could not restore output after interrupted publish: {target}")
             raise
+    record_exported_ass_files(
+        destination.parent,
+        [target for _, target in exports if target.suffix.lower() == ".ass"],
+    )
     if timed_manifest is not None:
         try:
             atomic_write_json(marker, {**timed_manifest, "sha256": file_sha256(destination)})
@@ -232,6 +272,28 @@ def main(argv=None):
                 original_chapter_media(output_ctx.dir, output_ctx.base)
                 or (edit_mkv if edit_mkv.is_file() else "")
             )
+            force_rebuild = env_flag(str(env.get("FORCE_REBUILD", "0") or "0"))
+            protect_ass = not force_rebuild
+            if protect_ass:
+                bilingual_target = Path(output_ctx.bilingual_ass).resolve()
+                ass_check = inspect_ass_targets_overwrite(
+                    [output_ctx.bilingual_ass, output_ctx.source_ass, output_ctx.target_ass],
+                    project_dir=destination.parent,
+                    primary_path=bilingual_target,
+                )
+                if ass_check["modified"]:
+                    names = ", ".join(Path(p).name for p in ass_check["conflicting_paths"])
+                    raise AssConflictError(
+                        ass_path=str(ass_check["ass_path"]),
+                        ass_sha256=str(ass_check["ass_sha256"]),
+                        reason=str(ass_check["reason"]),
+                        conflicting_paths=ass_check["conflicting_paths"],
+                        detail=(
+                            f"External ASS modification detected ({ass_check['reason']}): {names}. "
+                            "Refusing to overwrite without confirmation. Pass --output <new.ass> to save a new file "
+                            "or set FORCE_REBUILD=1 to overwrite."
+                        ),
+                    )
             if args.reexport_only:
                 log("INFO", "Re-export only: regenerating ASS/SRT from existing completed JSON without LLM or MFA")
                 publish_results(
@@ -246,6 +308,7 @@ def main(argv=None):
                     env=env,
                     video_path=resolved_video,
                     ffprobe_path=resolved_ffprobe,
+                    protect_external_ass=protect_ass,
                 )
                 log("INFO", f"Re-exported ASS: {Path(output_ctx.bilingual_ass).resolve()}")
                 print(f"OUTPUT_JSON={destination}")
@@ -288,6 +351,7 @@ def main(argv=None):
                 env=env,
                 video_path=resolved_video,
                 ffprobe_path=resolved_ffprobe,
+                protect_external_ass=protect_ass,
             )
             for segment in transcript.segments:
                 level, status = ("INFO", "reviewed") if segment.proofread_key else ("WARNING", "kept_original")
@@ -300,6 +364,6 @@ def main(argv=None):
             print(f"OUTPUT_JSON={destination}")
             print(f"OUTPUT_ASS={Path(output_ctx.bilingual_ass).resolve()}")
             return 0
-        except (OSError, ValueError, TypeError, KeyError) as error:
+        except (AssConflictError, OSError, ValueError, TypeError, KeyError) as error:
             log("ERROR", f"Proofread failed: {error}")
             return 1

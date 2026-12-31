@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from subtitle_translation.artifacts import atomic_write_text
 from subtitle_translation.llm_session import _read_text_file
+from subtitle_translation.project_logging import log
 from subtitle_translation.transcript_models import TranscriptContext
 
 GLOSSARY_FALLBACK_MARKER = "<!-- subtitle-translation: glossary fallback -->"
@@ -77,24 +78,27 @@ def read_video_metadata_fields(ctx: TranscriptContext) -> dict:
         try:
             with open(ctx.info_json, encoding="utf-8") as f:
                 info = json.load(f)
-            title = info.get("title") or title
-            webpage_url = info.get("webpage_url") or ""
-            uploader = str(info.get("uploader") or info.get("channel") or "")
-            timestamp = info.get("timestamp")
-            if timestamp:
-                try:
-                    upload_time = datetime.fromtimestamp(float(timestamp), tz=timezone.utc).strftime(
-                        "%Y-%m-%dT%H:%M:%S%z"
-                    )
-                    upload_time = upload_time[:-2] + ":" + upload_time[-2:]
-                except (TypeError, ValueError, OSError, OverflowError):
-                    upload_time = ""
-            if not upload_time:
-                upload_date = str(info.get("upload_date") or "")
-                if len(upload_date) == 8 and upload_date.isdigit():
-                    upload_time = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:8]}"
-        except Exception:
-            pass
+            if isinstance(info, dict):
+                title = info.get("title") or title
+                webpage_url = info.get("webpage_url") or ""
+                uploader = str(info.get("uploader") or info.get("channel") or "")
+                timestamp = info.get("timestamp")
+                if timestamp:
+                    try:
+                        upload_time = datetime.fromtimestamp(float(timestamp), tz=timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%S%z"
+                        )
+                        upload_time = upload_time[:-2] + ":" + upload_time[-2:]
+                    except (TypeError, ValueError, OSError, OverflowError):
+                        upload_time = ""
+                if not upload_time:
+                    upload_date = str(info.get("upload_date") or "")
+                    if len(upload_date) == 8 and upload_date.isdigit():
+                        upload_time = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:8]}"
+            else:
+                log("DEBUG", f"Ignoring non-object video metadata in {ctx.info_json}: {type(info).__name__}", stage="metadata")
+        except (OSError, ValueError, TypeError) as err:
+            log("DEBUG", f"Failed to read video metadata from {ctx.info_json}: {type(err).__name__}: {err}", stage="metadata")
     if os.path.isfile(ctx.tags):
         try:
             raw = _read_text_file(ctx.tags)
@@ -107,8 +111,8 @@ def read_video_metadata_fields(ctx: TranscriptContext) -> dict:
                             tags.extend(str(t) for t in parsed)
                     except (ValueError, SyntaxError):
                         pass
-        except Exception:
-            pass
+        except (OSError, UnicodeDecodeError) as err:
+            log("DEBUG", f"Failed to read video tags from {ctx.tags}: {type(err).__name__}: {err}", stage="metadata")
     tags = list(dict.fromkeys(tags))
     desc_text = _read_text_file(ctx.desc).strip() if os.path.isfile(ctx.desc) else ""
     return {

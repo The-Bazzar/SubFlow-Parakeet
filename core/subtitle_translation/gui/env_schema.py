@@ -4,21 +4,26 @@ from __future__ import annotations
 
 import importlib.resources
 import json
+import logging
 import math
 import re
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .. import secret_vault
 from ..artifacts import atomic_write_text
 from ..config import _read_env_file, _unquote_env_value
 from ..project_logging import validate_log_level
 
+logger = logging.getLogger(__name__)
+
 BOOLEAN_KEYS = frozenset({
     "ASR_FALLBACK_WHISPERX",
     "PARAKEET_OFFLINE",
-    "MFA_ENABLED",
     "SPLIT_ENABLED",
+    "TRANSLATE_QA_REPAIR",
     "DRY_RUN",
     "FORCE_REBUILD",
     "GLOSSARY_REUSE",
@@ -64,6 +69,7 @@ SELECT_OPTIONS: dict[str, list[str]] = {
     "PARAKEET_BACKEND": ["onnx", "wsl", "auto"],
     "PARAKEET_MODEL": ["auto", "v2", "v3"],
     "PARAKEET_QUANTIZATION": ["", "int8"],
+    "MFA_ENABLED": ["auto", "1", "0"],
     "MFA_BACKEND": ["wsl_hf", "native", "auto"],
     "LOG_LEVEL": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
     "TORCH_BACKEND": ["auto", "cuda128", "cuda124", "cuda121", "mps", "cpu"],
@@ -125,6 +131,23 @@ def is_placeholder_secret(value: str) -> bool:
     if lower in _PLACEHOLDER_SECRET_EXACT:
         return True
     return lower.endswith(("-xxx", "_xxx"))
+
+
+def _is_non_secret_placeholder(key: str, value: str) -> bool:
+    """Exclude template placeholders and local non-secret defaults such as OLLAMA_API_KEY=ollama."""
+    if is_placeholder_secret(value):
+        return True
+    return key.upper() == "OLLAMA_API_KEY" and (value or "").strip().lower() == "ollama"
+
+
+def _is_valid_keychain_ref(raw_value: str) -> bool:
+    """Return True only when ``raw_value`` matches a strictly valid ``keychain:<KEY>`` ref."""
+    if not secret_vault.is_keychain_ref(raw_value):
+        return False
+    try:
+        return secret_vault.parse_keychain_ref(raw_value) is not None
+    except ValueError:
+        return False
 
 
 def _read_example_text(filename: str) -> str:
@@ -241,6 +264,21 @@ def load_env_schema_and_values(project_dir: Path) -> dict[str, Any]:
         values[key] = file_values[key]
 
     missing_keys = [key for key in defaults if key not in file_values] if exists else list(defaults.keys())
+    secret_sources: dict[str, str] = {}
+    plaintext_secret_keys: list[str] = []
+    for key in (*defaults.keys(), *custom_keys):
+        if not is_secret_key(key):
+            continue
+        raw_file_val = file_values.get(key, "")
+        if _is_valid_keychain_ref(raw_file_val):
+            secret_sources[key] = "keychain"
+        elif _is_non_secret_placeholder(key, raw_file_val):
+            secret_sources[key] = "empty"
+        else:
+            secret_sources[key] = "plaintext"
+            plaintext_secret_keys.append(key)
+
+    vstatus = secret_vault.vault_status()
     return {
         "path": str(env_path),
         "exists": exists,
@@ -249,6 +287,10 @@ def load_env_schema_and_values(project_dir: Path) -> dict[str, Any]:
         "file_values": file_values,
         "missing_keys": missing_keys,
         "raw_text": raw_text,
+        "secret_sources": secret_sources,
+        "plaintext_secret_keys": plaintext_secret_keys,
+        "keychain_available": bool(vstatus.get("available")),
+        "keychain_backend": str(vstatus.get("backend_label") or ""),
     }
 
 
@@ -264,6 +306,26 @@ def validate_env_updates(updates: Mapping[str, str]) -> list[dict[str, str]]:
             continue
         trimmed = value.strip()
         if not trimmed:
+            continue
+
+        if trimmed.lower().startswith(secret_vault.KEYCHAIN_REF_PREFIX):
+            if not is_secret_key(key):
+                errors.append({"key": key, "message": "keychain: 引用只能用于密钥类环境变量"})
+                continue
+            if not trimmed.startswith(secret_vault.KEYCHAIN_REF_PREFIX):
+                errors.append({"key": key, "message": "keychain: 前缀必须为小写"})
+                continue
+            try:
+                parsed_ref = secret_vault.parse_keychain_ref(trimmed)
+                if parsed_ref is None:
+                    raise ValueError("empty keychain ref")
+            except ValueError:
+                errors.append(
+                    {
+                        "key": key,
+                        "message": "keychain: 引用格式无效，必须为 keychain:<KEY>（2-64 位大写字母、数字或下划线）",
+                    }
+                )
             continue
 
         if key in BOOLEAN_KEYS:
@@ -354,6 +416,9 @@ def validate_env_updates(updates: Mapping[str, str]) -> list[dict[str, str]]:
                     raise ValueError
             except ValueError:
                 errors.append({"key": key, "message": "必须是大于 0 的有限数值"})
+        elif key == "MFA_ENABLED":
+            if trimmed.lower() not in {"auto", "0", "1", "true", "false", "yes", "no", "on", "off"}:
+                errors.append({"key": key, "message": "必须是 auto / 0 / 1 或布尔值"})
         elif key == "MFA_BACKEND":
             if trimmed.lower() not in {"wsl_hf", "native", "auto"}:
                 errors.append({"key": key, "message": "必须是 wsl_hf / native / auto"})
@@ -465,6 +530,7 @@ def save_env_values(
     *,
     updates: Mapping[str, str] | None = None,
     raw_text: str | None = None,
+    store_secrets_in_keychain: bool = False,
 ) -> dict[str, Any]:
     env_path = Path(project_dir).resolve() / ".env"
     if raw_text is not None:
@@ -489,16 +555,112 @@ def save_env_values(
         errors = validate_env_updates(str_updates)
         if errors:
             raise ValueError(json.dumps(errors, ensure_ascii=False))
+        existing_values = _read_env_file(env_path) if env_path.is_file() else {}
+        final_updates = dict(str_updates)
+        keys_to_delete: list[str] = []
+        if store_secrets_in_keychain:
+            has_plaintext_secret_to_store = any(
+                is_secret_key(key)
+                and not secret_vault.is_keychain_ref(raw_val.strip())
+                and not _is_non_secret_placeholder(key, raw_val.strip())
+                for key, raw_val in str_updates.items()
+            )
+            if not secret_vault.vault_status().get("available"):
+                if has_plaintext_secret_to_store:
+                    raise RuntimeError("当前环境不支持系统密钥库")
+            else:
+                for key, raw_val in str_updates.items():
+                    if not is_secret_key(key):
+                        continue
+                    trimmed = raw_val.strip()
+                    if secret_vault.is_keychain_ref(trimmed):
+                        final_updates[key] = trimmed
+                        continue
+                    if not trimmed:
+                        prev_val = existing_values.get(key, "")
+                        if secret_vault.is_keychain_ref(prev_val):
+                            try:
+                                prev_ref_key = secret_vault.parse_keychain_ref(prev_val)
+                            except ValueError:
+                                prev_ref_key = None
+                            if prev_ref_key:
+                                keys_to_delete.append(prev_ref_key)
+                        final_updates[key] = ""
+                        continue
+                    if _is_non_secret_placeholder(key, trimmed):
+                        final_updates[key] = trimmed
+                        continue
+                    valid_key = secret_vault.validate_secret_key(key)
+                    try:
+                        secret_vault.set_secret(valid_key, trimmed)
+                    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                        raise RuntimeError(f"写入系统密钥库失败 ({type(exc).__name__})") from None
+                    final_updates[key] = secret_vault.format_keychain_ref(valid_key)
+
         base_text = (
             env_path.read_text(encoding="utf-8", errors="replace")
             if env_path.is_file()
             else _read_example_text(".env.example")
         )
-        merged = _merge_env_text(base_text, str_updates)
+        merged = _merge_env_text(base_text, final_updates)
         atomic_write_text(env_path, merged)
+        for ref_key in keys_to_delete:
+            try:
+                secret_vault.delete_secret(ref_key)
+            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                logger.warning("Failed to delete keychain entry '%s' (%s)", ref_key, type(exc).__name__)
     else:
         raise ValueError("either updates or raw_text must be provided")
     return load_env_schema_and_values(project_dir)
+
+
+def migrate_plaintext_secrets_to_keychain(project_dir: Path) -> dict[str, Any]:
+    """Migrate all non-placeholder plaintext secrets in .env into the OS keychain atomically."""
+    if not secret_vault.vault_status().get("available"):
+        raise RuntimeError("当前环境不支持系统密钥库")
+
+    env_path = Path(project_dir).resolve() / ".env"
+    file_values = _read_env_file(env_path) if env_path.is_file() else {}
+    plaintext_keys = [
+        key
+        for key, raw_val in file_values.items()
+        if is_secret_key(key)
+        and not secret_vault.is_keychain_ref(raw_val)
+        and not _is_non_secret_placeholder(key, raw_val)
+    ]
+    if not plaintext_keys:
+        return {
+            "ok": True,
+            "migrated_keys": [],
+            "failed": {},
+            "env": load_env_schema_and_values(project_dir),
+        }
+
+    migrated_keys: list[str] = []
+    failed: dict[str, str] = {}
+    replacements: dict[str, str] = {}
+    for key in plaintext_keys:
+        raw_value = file_values[key].strip()
+        try:
+            valid_key = secret_vault.validate_secret_key(key)
+            secret_vault.set_secret(valid_key, raw_value)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+            failed[key] = f"写入系统密钥库失败 ({type(exc).__name__})"
+            continue
+        migrated_keys.append(key)
+        replacements[key] = secret_vault.format_keychain_ref(valid_key)
+
+    if replacements:
+        base_text = env_path.read_text(encoding="utf-8", errors="replace")
+        merged = _merge_env_text(base_text, replacements)
+        atomic_write_text(env_path, merged)
+
+    return {
+        "ok": len(failed) == 0,
+        "migrated_keys": migrated_keys,
+        "failed": failed,
+        "env": load_env_schema_and_values(project_dir),
+    }
 
 
 def sync_missing_env_keys(project_dir: Path) -> dict[str, Any]:

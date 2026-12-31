@@ -8,8 +8,9 @@ from pathlib import Path
 from . import translate_cli as translate_srt
 from .config import (
     ProjectConfig,
+    resolve_effective_mfa,
     resolve_harness_provider,
-    resolve_mfa_enabled,
+    resolve_mfa_mode,
     resolve_semantic_backend,
 )
 from .events import emit_stage_finish, emit_stage_start
@@ -126,7 +127,9 @@ def pipeline_stage_plan(args: argparse.Namespace) -> list[str]:
 def run_pipeline(args: argparse.Namespace) -> int:
     config = ProjectConfig.load(args.project_dir)
     try:
-        args.mfa = resolve_mfa_enabled(None, config.values)
+        mfa_mode = resolve_mfa_mode(None, config.values)
+        args.mfa_mode = mfa_mode
+        args.mfa = mfa_mode != "off"
         args.semantic_backend = resolve_semantic_backend(config.values)
         args.harness_provider = resolve_harness_provider(config.values)
     except ValueError as error:
@@ -150,15 +153,34 @@ def run_pipeline(args: argparse.Namespace) -> int:
     first_stage = "prepare" if args.skip_download else "download"
     emit_stage_start(first_stage, detail="校验运行环境…")
     log("INFO", "Preflight: verifying MFA/Harness runtime...", stage="pipeline")
-    if getattr(args, "mfa", False) and not args.skip_translate:
-        from .mfa import MfaRuntime
+    if not args.skip_translate:
+        if mfa_mode == "on":
+            from .mfa import MfaRuntime
 
-        try:
-            MfaRuntime.for_project(config.project_dir, config.values, fast=True)
-        except (OSError, ValueError) as error:
-            emit_stage_finish(first_stage, status="failed", detail=f"MFA preflight failed: {error}")
-            log("ERROR", f'Error: MFA preflight failed: {error}')
-            return 2
+            try:
+                MfaRuntime.for_project(config.project_dir, config.values, fast=True)
+            except (OSError, ValueError) as error:
+                emit_stage_finish(first_stage, status="failed", detail=f"MFA preflight failed: {error}")
+                log("ERROR", f'Error: MFA preflight failed: {error}')
+                return 2
+        elif mfa_mode == "auto":
+            explicit_src_lang = args.source_lang or config.get("SOURCE_LANG", "")
+            effective_mfa, mfa_reason = resolve_effective_mfa(
+                "auto",
+                project_dir=config.project_dir,
+                env=config.values,
+                source_lang_code=explicit_src_lang,
+                fast=True,
+            )
+            if not effective_mfa:
+                log("INFO", f"MFA auto fallback to ASR word timing: {mfa_reason}", stage="pipeline")
+                args.mfa = False
+                args.mfa_mode = "off"
+                config = ProjectConfig(
+                    config.project_dir,
+                    {**config.values, "MFA_ENABLED": "0"},
+                    config.invocation_dir,
+                )
     if getattr(args, "semantic_backend", "api") == "harness" and not args.skip_translate:
         from .harness import preflight_harness
 

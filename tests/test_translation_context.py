@@ -20,3 +20,16 @@ class TranslationContextTests(unittest.TestCase):
         policy.prepare(session, "文" * 400)
         self.assertEqual(session.messages, [system])
         self.assertGreater(estimate("文" * 130), estimate("a" * 130))
+
+    def test_remember_replaces_existing_item_id_without_duplicating(self):
+        policy = TranslationContext(2000, "en", "zh", {})
+        policy.remember(1, "Parakeet costs 1999 dollars.", "这个工具非常贵。")
+        policy.remember(2, "Have a nice day.", "祝你今天愉快。")
+        policy.remember(1, "Parakeet costs 1999 dollars.", "鹦鹉引擎售价 1999 美元。")
+        self.assertEqual(
+            list(policy.recent),
+            [
+                (1, "Parakeet costs 1999 dollars.", "鹦鹉引擎售价 1999 美元。"),
+                (2, "Have a nice day.", "祝你今天愉快。"),
+            ],
+        )

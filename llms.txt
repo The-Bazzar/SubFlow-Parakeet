@@ -53,7 +53,7 @@ subtitle-translation setup-mfa                                        # Install 
 
 ## Desktop Workbench (v6 · Tauri 2 Liquid Glass)
 
-- Windows releases publish a zero-Python self-contained NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, bundles core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), alongside `SubFlow-Parakeet-v*-windows.zip` + portable `SubFlowParakeet.exe` for existing `.venv` users.
+- Prebuilt releases publish a zero-Python Windows NSIS installer `SubFlow-Parakeet-*-x64-setup.exe` (~28 MB, recommended for first-time zero-Python setup; bundles `resources/runtime/` core code + `uv.exe` and runs graphical first-run Python 3.13 setup automatically), standalone desktop shell `SubFlowParakeet.exe` (single executable without bundled `resources/runtime/`; requires an already-initialized `%LOCALAPPDATA%\subtitle-translation-parakeet\runtime`, a sibling `runtime/` folder, or a local source checkout/`.venv`), cross-platform source archive `SubFlow-Parakeet-v*-source.zip` (`install.bat` / `./scripts/setup.sh`), macOS (Apple Silicon) `.dmg`, and Linux (x64) `.AppImage` / `.deb`, all with `SHA256SUMS.txt`.
 - Launch from source in dev mode: `.\scripts\dev_desktop.ps1` (Windows) or `./scripts/dev_desktop.sh` (macOS/Linux).
 - Build self-contained release binaries: `.\scripts\build_desktop.ps1 -BundleRuntime` (Windows) or `./scripts/build_desktop.sh --bundle-runtime` (macOS/Linux).
 - Unified 11-gate local verification: `python scripts/check_all.py`.

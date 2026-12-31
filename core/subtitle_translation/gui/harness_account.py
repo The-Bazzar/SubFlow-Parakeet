@@ -27,7 +27,12 @@ from ..config import (
     resolve_harness_effort,
     resolve_harness_model,
 )
-from ..harness.adapter import is_placeholder_api_key, normalize_cli_command, sanitized_subprocess_env
+from ..harness.adapter import (
+    is_placeholder_api_key,
+    normalize_cli_command,
+    resolve_config_secret,
+    sanitized_subprocess_env,
+)
 from ..harness.antigravity import resolve_agy_executable
 from ..harness.codex import _CODEX_PRESERVED_KEYS, _has_direct_codex_token, resolve_codex_executable
 from ..harness.deepseek import _DSH_PRESERVED_KEYS, _has_dsh_credentials, resolve_dsh_executable
@@ -278,12 +283,8 @@ def _load_agy_models(launcher: list[str], env: dict[str, str], cache_key: tuple[
 
 def _fetch_deepseek_models(config: ProjectConfig, force_refresh: bool) -> list[dict[str, str]]:
     presets = list(_PRESET_MODELS["deepseek"])
-    api_key = ""
-    for src in (config.values, os.environ):
-        cand = str(src.get("DEEPSEEK_API_KEY", "")).strip()
-        if cand and not is_placeholder_api_key(cand):
-            api_key = cand
-            break
+    cand = resolve_config_secret(config, "DEEPSEEK_API_KEY")
+    api_key = cand if cand and not is_placeholder_api_key(cand) else ""
     if not api_key:
         return presets
 
@@ -444,11 +445,8 @@ def inspect_harness_account(
     base["version"] = _first_non_empty_line(ver_res.stdout or ver_res.stderr) or None
     if include_models:
         base["models"] = _fetch_deepseek_models(config, force_refresh)
-    has_env_key = any(
-        bool(str(src.get("DEEPSEEK_API_KEY", "")).strip())
-        and not is_placeholder_api_key(str(src.get("DEEPSEEK_API_KEY", "")).strip())
-        for src in (config.values, os.environ)
-    )
+    deepseek_api_key = resolve_config_secret(config, "DEEPSEEK_API_KEY")
+    has_env_key = bool(deepseek_api_key) and not is_placeholder_api_key(deepseek_api_key)
     has_creds = _has_dsh_credentials(config)
     base["authenticated"] = has_creds
     if has_env_key:

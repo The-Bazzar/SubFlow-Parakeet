@@ -18,15 +18,20 @@ from pathlib import Path
 import langcodes
 
 from subtitle_translation.artifacts import atomic_write_json, atomic_write_text
+from subtitle_translation.ass_baseline import inspect_ass_targets_overwrite
 from subtitle_translation.config import (
     ProjectConfig,
+    _unquote_env_value,
+    resolve_effective_mfa,
     resolve_harness_provider,
     resolve_mfa_enabled,
+    resolve_mfa_mode,
     resolve_positive_int,
     resolve_semantic_backend,
 )
 from subtitle_translation.process import terminate_active_processes
 from subtitle_translation.project_logging import log, logged_stage, project_run, validate_log_level
+from subtitle_translation.secret_vault import is_keychain_ref, resolve_env_secrets
 from subtitle_translation.stages import (
     burn_video,
     download_video,
@@ -86,7 +91,7 @@ def _language_suffix(value: str, fallback: str) -> str:
     for candidate in (raw, raw.replace("_", "-")):
         try:
             language = langcodes.Language.get(langcodes.standardize_tag(candidate))
-        except Exception:
+        except (ValueError, LookupError):
             continue
         if language.is_valid() and language.language and language.language != "und":
             return language.language.lower()
@@ -137,9 +142,13 @@ def load_project_environment(
                     continue
                 key, _, value = line.partition("=")
                 key = key.strip()
+                raw_val = value.strip()
+                unquoted = _unquote_env_value(raw_val)
+                if is_keychain_ref(unquoted):
+                    raw_val = unquoted
                 if key and key not in env:
-                    env[key] = value.strip()
-    return env
+                    env[key] = raw_val
+    return resolve_env_secrets(env)
 
 
 def _optional_env_flag(values: Mapping[str, str], key: str) -> bool | None:
@@ -316,7 +325,7 @@ def create_platform_postprocess_runner(
     use_mfa: bool | None = None,
 ) -> PostprocessRunner:
     del platform, terminal
-    use_mfa = resolve_mfa_enabled(use_mfa, env)
+    mfa_mode = resolve_mfa_mode(use_mfa, env)
     semantic_backend = resolve_semantic_backend(env)
     harness_semaphore = (
         asyncio.Semaphore(resolve_positive_int(env, "HARNESS_MAX_CONCURRENCY", 1))
@@ -338,7 +347,13 @@ def create_platform_postprocess_runner(
         if env.get(key):
             os.environ[key] = env[key]
 
-    async def invoke_translate(arguments: list[str], stage: str, overrides=None) -> None:
+    async def invoke_translate(
+        arguments: list[str],
+        stage: str,
+        overrides=None,
+        *,
+        task_use_mfa: bool = False,
+    ) -> None:
         reservation = control.reserve_command(stage) if control is not None else None
         force_token = (
             control.register_force_callback(terminate_active_processes)
@@ -348,11 +363,11 @@ def create_platform_postprocess_runner(
         try:
             if control is not None and control.force_requested:
                 raise StageAdvancementStopped(f"batch force-interrupted before {stage}")
-            if (use_mfa or semantic_backend == "harness") and control is not None:
+            if (task_use_mfa or semantic_backend == "harness") and control is not None:
                 active_control = control
 
                 def admission_guard(ctrl=active_control):
-                    token = ctrl.reserve_command("mfa_continuation" if use_mfa else "harness_continuation")
+                    token = ctrl.reserve_command("mfa_continuation" if task_use_mfa else "harness_continuation")
                     ctrl.release_command(token)
                 code = await asyncio.to_thread(translate_srt.main, arguments, admission_guard=admission_guard,
                                               stage_overrides={**env, **(overrides or {})})
@@ -389,6 +404,33 @@ def create_platform_postprocess_runner(
                 )
             task.ass_path = ass_path
             return
+        source_ass = task.edit_video_path.with_name(f"{task.edit_video_path.stem}.{source_code}.ass")
+        target_ass = task.edit_video_path.with_name(f"{task.edit_video_path.stem}.{target_code}.ass")
+        ass_check = inspect_ass_targets_overwrite(
+            [ass_path, source_ass, target_ass],
+            project_dir=ass_path.parent,
+            primary_path=ass_path,
+        )
+        if ass_check["modified"]:
+            names = ", ".join(Path(p).name for p in ass_check["conflicting_paths"])
+            raise StageCommandError(
+                f"External ASS modification detected ({ass_check['reason']}): {names}; "
+                "refusing to overwrite during batch postprocess"
+            )
+        if mfa_mode == "auto":
+            task_use_mfa, mfa_reason = resolve_effective_mfa(
+                "auto",
+                project_dir=script_dir,
+                env=env,
+                source_lang_code=source_code,
+                media_path=task.edit_video_path,
+                fast=False,
+            )
+            if not task_use_mfa:
+                log("INFO", f"MFA auto fallback to ASR word timing for {task.url}: {mfa_reason}", stage="batch")
+        else:
+            task_use_mfa = mfa_mode == "on"
+        downstream_mfa = "auto" if (mfa_mode == "auto" and task_use_mfa) else ("1" if task_use_mfa else "0")
         common = [aligned_json, "--video", edit_video, "--beautified-json", beautified_json]
         if semantic_backend == "harness":
             assert harness_semaphore is not None
@@ -396,14 +438,15 @@ def create_platform_postprocess_runner(
                 await invoke_translate(
                     common,
                     "harness_postprocess",
-                    {"SEMANTIC_BACKEND": "harness", "MFA_ENABLED": "1" if use_mfa else "0"},
+                    {"SEMANTIC_BACKEND": "harness", "MFA_ENABLED": downstream_mfa},
+                    task_use_mfa=task_use_mfa,
                 )
             if not task.beautified_candidate_path.is_file() or not ass_path.is_file() or ass_path.stat().st_size <= 0:
                 raise StageCommandError("Harness postprocess did not write expected subtitles and candidate JSON")
             task.ass_path = ass_path
             return
-        if use_mfa:
-            await invoke_translate(common, "mfa_postprocess", {"MFA_ENABLED": "1"})
+        if task_use_mfa:
+            await invoke_translate(common, "mfa_postprocess", {"MFA_ENABLED": downstream_mfa}, task_use_mfa=True)
             if not task.beautified_candidate_path.is_file() or not ass_path.is_file() or ass_path.stat().st_size <= 0:
                 raise StageCommandError("MFA postprocess did not write expected subtitles and candidate JSON")
             task.ass_path = ass_path
@@ -486,11 +529,12 @@ def run_acquisition(
     )
     stage_postprocess_runner = postprocess_runner
     if stage_postprocess_runner is None:
+        raw_mfa = None if getattr(args, "mfa_mode", None) == "auto" else getattr(args, "mfa", False)
         stage_postprocess_runner = create_platform_postprocess_runner(
             script_dir,
             stage_environment,
             control=control,
-            use_mfa=getattr(args, "mfa", False),
+            use_mfa=raw_mfa,
         )
     stage_burn_runner = burn_runner
     if args.burn and stage_burn_runner is None:
@@ -684,7 +728,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
     project_environment = load_project_environment(script_dir)
     try:
         validate_batch_stage_environment(project_environment)
-        args.mfa = resolve_mfa_enabled(None, project_environment)
+        args.mfa_mode = resolve_mfa_mode(None, project_environment)
+        args.mfa = args.mfa_mode != "off"
         args.semantic_backend = resolve_semantic_backend(project_environment)
         if args.semantic_backend == "harness":
             resolve_positive_int(project_environment, "HARNESS_TIMEOUT", 1800)
@@ -736,7 +781,8 @@ def _run_batch(args, project_environment, plan, report_path, limits, started_at,
             )
         return 0
 
-    if args.mfa and not batch_stage_skipped(project_environment, "TRANSLATE"):
+    mfa_mode = getattr(args, "mfa_mode", "on" if args.mfa else "off")
+    if mfa_mode == "on" and not batch_stage_skipped(project_environment, "TRANSLATE"):
         from subtitle_translation.mfa import MfaRuntime
 
         try:
@@ -744,6 +790,16 @@ def _run_batch(args, project_environment, plan, report_path, limits, started_at,
         except (OSError, ValueError) as error:
             log("ERROR", f'Error: MFA preflight failed: {error}')
             return 2
+    elif mfa_mode == "auto" and not batch_stage_skipped(project_environment, "TRANSLATE"):
+        effective_mfa, mfa_reason = resolve_effective_mfa(
+            "auto",
+            project_dir=script_dir,
+            env=project_environment,
+            source_lang_code=project_environment.get("SOURCE_LANG", ""),
+            fast=True,
+        )
+        if not effective_mfa:
+            log("INFO", f"MFA auto fallback to ASR word timing: {mfa_reason}", stage="batch")
     if getattr(args, "semantic_backend", "api") == "harness" and not batch_stage_skipped(project_environment, "TRANSLATE"):
         from subtitle_translation.harness import preflight_harness
 

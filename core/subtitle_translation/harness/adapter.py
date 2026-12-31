@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from .. import secret_vault
 from ..artifacts import atomic_write_json, read_json_object
 from ..config import ProjectConfig, canonical_harness_provider
 
@@ -58,6 +59,18 @@ def is_placeholder_api_key(value: str | None) -> bool:
     if cleaned.lower() in _PLACEHOLDER_SECRET_VALUES:
         return True
     return cleaned.lower().endswith("-xxx")
+
+
+def resolve_config_secret(config: ProjectConfig, key: str) -> str:
+    """Read a credential key from ``config.values`` without raw ``os.environ`` fallback leaks."""
+    source = config.values if key in config.values else os.environ
+    raw = str(source.get(key, "") or "").strip()
+    if not raw:
+        return ""
+    if secret_vault.is_keychain_ref(raw):
+        resolved, _ = secret_vault.resolve_secret_value(raw)
+        return resolved.strip()
+    return raw
 
 
 def normalize_cli_command(executable: str) -> list[str]:

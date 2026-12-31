@@ -7,8 +7,8 @@ Runs all repository checks in order from any OS without requiring make/just:
   4. Pyright static type check
   5. OpenAPI TypeScript contract drift check (scripts/export_openapi.py --check)
   6. Python pytest suite
-  7. Desktop v4 frontend typecheck, Vitest, and renderer production build
-  8. Desktop v4 Tauri Rust cargo test and clippy (-D warnings)
+  7. Desktop frontend typecheck, Vitest, and renderer production build
+  8. Desktop Tauri Rust cargo test and clippy (-D warnings)
 """
 
 from __future__ import annotations

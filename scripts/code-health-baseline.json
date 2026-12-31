@@ -1,8 +1,8 @@
 {
   "version": 1,
   "metrics": {
-    "core_broad_except": 101,
-    "core_silent_except_pass": 14,
+    "core_broad_except": 87,
+    "core_silent_except_pass": 0,
     "tests_private_attr_calls": 28,
     "tests_mock_private_patch": 49
   }

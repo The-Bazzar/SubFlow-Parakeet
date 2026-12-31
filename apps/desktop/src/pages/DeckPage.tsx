@@ -238,7 +238,11 @@ export function DeckPage() {
     health?.harness?.backend === "api"
       ? `API · ${apiProvider}`
       : `Harness · ${HARNESS_PROVIDER_NAMES[(health?.harness?.provider || "antigravity").toLowerCase()] || health?.harness?.provider || "Antigravity"}`,
-    health?.flags?.mfa_enabled ? "MFA 对轴" : "原生词级轴",
+    health?.flags?.mfa_mode === "auto"
+      ? "MFA 自动"
+      : health?.flags?.mfa_enabled
+        ? "MFA 对轴"
+        : "原生词级轴",
     health?.flags?.skip_burn ? "仅出字幕" : "硬压成片",
   ];
 

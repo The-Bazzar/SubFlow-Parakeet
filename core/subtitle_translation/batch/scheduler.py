@@ -5,6 +5,7 @@ import inspect
 import os
 import re
 import stat
+import subprocess
 import tempfile
 import threading
 import traceback
@@ -1102,9 +1103,9 @@ class AcquisitionScheduler:
                         else None
                     ),
                 )
-            except Exception:
+            except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError, EOFError) as exc:
                 # Aborting the worker can fail the pending call; propagate cancellation.
-                pass
+                log("DEBUG", f"Ignoring worker call error during cancellation: {type(exc).__name__}: {exc}", stage="whisper")
             raise cancellation
 
     def _abort_worker(self, worker: AsrWorkerController) -> None:

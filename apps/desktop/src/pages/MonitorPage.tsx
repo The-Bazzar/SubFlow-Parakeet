@@ -1,7 +1,6 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -14,16 +13,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { ProjectSummary } from "@/lib/types";
-import { basename, pickBurnVideoPath } from "@/lib/utils";
+import { pickBurnVideoPath } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/useMonitorStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { ExportSubtitleDialog } from "./monitor/ExportSubtitleDialog";
@@ -60,7 +52,6 @@ export function MonitorPage() {
   const [projectDrawerOpen, setProjectDrawerOpen] = React.useState(false);
   const [showReplace, setShowReplace] = React.useState(false);
   const [exportOpen, setExportOpen] = React.useState(false);
-  const [assGuardOpen, setAssGuardOpen] = React.useState(false);
 
   // Keep project metadata synced & auto-open first project on initial Monitor entry
   React.useEffect(() => {
@@ -133,10 +124,6 @@ export function MonitorPage() {
 
   const handleSaveClick = React.useCallback(() => {
     if (!doc?.editable || docSaving || dirtyCount === 0) return;
-    if (doc.ass_modified_externally) {
-      setAssGuardOpen(true);
-      return;
-    }
     void saveSubtitles(true);
   }, [doc, docSaving, dirtyCount, saveSubtitles]);
 
@@ -379,47 +366,6 @@ export function MonitorPage() {
         dirtyCount={dirtyCount}
         cueCount={cues.length}
       />
-
-      {/* External ASS Overwrite Protection Dialog */}
-      <Dialog open={assGuardOpen} onOpenChange={setAssGuardOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="size-4 text-warn" />
-              外部 ASS 字幕存在更新
-            </DialogTitle>
-            <DialogDescription className="pt-1 leading-relaxed">
-              检测到 <span className="font-mono text-ink">{basename(doc?.ass_path || "")}</span> 在上次保存 JSON 之后被
-              Aegisub 或其它工具修改过。重新导出 ASS 将覆盖外部精修的时间轴或特效。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="mt-4 flex flex-wrap justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setAssGuardOpen(false)}>
-              取消
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setAssGuardOpen(false);
-                void saveSubtitles(false);
-              }}
-            >
-              仅存 JSON（保留外部 ASS）
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => {
-                setAssGuardOpen(false);
-                void saveSubtitles(true);
-              }}
-            >
-              覆盖并重导 ASS
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

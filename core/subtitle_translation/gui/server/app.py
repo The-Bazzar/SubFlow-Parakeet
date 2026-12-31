@@ -58,7 +58,7 @@ def create_app(state: ServerState) -> FastAPI:
             state.detach_and_shutdown()
 
     app = FastAPI(
-        title="SubFlow Parakeet v4 Local Daemon",
+        title="SubFlow Parakeet Local Daemon",
         version=__version__,
         docs_url=None,
         redoc_url=None,
@@ -124,7 +124,7 @@ def create_app(state: ServerState) -> FastAPI:
                         break
                     await ws.send_json({"type": "ping"})
         except (WebSocketDisconnect, RuntimeError):
-            logger.debug("v4 WebSocket client disconnected")
+            logger.debug("WebSocket client disconnected")
         finally:
             state.unregister_ws_client(client_q)
 
@@ -173,7 +173,7 @@ def _start_parent_watchdog(parent_pid: int, state: ServerState) -> None:
                 state.request_server_exit()
                 return
 
-    threading.Thread(target=_watch, name="v4-parent-watchdog", daemon=True).start()
+    threading.Thread(target=_watch, name="local-parent-watchdog", daemon=True).start()
 
 
 def _bind_loopback_socket(host: str, port: int) -> socket.socket:
@@ -195,7 +195,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.host not in {"127.0.0.1", "localhost"}:
-        parser.error("For security, v4 local daemon only binds to 127.0.0.1 / localhost.")
+        parser.error("For security, the local daemon only binds to 127.0.0.1 / localhost.")
 
     project_dir = Path(
         args.project_dir or os.environ.get("SUBTITLE_TRANSLATION_PROJECT_DIR") or os.getcwd()

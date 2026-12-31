@@ -145,6 +145,54 @@ class SubtitleStudioProTests(unittest.TestCase):
                     self.assertTrue(body["ok"])
                     self.assertEqual(body["cue_count"], 2)
                     self.assertTrue(Path(body["path"]).is_file())
+
+                    fx = client.post(
+                        "/api/workspace/subtitles/export",
+                        json={
+                            "path": str(self.sub_path),
+                            "format": "fcpxml",
+                            "bilingual": True,
+                            "fps": "24000/1001",
+                            "width": 3840,
+                            "height": 2160,
+                            "start_tc": "01:00:00:00",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(fx.status_code, 200)
+                    fbody = fx.json()
+                    self.assertEqual(fbody["timeline"]["source"], "explicit")
+                    self.assertEqual(fbody["timeline"]["fps_num"], 24000)
+                    self.assertEqual(fbody["timeline"]["fps_den"], 1001)
+                    self.assertEqual(fbody["timeline"]["width"], 3840)
+                    self.assertEqual(fbody["timeline"]["height"], 2160)
+                    self.assertEqual(fbody["timeline"]["start_tc"], "01:00:00:00")
+
+                    bad_fps = client.post(
+                        "/api/workspace/subtitles/export",
+                        json={"path": str(self.sub_path), "format": "fcpxml", "fps": "0/0"},
+                        headers=headers,
+                    )
+                    self.assertEqual(bad_fps.status_code, 400)
+                    for overflow_fps in ("1e309", "1" + "0" * 400):
+                        ov_fps = client.post(
+                            "/api/workspace/subtitles/export",
+                            json={"path": str(self.sub_path), "format": "fcpxml", "fps": overflow_fps},
+                            headers=headers,
+                        )
+                        self.assertEqual(ov_fps.status_code, 400)
+                    ov_tc = client.post(
+                        "/api/workspace/subtitles/export",
+                        json={"path": str(self.sub_path), "format": "fcpxml", "start_tc": "1e309"},
+                        headers=headers,
+                    )
+                    self.assertEqual(ov_tc.status_code, 400)
+                    bad_dim = client.post(
+                        "/api/workspace/subtitles/export",
+                        json={"path": str(self.sub_path), "format": "fcpxml", "width": -1},
+                        headers=headers,
+                    )
+                    self.assertEqual(bad_dim.status_code, 422)
             finally:
                 state.detach_and_shutdown()
 

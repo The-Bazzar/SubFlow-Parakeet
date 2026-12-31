@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import type { ArtifactDocument, ProjectSummary, SubtitleDocument } from "@/lib/types";
 import { isCueDirty, isCueEnglishCleaned, joinCueTranslations, useMonitorStore } from "../useMonitorStore";
 import { useWorkbenchStore } from "../useWorkbenchStore";
@@ -7,6 +8,7 @@ vi.mock("sonner", () => ({
   toast: {
     info: vi.fn(),
     success: vi.fn(),
+    warning: vi.fn(),
     error: vi.fn(),
   },
 }));
@@ -130,6 +132,7 @@ describe("useMonitorStore", () => {
       artifactLoading: false,
       artifactSaving: false,
       artifactMode: "preview",
+      pendingAssConflict: null,
     });
   });
 
@@ -271,5 +274,119 @@ describe("useMonitorStore", () => {
       "art-sha-1"
     );
     expect(useMonitorStore.getState().isArtifactDirty()).toBe(false);
+  });
+
+  it("opens unified conflict prompt on 409 ass_external_conflict and supports cancel/json_only/save_new/overwrite with re-prompt", async () => {
+    const initialDoc = makeSubtitleDoc();
+    mockApi.loadSubtitles.mockResolvedValue(initialDoc);
+    mockApi.readArtifact.mockResolvedValue(makeArtifactDoc());
+    await useMonitorStore.getState().openProject(makeProject());
+    useMonitorStore.getState().editCue("1::1:0", { zh: "待保存改动" });
+
+    const conflictErr = (sha: string, reason = "content_changed") =>
+      new ApiError(
+        409,
+        `External ASS modified (${sha})`,
+        {
+          detail: `External ASS modified (${sha})`,
+          code: "ass_external_conflict",
+          ass_path: "/ws/Demo_Video/demo.en-zh.ass",
+          ass_sha256: sha,
+          reason,
+        },
+        "ass_external_conflict"
+      );
+
+    // 1. Cancel keeps unsaved drafts intact and resolves false
+    mockApi.saveSubtitles.mockRejectedValueOnce(conflictErr("sha-ass-1"));
+    const cancelPromise = useMonitorStore.getState().saveSubtitles(true);
+    await vi.waitFor(() => {
+      expect(useMonitorStore.getState().pendingAssConflict?.assSha256).toBe("sha-ass-1");
+    });
+    expect(mockApi.saveSubtitles).toHaveBeenLastCalledWith(
+      initialDoc.path,
+      "sha-v1",
+      expect.any(Array),
+      true,
+      expect.objectContaining({ assPolicy: "protect" })
+    );
+    await useMonitorStore.getState().resolveAssConflict("cancel");
+    expect(await cancelPromise).toBe(false);
+    expect(useMonitorStore.getState().pendingAssConflict).toBeNull();
+    expect(useMonitorStore.getState().dirtyCount()).toBe(1);
+
+    // 2. json_only sends reexport=false and resolves true
+    const savedJsonDoc = makeSubtitleDoc({ sha256: "sha-v2", ass_modified_externally: true });
+    savedJsonDoc.segments[0].split_events![0].zh = "待保存改动";
+    mockApi.saveSubtitles
+      .mockRejectedValueOnce(conflictErr("sha-ass-1"))
+      .mockResolvedValueOnce(savedJsonDoc);
+    const jsonOnlyPromise = useMonitorStore.getState().saveSubtitles(true);
+    await vi.waitFor(() => {
+      expect(useMonitorStore.getState().pendingAssConflict?.assSha256).toBe("sha-ass-1");
+    });
+    await useMonitorStore.getState().resolveAssConflict("json_only");
+    expect(await jsonOnlyPromise).toBe(true);
+    expect(mockApi.saveSubtitles.mock.calls[2][3]).toBe(false);
+    expect(useMonitorStore.getState().dirtyCount()).toBe(0);
+
+    // 3. save_new sends assPolicy="save_new" and resolves true
+    useMonitorStore.getState().editCue("1::1:0", { zh: "另存新版改动" });
+    const savedNewDoc = makeSubtitleDoc({
+      sha256: "sha-v3",
+      ass_modified_externally: true,
+      saved_ass_path: "/ws/Demo_Video/demo.en-zh.edited.ass",
+    });
+    savedNewDoc.segments[0].split_events![0].zh = "另存新版改动";
+    mockApi.saveSubtitles
+      .mockRejectedValueOnce(conflictErr("sha-ass-1"))
+      .mockResolvedValueOnce(savedNewDoc);
+    const saveNewPromise = useMonitorStore.getState().saveSubtitles(true);
+    await vi.waitFor(() => {
+      expect(useMonitorStore.getState().pendingAssConflict).not.toBeNull();
+    });
+    await useMonitorStore.getState().resolveAssConflict("save_new");
+    expect(await saveNewPromise).toBe(true);
+    expect(mockApi.saveSubtitles.mock.calls[4][3]).toBe(true);
+    expect(mockApi.saveSubtitles.mock.calls[4][4]).toEqual(
+      expect.objectContaining({ assPolicy: "save_new" })
+    );
+
+    // 4. overwrite sends exact overwriteAssSha256; fresh 409 returns promptly without deadlock,
+    //    blocks re-entrant saveSubtitles, and second overwrite settles original promise to true
+    useMonitorStore.getState().editCue("1::1:0", { zh: "确认覆盖改动" });
+    const overwrittenDoc = makeSubtitleDoc({ sha256: "sha-v4", ass_modified_externally: false });
+    overwrittenDoc.segments[0].split_events![0].zh = "确认覆盖改动";
+    mockApi.saveSubtitles
+      .mockRejectedValueOnce(conflictErr("sha-ass-1"))
+      .mockRejectedValueOnce(conflictErr("sha-ass-2"))
+      .mockResolvedValueOnce(overwrittenDoc);
+    const overwritePromise = useMonitorStore.getState().saveSubtitles(true);
+    await vi.waitFor(() => {
+      expect(useMonitorStore.getState().pendingAssConflict?.assSha256).toBe("sha-ass-1");
+    });
+    // Re-entrant saveSubtitles while conflict dialog is open must be ignored cleanly
+    expect(await useMonitorStore.getState().saveSubtitles(true)).toBe(false);
+    expect(mockApi.saveSubtitles).toHaveBeenCalledTimes(6);
+
+    // First confirm returns immediately with false (NO deadlock!) and updates dialog in place
+    expect(await useMonitorStore.getState().resolveAssConflict("overwrite")).toBe(false);
+    const refreshedConflict = useMonitorStore.getState().pendingAssConflict;
+    expect(refreshedConflict?.assSha256).toBe("sha-ass-2");
+    expect(refreshedConflict?.resolving).toBe(false);
+    expect(refreshedConflict?.reprompted).toBe(true);
+    expect(mockApi.saveSubtitles.mock.calls[6][4]).toEqual({
+      assPolicy: "overwrite",
+      overwriteAssSha256: "sha-ass-1",
+    });
+
+    // Second confirm succeeds and settles the original overwritePromise to true
+    expect(await useMonitorStore.getState().resolveAssConflict("overwrite")).toBe(true);
+    expect(await overwritePromise).toBe(true);
+    expect(mockApi.saveSubtitles.mock.calls[7][4]).toEqual({
+      assPolicy: "overwrite",
+      overwriteAssSha256: "sha-ass-2",
+    });
+    expect(useMonitorStore.getState().pendingAssConflict).toBeNull();
   });
 });

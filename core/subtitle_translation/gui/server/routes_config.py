@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +35,7 @@ _ACTIVE_TOOL_UPDATES: set[str] = set()
 class SaveEnvPayload(BaseModel):
     updates: dict[str, str] | None = None
     raw_text: str | None = None
+    store_secrets_in_keychain: bool = False
 
 
 class SaveProvidersPayload(BaseModel):
@@ -170,13 +172,13 @@ def refresh_env_health(request: Request) -> dict[str, Any]:
 # ── .env Configuration ────────────────────────────────────────────────────────
 
 
-@router.get("/api/config/env")
+@router.get("/api/config/env", response_model=schemas.EnvConfigResponse)
 def get_env_config(request: Request) -> dict[str, Any]:
     st = _state(request)
     return config_api.load_env_schema_and_values(st.project_dir)
 
 
-@router.put("/api/config/env")
+@router.put("/api/config/env", response_model=schemas.EnvConfigResponse)
 def save_env_config(payload: SaveEnvPayload, request: Request) -> dict[str, Any]:
     st = _state(request)
     if payload.updates is not None:
@@ -188,20 +190,41 @@ def save_env_config(payload: SaveEnvPayload, request: Request) -> dict[str, Any]
             st.project_dir,
             updates=payload.updates,
             raw_text=payload.raw_text,
+            store_secrets_in_keychain=payload.store_secrets_in_keychain,
         )
         st.invalidate_caches("env_health", "local_tools")
         return res
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RuntimeError, subprocess.SubprocessError) as exc:
+        msg = str(exc)
+        if isinstance(exc, RuntimeError) and "不支持系统密钥库" in msg:
+            raise HTTPException(status_code=503, detail="当前环境不支持系统密钥库") from None
+        if isinstance(exc, RuntimeError) and msg.startswith("写入系统密钥库失败"):
+            raise HTTPException(status_code=500, detail=msg) from None
+        raise HTTPException(status_code=500, detail=f"写入系统密钥库失败 ({type(exc).__name__})") from None
 
 
-@router.post("/api/config/env/sync")
+@router.post("/api/config/env/sync", response_model=schemas.EnvConfigResponse)
 def sync_missing_env(request: Request) -> dict[str, Any]:
     st = _state(request)
     try:
         return config_api.sync_missing_env_keys(st.project_dir)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/api/config/secrets/migrate", response_model=schemas.MigrateSecretsResponse)
+def migrate_secrets_to_keychain(request: Request) -> dict[str, Any]:
+    st = _state(request)
+    try:
+        res = config_api.migrate_plaintext_secrets_to_keychain(st.project_dir)
+        st.invalidate_caches("env_health", "local_tools")
+        return res
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"更新 .env 失败 ({type(exc).__name__})") from exc
 
 
 # ── Providers & Live Model Discovery ──────────────────────────────────────────

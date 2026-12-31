@@ -31,11 +31,14 @@ describe("isPlaceholderSecret", () => {
     expect(isPlaceholderSecret("sk-or-v1-xxx")).toBe(true);
     expect(isPlaceholderSecret("xxx")).toBe(true);
     expect(isPlaceholderSecret("tvly-xxx")).toBe(true);
+    expect(isPlaceholderSecret("keychain:bad_xxx")).toBe(true);
   });
 
-  it("accepts real API keys", () => {
+  it("accepts real API keys and valid keychain references", () => {
     expect(isPlaceholderSecret("demo-provider-token-12345")).toBe(false);
     expect(isPlaceholderSecret("valid-key-sample-001")).toBe(false);
+    expect(isPlaceholderSecret("keychain:DEEPSEEK_API_KEY")).toBe(false);
+    expect(isPlaceholderSecret("keychain:TEST_KEY_XXX")).toBe(false);
   });
 });
 

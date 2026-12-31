@@ -23,6 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isPlaceholderSecret } from "@/lib/onboarding";
+import { getPlatform } from "@/lib/platform";
 import type { ProviderTestResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -101,11 +102,13 @@ export function OnboardingWizard() {
   const refreshJobs = useWorkbenchStore((s) => s.refreshJobs);
   const setTab = useWorkbenchStore((s) => s.setTab);
 
+  const platform = React.useMemo(() => getPlatform(), []);
   const [step, setStep] = React.useState<1 | 2 | 3>(1);
   const [mode, setMode] = React.useState<"api" | "harness">("api");
   const [provider, setProvider] = React.useState("deepseek");
   const [harnessProvider, setHarnessProvider] = React.useState<"antigravity" | "codex" | "deepseek">("antigravity");
   const [envVals, setEnvVals] = React.useState<Record<string, string>>({});
+  const [keychainAvailable, setKeychainAvailable] = React.useState(false);
   const [keyInput, setKeyInput] = React.useState("");
   const [showKey, setShowKey] = React.useState(false);
   const [busyTest, setBusyTest] = React.useState(false);
@@ -113,6 +116,8 @@ export function OnboardingWizard() {
   const [installingAsr, setInstallingAsr] = React.useState(false);
 
   const activeSpec = QUICK_PROVIDERS.find((p) => p.id === provider) || QUICK_PROVIDERS[0];
+  const savedKeyRaw = envVals[activeSpec.envKey] || "";
+  const hasKeychainSaved = savedKeyRaw.trim().startsWith("keychain:");
 
   React.useEffect(() => {
     if (!open || !api) return;
@@ -123,6 +128,7 @@ export function OnboardingWizard() {
       .then((res) => {
         const vals = res.values || {};
         setEnvVals(vals);
+        setKeychainAvailable(Boolean(res.keychain_available));
         const curBackend = (vals.SEMANTIC_BACKEND || "api").toLowerCase();
         setMode(curBackend === "harness" ? "harness" : "api");
         const curProv = (vals.TRANSLATE_PROVIDER || "deepseek").toLowerCase();
@@ -130,8 +136,9 @@ export function OnboardingWizard() {
         const nextProv = matched ? matched.id : "deepseek";
         setProvider(nextProv);
         const envKey = (matched || QUICK_PROVIDERS[0]).envKey;
-        const rawKey = vals[envKey] || "";
-        setKeyInput(isPlaceholderSecret(rawKey) && nextProv !== "llama" ? "" : rawKey);
+        const rawKey = (vals[envKey] || "").trim();
+        const hideInitial = rawKey.startsWith("keychain:") || (isPlaceholderSecret(rawKey) && nextProv !== "llama");
+        setKeyInput(hideInitial ? "" : rawKey);
       })
       .catch(() => {});
   }, [open, api]);
@@ -140,14 +147,16 @@ export function OnboardingWizard() {
     setProvider(nextProv);
     setTestResult(null);
     const spec = QUICK_PROVIDERS.find((p) => p.id === nextProv) || QUICK_PROVIDERS[0];
-    const rawKey = envVals[spec.envKey] || "";
-    setKeyInput(isPlaceholderSecret(rawKey) && nextProv !== "llama" ? "" : rawKey);
+    const rawKey = (envVals[spec.envKey] || "").trim();
+    const hideInitial = rawKey.startsWith("keychain:") || (isPlaceholderSecret(rawKey) && nextProv !== "llama");
+    setKeyInput(hideInitial ? "" : rawKey);
   };
 
   const handleSaveAndTestApi = async () => {
     if (!api) return;
     const trimmed = keyInput.trim();
-    if (provider !== "llama" && isPlaceholderSecret(trimmed)) {
+    const effectiveKey = trimmed || (hasKeychainSaved ? savedKeyRaw.trim() : "");
+    if (provider !== "llama" && isPlaceholderSecret(effectiveKey)) {
       toast.warning(`请先粘贴有效的 ${activeSpec.envKey}`);
       return;
     }
@@ -162,9 +171,20 @@ export function OnboardingWizard() {
       if (trimmed) {
         updates[activeSpec.envKey] = trimmed;
       }
-      await api.saveEnvConfig({ updates });
-      setEnvVals((prev) => ({ ...prev, ...updates }));
-      const res = await api.testProviderConnection(provider, trimmed);
+      const useKeychain = platform.runtime === "tauri" && keychainAvailable;
+      const savedEnv = await api.saveEnvConfig({
+        updates,
+        store_secrets_in_keychain: useKeychain,
+      });
+      const nextVals = savedEnv.values || { ...envVals, ...updates };
+      setEnvVals(nextVals);
+      setKeychainAvailable(Boolean(savedEnv.keychain_available));
+      const savedActive = (nextVals[activeSpec.envKey] || "").trim();
+      if (savedActive.startsWith("keychain:")) {
+        setKeyInput("");
+      }
+      const testKey = trimmed || (savedActive.startsWith("keychain:") ? savedActive : effectiveKey);
+      const res = await api.testProviderConnection(provider, testKey);
       setTestResult(res);
       void refreshHealth();
       if (res.ok) {
@@ -410,15 +430,26 @@ export function OnboardingWizard() {
                     </div>
 
                     <div className="flex flex-col gap-1">
-                      <label className="text-xs font-medium text-ink-muted">
-                        API Key（<code className="font-mono">{activeSpec.envKey}</code>）
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-ink-muted">
+                        <span>
+                          API Key（<code className="font-mono">{activeSpec.envKey}</code>）
+                        </span>
+                        {hasKeychainSaved ? (
+                          <Badge tone="ok" className="text-[10px] px-1.5 py-0">
+                            系统密钥库
+                          </Badge>
+                        ) : null}
                       </label>
                       <div className="flex items-center gap-1.5">
                         <Input
                           type={showKey ? "text" : "password"}
                           value={keyInput}
                           onChange={(e) => setKeyInput(e.target.value)}
-                          placeholder={activeSpec.placeholder}
+                          placeholder={
+                            hasKeychainSaved
+                              ? "已存入系统密钥库，留空可直接测试连接"
+                              : activeSpec.placeholder
+                          }
                           mono
                           className="flex-1"
                         />

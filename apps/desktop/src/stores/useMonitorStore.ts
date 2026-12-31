@@ -1,12 +1,34 @@
 import { create } from "zustand";
 import { toast } from "sonner";
+import { ApiError } from "@/lib/api";
 import type {
   ArtifactDocument,
+  CueQaFlag,
   ProjectSummary,
   SplitEventItem,
   SubtitleDocument,
 } from "@/lib/types";
+import { basename } from "@/lib/utils";
 import { useWorkbenchStore } from "./useWorkbenchStore";
+
+export type AssConflictResolution = "json_only" | "save_new" | "overwrite" | "cancel";
+
+export interface SaveSubtitlesOptions {
+  assPolicy?: "protect" | "overwrite" | "save_new";
+  overwriteAssSha256?: string | null;
+}
+
+export interface PendingAssConflict {
+  assPath: string;
+  assSha256: string;
+  conflictingPaths: string[];
+  reason: string;
+  detail: string;
+  attempt: number;
+  reprompted: boolean;
+  resolving: boolean;
+  resolve: (saved: boolean) => void;
+}
 
 export interface CueRow {
   uid: string;
@@ -23,6 +45,7 @@ export interface CueRow {
   origDisplayEn: string;
   origZh: string;
   coarse: boolean;
+  qaFlags?: CueQaFlag[];
 }
 
 interface CueChange {
@@ -62,6 +85,7 @@ interface MonitorState {
   artifactLoading: boolean;
   artifactSaving: boolean;
   artifactMode: "preview" | "edit" | "split";
+  pendingAssConflict: PendingAssConflict | null;
 
   openProject: (project: ProjectSummary) => Promise<void>;
   reloadCurrentProject: () => Promise<void>;
@@ -82,7 +106,8 @@ interface MonitorState {
     scope?: "zh" | "en",
     caseSensitive?: boolean
   ) => number;
-  saveSubtitles: (reexport?: boolean) => Promise<boolean>;
+  saveSubtitles: (reexport?: boolean, options?: SaveSubtitlesOptions) => Promise<boolean>;
+  resolveAssConflict: (action: AssConflictResolution) => Promise<boolean>;
   dirtyCount: () => number;
   isArtifactDirty: () => boolean;
 
@@ -169,10 +194,58 @@ function flattenSegments(doc: SubtitleDocument): CueRow[] {
         origDisplayEn: displayEn,
         origZh: zh,
         coarse: Boolean(ev.coarse) || coarse,
+        qaFlags: ev.qa_flags,
       });
     }
   }
   return rows;
+}
+
+function buildDirtyPatches(cues: CueRow[]): Record<string, unknown>[] {
+  const bySeg = new Map<number, CueRow[]>();
+  for (const c of cues) {
+    const list = bySeg.get(c.segmentId) || [];
+    list.push(c);
+    bySeg.set(c.segmentId, list);
+  }
+  const patches: Record<string, unknown>[] = [];
+  for (const [segId, list] of bySeg.entries()) {
+    if (!list.some(isCueDirty)) continue;
+    patches.push({
+      id: segId,
+      translation: joinCueTranslations(list.map((c) => c.zh)),
+      split_events: list.map((c) => ({
+        id: c.eventId,
+        zh: c.zh.trim(),
+        display_en: c.displayEn.trim(),
+        start: c.start,
+        end: c.end,
+      })),
+    });
+  }
+  return patches;
+}
+
+function extractAssConflict(
+  err: unknown
+): Omit<PendingAssConflict, "resolve" | "attempt" | "reprompted" | "resolving"> | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.status !== 409 || err.code !== "ass_external_conflict") return null;
+  const payload = err.payload || {};
+  const assPath = typeof payload.ass_path === "string" ? payload.ass_path : "";
+  const rawPaths = payload.conflicting_paths;
+  const conflictingPaths = Array.isArray(rawPaths)
+    ? rawPaths.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : assPath
+      ? [assPath]
+      : [];
+  return {
+    assPath,
+    assSha256: typeof payload.ass_sha256 === "string" ? payload.ass_sha256 : "",
+    conflictingPaths: conflictingPaths.length > 0 ? conflictingPaths : assPath ? [assPath] : [],
+    reason: typeof payload.reason === "string" ? payload.reason : "content_changed",
+    detail: typeof payload.detail === "string" ? payload.detail : err.message,
+  };
 }
 
 let projectLoadSeq = 0;
@@ -196,6 +269,7 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
   artifactLoading: false,
   artifactSaving: false,
   artifactMode: "preview",
+  pendingAssConflict: null,
 
   async openProject(project) {
     const api = useWorkbenchStore.getState().api;
@@ -461,57 +535,157 @@ export const useMonitorStore = create<MonitorState>((set, get) => ({
     return changes.length;
   },
 
-  async saveSubtitles(reexport = true) {
+  async saveSubtitles(reexport = true, options) {
+    if (get().docSaving || get().pendingAssConflict) return false;
     const api = useWorkbenchStore.getState().api;
     const { doc, cues } = get();
     if (!api || !doc || !doc.editable) return false;
 
-    const bySeg = new Map<number, CueRow[]>();
-    for (const c of cues) {
-      const list = bySeg.get(c.segmentId) || [];
-      list.push(c);
-      bySeg.set(c.segmentId, list);
-    }
-
-    const patches: Record<string, unknown>[] = [];
-    for (const [segId, list] of bySeg.entries()) {
-      if (!list.some(isCueDirty)) continue;
-      patches.push({
-        id: segId,
-        translation: joinCueTranslations(list.map((c) => c.zh)),
-        split_events: list.map((c) => ({
-          id: c.eventId,
-          zh: c.zh.trim(),
-          display_en: c.displayEn.trim(),
-          start: c.start,
-          end: c.end,
-        })),
-      });
-    }
-
+    const patches = buildDirtyPatches(cues);
     if (patches.length === 0) {
       toast.info("没有需要保存的字幕改动");
       return true;
     }
 
+    const assPolicy = options?.assPolicy ?? "protect";
     set({ docSaving: true });
     try {
-      const res = await api.saveSubtitles(doc.path, doc.sha256, patches, reexport);
+      const res = await api.saveSubtitles(
+        doc.path,
+        doc.sha256,
+        patches,
+        reexport,
+        reexport
+          ? {
+              assPolicy,
+              overwriteAssSha256: options?.overwriteAssSha256 ?? null,
+            }
+          : undefined
+      );
       const refreshedCues = flattenSegments(res);
       set({
         doc: res,
         cues: refreshedCues,
         docSaving: false,
       });
-      toast.success(
-        reexport
-          ? `已保存 ${patches.length} 处改动并重新导出 ASS / SRT（已自动关联 Aegisub 视频）`
-          : `已仅保存 ${patches.length} 处 JSON 改动（保留现有外部 ASS 文件）`
-      );
+      if (!reexport) {
+        toast.success(`已仅保存 ${patches.length} 处 JSON 改动（保留现有外部 ASS 文件）`);
+      } else if (assPolicy === "save_new") {
+        const savedName = res.saved_ass_path ? basename(res.saved_ass_path) : "";
+        toast.success(
+          savedName
+            ? `已保存 ${patches.length} 处改动并另存新版 ASS（${savedName}，已保留原外部 ASS）`
+            : `已保存 ${patches.length} 处改动并另存新版 ASS（保留现有外部 ASS 文件）`
+        );
+      } else {
+        toast.success(
+          `已保存 ${patches.length} 处改动并重新导出 ASS / SRT（已自动关联 Aegisub 视频）`
+        );
+      }
       return true;
     } catch (err) {
       set({ docSaving: false });
+      const conflict = extractAssConflict(err);
+      if (conflict && reexport && assPolicy !== "save_new") {
+        if (assPolicy === "overwrite") {
+          toast.warning("检测到外部 ASS 在确认期间再次发生变更，请重新确认");
+        }
+        return new Promise<boolean>((resolve) => {
+          set({
+            pendingAssConflict: {
+              ...conflict,
+              attempt: 1,
+              reprompted: assPolicy === "overwrite",
+              resolving: false,
+              resolve,
+            },
+          });
+        });
+      }
       toast.error(`保存字幕失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  },
+
+  async resolveAssConflict(action) {
+    const conflict = get().pendingAssConflict;
+    if (!conflict || conflict.resolving) return false;
+    if (action === "cancel") {
+      set({ pendingAssConflict: null });
+      conflict.resolve(false);
+      return false;
+    }
+    const api = useWorkbenchStore.getState().api;
+    const { doc, cues } = get();
+    if (!api || !doc || !doc.editable) {
+      set({ pendingAssConflict: null });
+      conflict.resolve(false);
+      return false;
+    }
+    const patches = buildDirtyPatches(cues);
+    if (patches.length === 0) {
+      set({ pendingAssConflict: null });
+      conflict.resolve(true);
+      return true;
+    }
+    const reexport = action !== "json_only";
+    const reqOptions: SaveSubtitlesOptions | undefined = !reexport
+      ? undefined
+      : action === "save_new"
+        ? { assPolicy: "save_new" }
+        : {
+            assPolicy: "overwrite",
+            overwriteAssSha256: conflict.assSha256,
+          };
+
+    set({
+      docSaving: true,
+      pendingAssConflict: { ...conflict, resolving: true },
+    });
+    try {
+      const res = await api.saveSubtitles(doc.path, doc.sha256, patches, reexport, reqOptions);
+      set({
+        doc: res,
+        cues: flattenSegments(res),
+        docSaving: false,
+        pendingAssConflict: null,
+      });
+      if (!reexport) {
+        toast.success(`已仅保存 ${patches.length} 处 JSON 改动（保留现有外部 ASS 文件）`);
+      } else if (action === "save_new") {
+        const savedName = res.saved_ass_path ? basename(res.saved_ass_path) : "";
+        toast.success(
+          savedName
+            ? `已保存 ${patches.length} 处改动并另存新版 ASS（${savedName}，已保留原外部 ASS）`
+            : `已保存 ${patches.length} 处改动并另存新版 ASS（保留现有外部 ASS 文件）`
+        );
+      } else {
+        toast.success(
+          `已保存 ${patches.length} 处改动并重新导出 ASS / SRT（已自动关联 Aegisub 视频）`
+        );
+      }
+      conflict.resolve(true);
+      return true;
+    } catch (err) {
+      const fresh = extractAssConflict(err);
+      if (fresh && action === "overwrite") {
+        // Update conflict in place while retaining the original resolve callback (no nested promise deadlock).
+        set({
+          docSaving: false,
+          pendingAssConflict: {
+            ...fresh,
+            attempt: conflict.attempt + 1,
+            reprompted: true,
+            resolving: false,
+            resolve: conflict.resolve,
+          },
+        });
+        toast.warning("检测到外部 ASS 在确认期间再次发生变更，请重新确认");
+        return false;
+      }
+      set({ docSaving: false, pendingAssConflict: null });
+      toast.error(`保存字幕失败：${err instanceof Error ? err.message : String(err)}`);
+      conflict.resolve(false);
       return false;
     }
   },

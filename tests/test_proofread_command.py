@@ -201,9 +201,12 @@ class ProofreadCommandTests(unittest.TestCase):
         self.assertTrue((self.root / "video.en-fr.ass").is_file())
 
     def test_cancellation_leaves_json_and_existing_exports_untouched(self):
+        from subtitle_translation.ass_baseline import record_exported_ass_files
+
         before = self.path.read_bytes()
         ass = self.root / "video.zh.ass"
         ass.write_text("existing subtitles", encoding="utf-8")
+        record_exported_ass_files(self.root, [ass])
         with patch.object(t.ChatSession, "ask_validated", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.run_command()
         self.assertEqual(self.path.read_bytes(), before)
@@ -236,10 +239,15 @@ class ProofreadCommandTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob(".proofread-*")))
 
     def test_publish_failure_restores_existing_exports_and_json(self):
+        from subtitle_translation.ass_baseline import record_exported_ass_files
+
         before = self.path.read_bytes()
         source, target = self.root / "video.en.ass", self.root / "video.zh.ass"
         source.write_text("old source", encoding="utf-8")
         target.write_text("old target", encoding="utf-8")
+        record_exported_ass_files(self.root, [source, target])
+        baseline_path = self.root / ".asr_work" / "export_state" / "ass_baseline.json"
+        baseline_before = baseline_path.read_bytes()
         replace = os.replace
         failed = False
         def fail_once(staged, output):
@@ -250,10 +258,12 @@ class ProofreadCommandTests(unittest.TestCase):
             return replace(staged, output)
         with patch.object(proofread.os, "replace", side_effect=fail_once):
             self.assertEqual(self.run_command(), 1)
+        self.assertTrue(failed)
         self.assertEqual(source.read_text(encoding="utf-8"), "old source")
         self.assertEqual(target.read_text(encoding="utf-8"), "old target")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertFalse((self.root / "video.split.en.srt").exists())
+        self.assertEqual(baseline_path.read_bytes(), baseline_before)
 
     def test_inplace_update_refreshes_only_a_valid_existing_timed_projection_manifest(self):
         marker = self.root / ".asr_work" / "text_events" / (json_sha256(str(self.path)) + ".timed.json")
@@ -273,3 +283,112 @@ class ProofreadCommandTests(unittest.TestCase):
         with patch.object(t, "proofread_target_events", side_effect=mutate):
             self.assertEqual(self.run_command(), 1)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_cli_protects_externally_edited_bilingual_ass_before_llm_calls(self):
+        self.assertEqual(self.run_command(), 0)
+        self.assertEqual(len(self.calls), 1)
+        ass = self.root / "video.en-zh.ass"
+        edited = ass.read_text(encoding="utf-8") + "; external Aegisub tweak\n"
+        ass.write_text(edited, encoding="utf-8")
+        edited_bytes = ass.read_bytes()
+
+        # Default CLI refuses before burning LLM tokens
+        self.assertEqual(self.run_command(), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(ass.read_bytes(), edited_bytes)
+        log_text = (self.root / "subtitle-translation.log").read_text(encoding="utf-8")
+        self.assertIn("FORCE_REBUILD=1", log_text)
+        self.assertIn("--output", log_text)
+
+        # --output pointing to a brand-new ASS succeeds without touching external ASS
+        new_ass = self.root / "video.reproofread.ass"
+        self.assertEqual(self.run_command("--output", str(new_ass)), 0)
+        self.assertTrue(new_ass.is_file())
+        self.assertEqual(ass.read_bytes(), edited_bytes)
+
+        # FORCE_REBUILD=1 allows overwriting the externally edited ASS
+        self.env["FORCE_REBUILD"] = "1"
+        self.assertEqual(self.run_command(), 0)
+        self.assertNotEqual(ass.read_bytes(), edited_bytes)
+
+    def test_cli_protects_externally_edited_source_or_target_ass_even_with_new_output(self):
+        self.assertEqual(self.run_command(), 0)
+        self.assertEqual(len(self.calls), 1)
+        source_ass = self.root / "video.en.ass"
+        edited_source = source_ass.read_text(encoding="utf-8") + "; hand-edited source ass\n"
+        source_ass.write_text(edited_source, encoding="utf-8")
+        edited_source_bytes = source_ass.read_bytes()
+        new_ass = self.root / "video.reproofread.ass"
+
+        # Passing --output <new.ass> must NOT disable protection for modified source_ass
+        self.assertEqual(self.run_command("--output", str(new_ass)), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(new_ass.exists())
+        self.assertEqual(source_ass.read_bytes(), edited_source_bytes)
+
+        # FORCE_REBUILD=1 allows proceeding
+        self.env["FORCE_REBUILD"] = "1"
+        self.assertEqual(self.run_command("--output", str(new_ass)), 0)
+        self.assertTrue(new_ass.is_file())
+
+    def test_p0b_proofread_and_reexport_only_protect_untracked_mono_bilingual_mixed_and_corrupt_baseline(self):
+        from subtitle_translation.ass_baseline import record_exported_ass_files
+
+        cases = [
+            ("only_en", ["video.en.ass"], False, False),
+            ("only_zh", ["video.zh.ass"], False, False),
+            ("only_bi", ["video.en-zh.ass"], False, False),
+            ("mixed_missing_entry", ["video.en.ass", "video.zh.ass"], True, False),
+            ("corrupt_baseline", ["video.zh.ass"], False, True),
+        ]
+        for mode in ("reexport_only", "proofread", "proofread_new_output"):
+            for label, files, track_first_only, corrupt_baseline in cases:
+                if mode == "proofread_new_output" and files == ["video.en-zh.ass"]:
+                    continue
+                with self.subTest(mode=mode, case=label), tempfile.TemporaryDirectory() as tmp:
+                    d = Path(tmp).resolve()
+                    work_json = d / "video.beautified.json"
+                    tpl = d / "template.ass"
+                    atomic_write_json(work_json, self.payload)
+                    tpl.write_text(self.template.read_text(encoding="utf-8"), encoding="utf-8")
+                    snapshots = {}
+                    for fname in files:
+                        p = d / fname
+                        p.write_text(f"; legacy manual {fname}\n", encoding="utf-8")
+                        snapshots[fname] = p.read_bytes()
+                    if track_first_only:
+                        record_exported_ass_files(d, [d / files[0]])
+                    if corrupt_baseline:
+                        bp = d / ".asr_work" / "export_state" / "ass_baseline.json"
+                        bp.parent.mkdir(parents=True, exist_ok=True)
+                        bp.write_text("{corrupt", encoding="utf-8")
+                    calls_before = len(self.calls)
+                    argv = [str(work_json), "--template", str(tpl)]
+                    if mode == "reexport_only":
+                        argv.append("--reexport-only")
+                    elif mode == "proofread_new_output":
+                        argv.extend(["--output", str(d / "video.custom.ass")])
+                    env = {**self.env, "FORCE_REBUILD": "0"}
+                    with patch.object(t, "load_env", return_value=env), \
+                         patch("sys.stderr", io.StringIO()) as err, patch("sys.stdout", io.StringIO()):
+                        code = proofread.main(argv)
+                    self.assertEqual(code, 1, f"{mode}/{label} must fail on untracked ASS")
+                    self.assertIn("missing_baseline", err.getvalue())
+                    self.assertEqual(len(self.calls), calls_before)
+                    for fname, expected in snapshots.items():
+                        self.assertEqual((d / fname).read_bytes(), expected)
+
+        # Clean empty directory first run succeeds and subsequent reexport-only with valid baseline succeeds
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp).resolve()
+            work_json = d / "video.beautified.json"
+            tpl = d / "template.ass"
+            atomic_write_json(work_json, self.payload)
+            tpl.write_text(self.template.read_text(encoding="utf-8"), encoding="utf-8")
+            env = {**self.env, "FORCE_REBUILD": "0"}
+            with patch.object(t, "load_env", return_value=env), \
+                 patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
+                self.assertEqual(proofread.main([str(work_json), "--template", str(tpl), "--reexport-only"]), 0)
+                self.assertEqual(proofread.main([str(work_json), "--template", str(tpl), "--reexport-only"]), 0)
+            self.assertTrue((d / "video.en-zh.ass").is_file())
+            self.assertTrue((d / ".asr_work" / "export_state" / "ass_baseline.json").is_file())

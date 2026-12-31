@@ -171,6 +171,13 @@ export interface ProjectSummary {
   };
 }
 
+export interface CueQaFlag {
+  code: string;
+  severity: "warn" | "danger" | string;
+  label: string;
+  message?: string;
+}
+
 export interface SplitEventItem {
   id: string;
   start: number;
@@ -181,6 +188,7 @@ export interface SplitEventItem {
   has_display_en?: boolean;
   coarse?: boolean;
   timing_quality?: string;
+  qa_flags?: CueQaFlag[];
 }
 
 export interface SubtitleSegment {
@@ -207,6 +215,10 @@ export interface SubtitleDocument {
   json_mtime?: number | null;
   ass_mtime?: number | null;
   ass_modified_externally?: boolean;
+  ass_sha256?: string | null;
+  ass_conflict_reason?: string | null;
+  ass_conflicting_paths?: string[];
+  saved_ass_path?: string | null;
   segments: SubtitleSegment[];
   ass_styles?: { styles?: Record<string, Record<string, unknown>> };
 }
@@ -241,6 +253,17 @@ export interface EnvConfigResponse {
   values: Record<string, string>;
   raw_text: string;
   missing_keys?: string[];
+  secret_sources?: Record<string, "keychain" | "plaintext" | "empty">;
+  plaintext_secret_keys?: string[];
+  keychain_available?: boolean;
+  keychain_backend?: string;
+}
+
+export interface MigrateSecretsResponse {
+  ok: boolean;
+  migrated_keys: string[];
+  failed: Record<string, string>;
+  env: EnvConfigResponse;
 }
 
 export interface ConfigFileEntry {

@@ -2,6 +2,7 @@ import * as React from "react";
 import { MotionConfig } from "framer-motion";
 import { AlertCircle } from "lucide-react";
 import { AmbientBackdrop } from "@/components/shell/AmbientBackdrop";
+import { AssConflictDialog } from "@/components/shell/AssConflictDialog";
 import { GlobalDropVeil } from "@/components/shell/GlobalDropVeil";
 import { LiquidToaster } from "@/components/shell/LiquidToaster";
 import { QuitConfirmDialog } from "@/components/shell/QuitConfirmDialog";
@@ -411,6 +412,7 @@ export function App() {
           ) : null}
           <QuitConfirmDialog />
           <UnsavedConfirmDialog />
+          <AssConflictDialog />
           <GlobalDropVeil />
 
           <LiquidToaster theme={effectiveTheme} />

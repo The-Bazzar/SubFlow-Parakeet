@@ -197,6 +197,39 @@ class ProjectLoggingTests(unittest.TestCase):
         self.assertNotIn("previous-batch", text)
         self.assertFalse((video_directory / LOG_FILENAME).exists())
 
+    def test_p1b_brace_and_cjk_directory_names_write_literal_logs_for_single_and_batch(self):
+        dir_names = [
+            "demo {v2}",
+            "demo {time}",
+            "demo {single",
+            "项目 {中文} 测试",
+            "plain_project",
+        ]
+        for dirname in dir_names:
+            for filename, capture_children in ((LOG_FILENAME, False), ("batch-result.log", True)):
+                with self.subTest(dirname=dirname, filename=filename), tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp).resolve()
+                    target_dir = base / dirname
+                    target_dir.mkdir()
+                    with patch("sys.stderr", io.StringIO()):
+                        with project_run(target_dir, filename=filename, capture_children=capture_children):
+                            log("INFO", f"first-run-{dirname}")
+                        log_file = target_dir / filename
+                        self.assertTrue(log_file.is_file(), f"missing literal log file in {dirname}")
+                        first_text = log_file.read_text(encoding="utf-8")
+                        self.assertIn(f"first-run-{dirname}", first_text)
+                        self.assertNotIn("\x1b", first_text)
+                        # No sibling directories or expanded template paths should be created
+                        self.assertEqual([p.name for p in base.iterdir()], [dirname])
+                        self.assertEqual([p.name for p in target_dir.iterdir()], [filename])
+                        # Re-running overwrites the log file cleanly
+                        with project_run(target_dir, filename=filename, capture_children=capture_children):
+                            log("INFO", f"second-run-{dirname}")
+                        second_text = log_file.read_text(encoding="utf-8")
+                        self.assertNotIn(f"first-run-{dirname}", second_text)
+                        self.assertIn(f"second-run-{dirname}", second_text)
+                        self.assertNotIn("\x1b", second_text)
+
     def test_translate_log_goes_to_explicit_video_folder_not_configuration_or_json_folder(self):
         config, inputs, videos = [self.root / name for name in ("config", "inputs", "videos")]
         for directory in (config, inputs, videos):

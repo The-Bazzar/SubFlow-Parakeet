@@ -319,6 +319,137 @@ class HarnessIntegrationTests(unittest.TestCase):
                 self.assertEqual(code4, 0)
                 self.assertEqual(len(adapter.calls), 3)
 
+    def test_p0a_harness_cached_replay_and_midrun_protect_externally_edited_ass(self):
+        from subtitle_translation.ass_baseline import inspect_ass_overwrite_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source_path, video_path, template_path = _make_project(root)
+            adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            overrides = {
+                "SEMANTIC_BACKEND": "harness",
+                "HARNESS_PROVIDER": "antigravity",
+                "MFA_ENABLED": "0",
+                "PIPELINE_SKIP_SCENE_DETECTION": "1",
+                "PROOFREAD": "0",
+                "FORCE_REBUILD": "0",
+            }
+            with patch.object(t, "load_env", return_value={}), \
+                 patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=adapter):
+                self.assertEqual(
+                    t.main(
+                        [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                        stage_overrides=overrides,
+                        rerun_translation=False,
+                    ),
+                    0,
+                )
+                self.assertEqual(len(adapter.calls), 1)
+
+                ass_files = {
+                    "en": root / "video.en.ass",
+                    "zh": root / "video.zh.ass",
+                    "bi": root / "video.en-zh.ass",
+                }
+                orig_contents = {k: p.read_bytes() for k, p in ass_files.items()}
+                edited_snapshots = {}
+                for key, path in ass_files.items():
+                    path.write_text(path.read_text(encoding="utf-8") + f"; harness manual {key}\n", encoding="utf-8")
+                    edited_snapshots[key] = path.read_bytes()
+                    self.assertTrue(inspect_ass_overwrite_status(path, project_dir=root)["modified"])
+
+                beautified_path = root / "video.beautified.json"
+                baseline_path = root / ".asr_work" / "export_state" / "ass_baseline.json"
+                beautified_before = beautified_path.read_bytes()
+                baseline_before = baseline_path.read_bytes()
+
+                # Cached replay (rerun_translation=False) & FORCE_REBUILD=1 must both refuse with 0 extra adapter calls
+                for extra in ({}, {"FORCE_REBUILD": "1"}):
+                    code = t.main(
+                        [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                        stage_overrides={**overrides, **extra},
+                        rerun_translation=False,
+                    )
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(adapter.calls), 1)
+                    for key, path in ass_files.items():
+                        self.assertEqual(path.read_bytes(), edited_snapshots[key])
+                        self.assertTrue(inspect_ass_overwrite_status(path, project_dir=root)["modified"])
+                    self.assertEqual(beautified_path.read_bytes(), beautified_before)
+                    self.assertEqual(baseline_path.read_bytes(), baseline_before)
+
+                # Restoring only en & bi while keeping zh modified still blocks replay
+                ass_files["en"].write_bytes(orig_contents["en"])
+                ass_files["bi"].write_bytes(orig_contents["bi"])
+                code_single = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=False,
+                )
+                self.assertEqual(code_single, 1)
+                self.assertEqual(len(adapter.calls), 1)
+                self.assertEqual(ass_files["zh"].read_bytes(), edited_snapshots["zh"])
+
+                # Restoring all 3 to baseline allows clean unmodified cached replay with 0 extra adapter calls
+                ass_files["zh"].write_bytes(orig_contents["zh"])
+                code_clean = t.main(
+                    [str(source_path), "--video", str(video_path), "--template", str(template_path)],
+                    stage_overrides=overrides,
+                    rerun_translation=False,
+                )
+                self.assertEqual(code_clean, 0)
+                self.assertEqual(len(adapter.calls), 1)
+
+        # Mid-run edit during harness adapter execution blocks final publish and preserves old JSON/ASS/baseline
+        with tempfile.TemporaryDirectory() as tmp2:
+            root2 = Path(tmp2).resolve()
+            source_path2, video_path2, template_path2 = _make_project(root2)
+            base_adapter = _FakeTimeoutAdapter(complete_bundle=True)
+            overrides2 = {
+                "SEMANTIC_BACKEND": "harness",
+                "HARNESS_PROVIDER": "antigravity",
+                "MFA_ENABLED": "0",
+                "PIPELINE_SKIP_SCENE_DETECTION": "1",
+                "PROOFREAD": "0",
+            }
+            with patch.object(t, "load_env", return_value={}), \
+                 patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=base_adapter):
+                self.assertEqual(
+                    t.main(
+                        [str(source_path2), "--video", str(video_path2), "--template", str(template_path2)],
+                        stage_overrides=overrides2,
+                        rerun_translation=False,
+                    ),
+                    0,
+                )
+            beautified_before2 = (root2 / "video.beautified.json").read_bytes()
+            baseline_before2 = (root2 / ".asr_work" / "export_state" / "ass_baseline.json").read_bytes()
+            zh_ass2 = root2 / "video.zh.ass"
+            zh_edited_midrun = b""
+
+            orig_run_job = base_adapter.run_job
+
+            def run_job_and_edit(*args, **kwargs):
+                nonlocal zh_edited_midrun
+                res = orig_run_job(*args, **kwargs)
+                zh_ass2.write_text(zh_ass2.read_text(encoding="utf-8") + "; midrun harness edit\n", encoding="utf-8")
+                zh_edited_midrun = zh_ass2.read_bytes()
+                return res
+
+            with patch.object(t, "load_env", return_value={}), \
+                 patch("subtitle_translation.harness.runner.resolve_harness_adapter", return_value=base_adapter), \
+                 patch.object(base_adapter, "run_job", side_effect=run_job_and_edit):
+                code_mid = t.main(
+                    [str(source_path2), "--video", str(video_path2), "--template", str(template_path2)],
+                    stage_overrides=overrides2,
+                    rerun_translation=True,
+                )
+            self.assertEqual(code_mid, 1)
+            self.assertTrue(zh_edited_midrun)
+            self.assertEqual(zh_ass2.read_bytes(), zh_edited_midrun)
+            self.assertEqual((root2 / "video.beautified.json").read_bytes(), beautified_before2)
+            self.assertEqual((root2 / ".asr_work" / "export_state" / "ass_baseline.json").read_bytes(), baseline_before2)
+
     def test_runner_resumes_and_recovers_from_local_verification_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

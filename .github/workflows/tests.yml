@@ -111,12 +111,25 @@ jobs:
           pnpm run build:renderer
 
   rust-tauri:
-    name: Desktop Rust / Tauri Checks
-    runs-on: windows-latest
+    name: Desktop Rust / Tauri Checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - macos-latest
+          - ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install Linux Tauri WebKit/GTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev patchelf
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -128,11 +141,19 @@ jobs:
         with:
           workspaces: "apps/desktop/src-tauri -> target"
 
-      - name: Prepare frontend dist placeholder for tauri-build
+      - name: Prepare frontend dist placeholder for tauri-build (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path apps/desktop/dist | Out-Null
           Set-Content -Path apps/desktop/dist/index.html -Value "<!doctype html><html><body></body></html>"
+
+      - name: Prepare frontend dist placeholder for tauri-build (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/dist
+          printf '%s\n' '<!doctype html><html><body></body></html>' > apps/desktop/dist/index.html
 
       - name: Run Rust unit tests & clippy
         run: |

@@ -22,7 +22,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from "@/components/ui/switch";
 import { getPlatform } from "@/lib/platform";
 import { registerSettingsSaver } from "@/lib/settingsSaveBus";
-import type { EnvFieldSchema, EnvGroupSchema } from "@/lib/types";
+import type { EnvConfigResponse, EnvFieldSchema, EnvGroupSchema } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
@@ -46,10 +46,14 @@ export function EnvParamsSection() {
   const pendingAdvSearch = useWorkbenchStore((s) => s.pendingAdvSearch);
   const clearPendingAdvNav = useWorkbenchStore((s) => s.clearPendingAdvNav);
   const setSettingsDirty = useWorkbenchStore((s) => s.setSettingsDirty);
+  const platform = React.useMemo(() => getPlatform(), []);
 
   const [envGroups, setEnvGroups] = React.useState<EnvGroupSchema[]>([]);
   const [envValues, setEnvValues] = React.useState<Record<string, string>>({});
   const [savedEnvValues, setSavedEnvValues] = React.useState<Record<string, string>>({});
+  const [secretSources, setSecretSources] = React.useState<Record<string, "keychain" | "plaintext" | "empty">>({});
+  const [removedKeychainKeys, setRemovedKeychainKeys] = React.useState<Record<string, boolean>>({});
+  const [keychainAvailable, setKeychainAvailable] = React.useState(false);
   const [envRaw, setEnvRaw] = React.useState("");
   const [savedEnvRaw, setSavedEnvRaw] = React.useState("");
   const [rawMode, setRawMode] = React.useState(false);
@@ -58,15 +62,22 @@ export function EnvParamsSection() {
   const [expanded, setExpanded] = React.useState<Record<number, boolean>>({ 0: true });
   const [saving, setSaving] = React.useState(false);
 
+  const applyEnvResponse = React.useCallback((res: EnvConfigResponse, includeGroups = false) => {
+    if (includeGroups) setEnvGroups(res.groups || []);
+    setEnvValues(res.values || {});
+    setSavedEnvValues(res.values || {});
+    setSecretSources(res.secret_sources || {});
+    setRemovedKeychainKeys({});
+    setKeychainAvailable(Boolean(res.keychain_available));
+    setEnvRaw(res.raw_text || "");
+    setSavedEnvRaw(res.raw_text || "");
+  }, []);
+
   const loadEnv = React.useCallback(async () => {
     if (!api) return;
     const res = await api.getEnvConfig();
-    setEnvGroups(res.groups || []);
-    setEnvValues(res.values || {});
-    setSavedEnvValues(res.values || {});
-    setEnvRaw(res.raw_text || "");
-    setSavedEnvRaw(res.raw_text || "");
-  }, [api]);
+    applyEnvResponse(res, true);
+  }, [api, applyEnvResponse]);
 
   React.useEffect(() => {
     void loadEnv();
@@ -113,13 +124,22 @@ export function EnvParamsSection() {
     if (!api) return false;
     setSaving(true);
     try {
+      const useKeychain = platform.runtime === "tauri" && keychainAvailable;
+      const payloadUpdates: Record<string, string> = {};
+      for (const [k, v] of Object.entries(envValues)) {
+        if (secretSources[k] === "keychain" && v === "" && !removedKeychainKeys[k]) {
+          payloadUpdates[k] = savedEnvValues[k] ?? "";
+        } else {
+          payloadUpdates[k] = v;
+        }
+      }
       const res = rawMode
         ? await api.saveEnvConfig({ raw_text: envRaw })
-        : await api.saveEnvConfig({ updates: envValues });
-      setEnvValues(res.values || {});
-      setSavedEnvValues(res.values || {});
-      setEnvRaw(res.raw_text || "");
-      setSavedEnvRaw(res.raw_text || "");
+        : await api.saveEnvConfig({
+            updates: payloadUpdates,
+            store_secrets_in_keychain: useKeychain,
+          });
+      applyEnvResponse(res);
       toast.success(".env 配置已保存");
       void refreshHealth();
       return true;
@@ -129,23 +149,20 @@ export function EnvParamsSection() {
     } finally {
       setSaving(false);
     }
-  }, [api, rawMode, envRaw, envValues, refreshHealth]);
+  }, [api, platform.runtime, keychainAvailable, rawMode, envRaw, envValues, savedEnvValues, secretSources, removedKeychainKeys, applyEnvResponse, refreshHealth]);
 
   React.useEffect(() => registerSettingsSaver(saveEnv), [saveEnv]);
 
   const discardChanges = () => {
     setEnvValues(savedEnvValues);
+    setRemovedKeychainKeys({});
     setEnvRaw(savedEnvRaw);
   };
 
   const syncMissing = async () => {
     if (!api) return;
     const res = await api.syncMissingEnv();
-    setEnvGroups(res.groups || []);
-    setEnvValues(res.values || {});
-    setSavedEnvValues(res.values || {});
-    setEnvRaw(res.raw_text || "");
-    setSavedEnvRaw(res.raw_text || "");
+    applyEnvResponse(res, true);
     toast.success("已补齐缺失的 .env 默认键");
     void refreshHealth();
   };
@@ -265,9 +282,15 @@ export function EnvParamsSection() {
                   <div>
                     <div className="divide-y divide-line border-t border-line">
                       {fields.map((f) => {
+                        const savedVal = savedEnvValues[f.key] ?? "";
                         const val = envValues[f.key] ?? f.default ?? "";
                         const isModified = normalizeDefaultCompare(f, val);
-                        const isUnsaved = (envValues[f.key] ?? "") !== (savedEnvValues[f.key] ?? "");
+                        const isUnsaved = (envValues[f.key] ?? "") !== savedVal;
+                        const isSecret = f.type === "secret" || Boolean(f.secret);
+                        const secretSource = isSecret ? secretSources[f.key] : undefined;
+                        const isKeychainBacked = secretSource === "keychain" && Boolean(savedVal);
+                        const isMarkedRemoved = isKeychainBacked && Boolean(removedKeychainKeys[f.key]);
+                        const isKeychainUntouched = isKeychainBacked && !isMarkedRemoved && val === savedVal;
 
                         return (
                           <div
@@ -287,6 +310,15 @@ export function EnvParamsSection() {
                                 {f.label && f.label !== f.key ? (
                                   <span className="font-mono text-[11px] text-ink-subtle break-all">{f.key}</span>
                                 ) : null}
+                                {secretSource === "keychain" ? (
+                                  <Badge tone="ok" className="text-[10px] px-1.5 py-0">
+                                    系统密钥库
+                                  </Badge>
+                                ) : secretSource === "plaintext" ? (
+                                  <Badge tone="warn" className="text-[10px] px-1.5 py-0">
+                                    明文
+                                  </Badge>
+                                ) : null}
                                 {isUnsaved ? (
                                   <span className="size-1.5 rounded-full bg-warn shrink-0" title="尚未保存" />
                                 ) : null}
@@ -294,7 +326,19 @@ export function EnvParamsSection() {
                                   <button
                                     type="button"
                                     title={`恢复默认值${f.default ? ` (${f.default})` : "（留空）"}`}
-                                    onClick={() => setEnvValues((p) => ({ ...p, [f.key]: f.default ?? "" }))}
+                                    onClick={() => {
+                                    const nextDef = f.default ?? "";
+                                    if (isKeychainBacked && nextDef === "") {
+                                      setRemovedKeychainKeys((p) => ({ ...p, [f.key]: true }));
+                                    } else if (isKeychainBacked) {
+                                      setRemovedKeychainKeys((p) => {
+                                        const copy = { ...p };
+                                        delete copy[f.key];
+                                        return copy;
+                                      });
+                                    }
+                                    setEnvValues((p) => ({ ...p, [f.key]: nextDef }));
+                                  }}
                                     className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-accent-ink opacity-80 hover:opacity-100 hover:bg-accent-soft transition cursor-pointer"
                                   >
                                     <RotateCcw className="size-2.5 shrink-0" />
@@ -355,20 +399,76 @@ export function EnvParamsSection() {
                               ) : (
                                 <div className="flex w-full gap-1.5">
                                   <Input
-                                    type={f.type === "secret" || f.secret ? "password" : "text"}
+                                    type={isSecret ? "password" : "text"}
+                                    placeholder={
+                                      isMarkedRemoved
+                                        ? "已标记移除（保存后将从系统密钥库删除）"
+                                        : isKeychainBacked
+                                          ? "已存于系统密钥库（留空保持不变；输入新值覆盖）"
+                                          : undefined
+                                    }
+                                    title={
+                                      isMarkedRemoved
+                                        ? "保存后将从系统密钥库删除该密钥"
+                                        : isKeychainBacked
+                                          ? "该密钥已加密存储于系统密钥库；留空保持不变，输入新值可覆盖，点击右侧「移除」可删除"
+                                          : undefined
+                                    }
                                     mono={
                                       f.type === "number" ||
                                       f.type === "integer" ||
                                       f.type === "float" ||
                                       f.type === "path" ||
-                                      f.type === "secret" ||
+                                      isSecret ||
                                       f.type === "json_array"
                                     }
-                                    value={val}
-                                    onChange={(e) =>
-                                      setEnvValues((p) => ({ ...p, [f.key]: e.target.value }))
-                                    }
+                                    value={isKeychainUntouched || isMarkedRemoved ? "" : val}
+                                    onChange={(e) => {
+                                      const next = e.target.value;
+                                      if (isKeychainBacked) {
+                                        if (next === "") {
+                                          setRemovedKeychainKeys((p) => {
+                                            const copy = { ...p };
+                                            delete copy[f.key];
+                                            return copy;
+                                          });
+                                          setEnvValues((p) => ({ ...p, [f.key]: savedVal }));
+                                          return;
+                                        }
+                                        if (isMarkedRemoved) {
+                                          setRemovedKeychainKeys((p) => {
+                                            const copy = { ...p };
+                                            delete copy[f.key];
+                                            return copy;
+                                          });
+                                        }
+                                      }
+                                      setEnvValues((p) => ({ ...p, [f.key]: next }));
+                                    }}
                                   />
+                                  {isKeychainBacked ? (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="shrink-0"
+                                      onClick={() => {
+                                        if (isMarkedRemoved) {
+                                          setRemovedKeychainKeys((p) => {
+                                            const copy = { ...p };
+                                            delete copy[f.key];
+                                            return copy;
+                                          });
+                                          setEnvValues((p) => ({ ...p, [f.key]: savedVal }));
+                                        } else {
+                                          setRemovedKeychainKeys((p) => ({ ...p, [f.key]: true }));
+                                          setEnvValues((p) => ({ ...p, [f.key]: "" }));
+                                        }
+                                      }}
+                                    >
+                                      {isMarkedRemoved ? "撤销" : "移除"}
+                                    </Button>
+                                  ) : null}
                                   {f.type === "path" ? (
                                     <Button
                                       variant="outline"

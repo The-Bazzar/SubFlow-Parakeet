@@ -14,7 +14,7 @@ class MfaConfigurationTests(unittest.TestCase):
     def test_packaged_configuration_enables_mfa_by_default(self):
         template = Path(t.__file__).parent / "examples/.env.example"
         lines = template.read_text(encoding="utf-8").splitlines()
-        self.assertIn("MFA_ENABLED=1", lines)
+        self.assertIn("MFA_ENABLED=auto", lines)
         self.assertNotIn("MFA_ENABLED=0", lines)
 
     def test_env_flag_defaults_and_cli_precedence(self):

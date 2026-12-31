@@ -6,17 +6,59 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+from .secret_vault import resolve_env_secrets
+
+
+def resolve_mfa_mode(cli_value: bool | None, values: Mapping[str, str]) -> Literal["on", "off", "auto"]:
+    if cli_value is not None:
+        return "on" if cli_value else "off"
+    value = str(values.get("MFA_ENABLED", "0")).strip().lower()
+    if value in {"", "0", "false", "no", "off"}:
+        return "off"
+    if value in {"1", "true", "yes", "on"}:
+        return "on"
+    if value == "auto":
+        return "auto"
+    raise ValueError("MFA_ENABLED must be 0/1, auto, or a boolean value")
 
 
 def resolve_mfa_enabled(cli_value: bool | None, values: Mapping[str, str]) -> bool:
-    if cli_value is not None:
-        return bool(cli_value)
-    value = str(values.get("MFA_ENABLED", "0")).strip().lower()
-    if value in {"", "0", "false", "no", "off"}:
-        return False
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    raise ValueError("MFA_ENABLED must be 0/1 or a boolean value")
+    return resolve_mfa_mode(cli_value, values) != "off"
+
+
+def resolve_effective_mfa(
+    mode: Literal["on", "off", "auto"],
+    *,
+    project_dir: Path,
+    env: Mapping[str, str],
+    source_lang_code: str = "",
+    media_path: Path | None = None,
+    fast: bool = False,
+) -> tuple[bool, str]:
+    if mode == "off":
+        return False, "MFA_ENABLED=0"
+    if mode == "on":
+        return True, ""
+    clean_lang = str(source_lang_code or "").strip()
+    if clean_lang:
+        from .language_utils import iso_639_suffix
+
+        normalized = iso_639_suffix(clean_lang, "")
+        if normalized and normalized != "en":
+            return False, f"source language '{normalized}' is not English"
+        if not normalized and clean_lang.lower() != "en":
+            return False, f"source language '{clean_lang}' is not English"
+    from .mfa import MfaRuntime
+
+    try:
+        MfaRuntime.for_project(Path(project_dir), env, fast=fast)
+    except (OSError, ValueError) as error:
+        return False, f"MFA runtime unavailable: {error}"
+    if media_path is not None and not Path(media_path).is_file():
+        return False, f"MFA media not found: {media_path}"
+    return True, ""
 
 
 def resolve_asr_engine(values: Mapping[str, str]) -> str:
@@ -270,6 +312,7 @@ class ProjectConfig:
         root = Path(project_dir or configured_root or invocation_root).expanduser().resolve()
         values = _read_env_file(root / ".env")
         values.update({key: value for key, value in os.environ.items()})
+        values = resolve_env_secrets(values)
         return cls(root, values, invocation_root)
 
     @property

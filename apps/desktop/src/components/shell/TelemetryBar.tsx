@@ -74,7 +74,7 @@ export const TelemetryBar = React.memo(function TelemetryBar() {
       key: "mfa",
       label: mfaProbing ? "MFA 探测中" : mfaOk ? `MFA ${health?.mfa?.version || "就绪"}` : "MFA 未就绪",
       ok: mfaOk,
-      warn: !mfaOk && Boolean(health?.mfa?.enabled),
+      warn: !mfaOk && Boolean(health?.mfa?.enabled) && health?.mfa?.mode !== "auto",
       title: mfaOk
         ? "MFA 英文声学对轴已就绪：点击查看详情"
         : "MFA 声学对轴（可选）：用于英文逐词精准卡轴",

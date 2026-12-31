@@ -1007,6 +1007,79 @@ class HarnessArbiterTests(unittest.TestCase):
             no_vid_part = json.loads((job_no_vid / "work" / "sentences_part_001.json").read_text(encoding="utf-8"))
             self.assertEqual(no_vid_part["sentences"][0], {"id": 1, "source": "First line."})
 
+    def test_lint_catches_curly_quotes_colon_clause_splits_dangling_cuts_and_translationese(self):
+        # Curly quotes, trailing colon, splittable long ZH/EN, dangling cut, and translationese are all caught
+        warnings = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "那感觉仿佛迎来了“历史的终结”：",
+                    "source_parts": ["It felt like the end of history:"],
+                    "target_parts": ["那感觉仿佛迎来了“历史的终结”："],
+                },
+                2: {
+                    "whole": "或许这种无忧无虑的娱乐方式，不能再照老路走下去了",
+                    "source_parts": ["The music still sounded different, because studios had not yet shifted online."],
+                    "target_parts": ["或许这种无忧无虑的娱乐方式，不能再照老路走下去了"],
+                },
+                3: {
+                    "whole": "但这次乘组里不只有持证上岗的宇航员",
+                    "source_parts": ["But the crew wasn't just made up of", "credentialed astronauts."],
+                    "target_parts": ["但这次乘组里不只有", "持证上岗的宇航员"],
+                },
+                4: {
+                    "whole": "它作为一个主流概念却也骤然戛然而止",
+                    "source_parts": ["As a mainstream concept it abruptly ended."],
+                    "target_parts": ["它作为一个主流概念却也骤然戛然而止"],
+                },
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        codes = {w["code"] for w in warnings}
+        self.assertIn("curly_quotes_in_zh", codes)
+        self.assertIn("trailing_zh_punctuation", codes)
+        self.assertIn("splittable_long_zh_event", codes)
+        self.assertIn("splittable_long_en_event", codes)
+        self.assertIn("dangling_zh_split_boundary", codes)
+        self.assertIn("translationese_phrase_in_zh", codes)
+
+        # English curly apostrophes (don’t / 90’s) and clean balanced splits produce zero warnings
+        clean = lint_bundle_deliverables(
+            {
+                1: {
+                    "whole": "她说「I don’t know」，回忆起 90’s 年代",
+                    "source_parts": ["She said I don't know,", "recalling the 90s."],
+                    "target_parts": ["她说「I don’t know」", "回忆起 90’s 年代"],
+                },
+                2: {
+                    "whole": "但这次乘组里，不只有持证上岗的职业宇航员",
+                    "source_parts": ["But the crew", "wasn't just credentialed astronauts."],
+                    "target_parts": ["但这次乘组里", "不只有持证上岗的职业宇航员"],
+                },
+            },
+            {},
+            source_lang_code="en",
+            target_lang_code="zh",
+        )
+        self.assertEqual(clean, [])
+
+    def test_build_metadata_payload_strips_duplicate_chapters_when_original_chapters_present(self):
+        from subtitle_translation.harness.bundle import build_metadata_payload
+
+        desc = "Intro paragraph.\n\nCHAPTERS:\n00:00 - Opening\n03:25 - Middle\n"
+        with_chapters = build_metadata_payload(
+            {"title": "T", "url": "", "description": desc, "tags": []},
+            [Chapter(id=1, start_time=0.0, title="Opening")],
+        )
+        self.assertEqual(with_chapters["description"], "Intro paragraph.")
+
+        without_chapters = build_metadata_payload(
+            {"title": "T", "url": "", "description": desc, "tags": []},
+            [],
+        )
+        self.assertIn("00:00 - Opening", without_chapters["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

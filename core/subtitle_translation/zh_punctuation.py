@@ -9,6 +9,7 @@ from ipaddress import IPv6Address
 _CJK_RANGE = r"\u3400-\u4dbf\u4e00-\u9fff"
 _HAS_CJK_RE = re.compile(rf"[{_CJK_RANGE}]")
 _CHINESE_MARKS = "，。？！：；、……“”‘’「」『』（）【】《》"
+_FINAL_CHINESE_MARKS = "，。？！：；、……「」『』（）【】《》"
 _CLOSERS = "\"'”’」』»›）)]】》〉"
 
 # Ordered protection patterns: technical spans & English literals are locked before prose cleanup.
@@ -27,7 +28,11 @@ _IPV6_ADDR = rf"(?<![A-Za-z0-9_])(?P<ipv6_bare>{_IPV6_RAW})(?![A-Za-z0-9_])"
 _ABBREV_PAT = r"(?<![A-Za-z])(?:[A-Za-z]\.)+(?![A-Za-z])"
 _VERSION_DEC_PAT = r"(?<![A-Za-z0-9_])v?\d+(?:\.\d+)+(?![A-Za-z0-9_])|(?<=[A-Za-z0-9_])\.(?=[A-Za-z0-9_])"
 _NUM_SEP_PAT = r"\d+(?:[:,]\d+)+"
-_CONTRACTION_PAT = r"(?<![A-Za-z])[A-Za-z]+'[A-Za-z]+(?![A-Za-z])|(?<![A-Za-z])[A-Za-z]+[sS]'(?=[ \t]+|[.,!?;:]|\Z)"
+_CONTRACTION_PAT = (
+    r"(?<![A-Za-z])[A-Za-z]+['’][A-Za-z]+(?![A-Za-z])"
+    r"|(?<![A-Za-z])[A-Za-z]+[sS]['’](?=[ \t]+|[.,!?;:]|\Z)"
+    r"|(?<![A-Za-z0-9])\d{2,}['’]s(?![A-Za-z0-9])"
+)
 _PAIRED_ENG_QUOTE = rf"""(?:"[^"\r\n{_CJK_RANGE}]+"|(?<![A-Za-z])'[^'\r\n{_CJK_RANGE}]+'(?![A-Za-z]))"""
 _INLINE_MARKUP = r"`[^`\r\n]*`|\{[^{}\r\n]*\}|<[^<>\r\n]*>|\\[Nnh]|C\+\+"
 
@@ -49,11 +54,11 @@ _PROTECTED_RE = re.compile(
     re.I,
 )
 
-_ASCII_TO_FULLWIDTH = str.maketrans(",:;?!", "，：；？！")
-_ELLIPSIS_RE = re.compile(r"\.{3,}")
+_ASCII_TO_FULLWIDTH = str.maketrans(",:;?!“”‘’", "，：；？！「」「」")
+_ELLIPSIS_RE = re.compile(r"\.{3,}|…+")
 _MARK_SPACES_RE = re.compile(rf"[ \t]*([{re.escape(_CHINESE_MARKS)}])[ \t]*")
 _TRAILING_DOT_COMMA_RE = re.compile(
-    rf"[。，]+(?=[{re.escape(_CLOSERS)}。， \t\r\n]*\Z)"
+    rf"[。，：]+(?=[{re.escape(_CLOSERS)}。，： \t\r\n]*\Z)"
 )
 _PANGU_CJK_TO_ALNUM_RE = re.compile(rf"([{_CJK_RANGE}])([A-Za-z0-9])")
 _PANGU_ALNUM_TO_CJK_RE = re.compile(rf"([A-Za-z0-9])([{_CJK_RANGE}])")
@@ -202,8 +207,8 @@ def normalize_zh_subtitle_text(text: str, *, pangu: bool = True, zh_variant: str
     if pangu:
         result = apply_pangu_spacing(result)
     # Remove extra ASCII spaces sitting right between a protected token and adjacent Chinese punctuation
-    result = re.sub(rf"[ \t]+(?=[{_CHINESE_MARKS}])", "", result)
-    result = re.sub(rf"(?<=[{_CHINESE_MARKS}])[ \t]+", "", result)
+    result = re.sub(rf"[ \t]+(?=[{_FINAL_CHINESE_MARKS}])", "", result)
+    result = re.sub(rf"(?<=[{_FINAL_CHINESE_MARKS}])[ \t]+", "", result)
     # Strip terminal fullwidth period/comma (including right before closing quotes/brackets), keeping ？ ！ ……
     stripped = _TRAILING_DOT_COMMA_RE.sub("", result)
     # Do not wipe punctuation-only lines

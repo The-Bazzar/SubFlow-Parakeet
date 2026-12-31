@@ -193,6 +193,54 @@ class SubtitleQaCoreTests(unittest.TestCase):
         )
         self.assertTrue(any(w["code"] == "number_drift" and "25%" in w["message"] for w in warnings))
 
+    def test_glossary_compliance_supports_short_aliases_curly_quotes_and_pangu_spacing(self) -> None:
+        glossary = "\n".join(
+            [
+                "| 原词 | 推荐中文译名 | 考据与翻译说明 |",
+                "| :--- | :--- | :--- |",
+                "| `Shrek` | 《怪物史瑞克》 | 2001 年大片；首次提全称，后续口播可自然简称《史瑞克》。 |",
+                "| `the long 1990s` | “漫长的90年代” | 文化史分期概念。 |",
+                "| `end of history` | “历史的终结” | 福山名言。 |",
+                "| `President George Bush` | 乔治·布什总统（或小布什总统） | 时任总统。 |",
+                "| `VMAs` | MTV 音乐录影带大奖（VMA） | 颁奖礼。 |",
+            ]
+        )
+        terms = subtitle_qa.parse_glossary_terms(glossary)
+
+        # Short-form alias from column 3 passes cleanly, while totally wrong translation still fails
+        self.assertEqual(
+            subtitle_qa.check_glossary_compliance("Shrek was huge.", "《史瑞克》当时火遍全球", terms),
+            [],
+        )
+        self.assertEqual(
+            subtitle_qa.check_glossary_compliance("Shrek was huge.", "《怪物史瑞克》当时火遍全球", terms),
+            [],
+        )
+        self.assertEqual(
+            len(subtitle_qa.check_glossary_compliance("Shrek was huge.", "那部绿巨人动画火遍全球", terms)),
+            1,
+        )
+
+        # Curly quotes stripped and Pangu space differences tolerated for CJK terms
+        self.assertEqual(
+            subtitle_qa.check_glossary_compliance(
+                "It felt like the end of history in the long 1990s.",
+                "那感觉仿佛迎来了「历史的终结」，也就是「漫长的 90 年代」",
+                terms,
+            ),
+            [],
+        )
+
+        # Parenthetical short aliases and acronyms are recognized
+        self.assertEqual(
+            subtitle_qa.check_glossary_compliance(
+                "President George Bush watched the VMAs.",
+                "小布什总统看了 VMA 颁奖礼",
+                terms,
+            ),
+            [],
+        )
+
 
 class DirectApiQaRepairTests(unittest.TestCase):
     def setUp(self) -> None:

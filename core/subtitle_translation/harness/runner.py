@@ -38,7 +38,7 @@ from .deepseek import DeepSeekHarnessAdapter
 from .review_gate import prepare_skipped_knowledge_sentences
 
 DEFAULT_HARNESS_TIMEOUT = 1800
-DEFAULT_SESSION_BATCH_PARTS = 10
+DEFAULT_SESSION_BATCH_PARTS = 3
 MIN_STAGED_SESSION_UNITS = 120
 MAX_REPAIR_ROUNDS = 2
 MAX_STALL_RECOVERIES = 2
@@ -156,11 +156,17 @@ def _phase1_only_prompt(job_dir: Path, *, manifest: dict[str, Any] | None = None
     meta = manifest if manifest is not None else _read_job_manifest_safe(job_dir)
     py_exe = str(meta.get("python_executable") or sys.executable)
     source_lang = str(meta.get("source_lang_code") or "en")
+    target_lang = str(meta.get("target_lang_code") or "zh")
     target_name = str(meta.get("target_lang_name") or "Chinese")
     unit_count = len(meta.get("source_units") or [])
     commit_cmd = format_harness_tool_cmd(py_exe, "commit-review", job_dir)
     review_note = build_source_review_note(source_lang)
     unit_hint = f" ({unit_count} ASR units, compact 1-unit-per-line JSON)" if unit_count else ""
+    zh_glossary_fmt = (
+        "; for Chinese quoted terms use corner brackets 「」 rather than curly quotes “”/‘’ and keep Pangu spacing around Latin/digits"
+        if target_lang.lower().startswith("zh")
+        else ""
+    )
     return "\n".join(
         [
             f"Execute ONLY Phase 1 (Research, Glossary, Source Review, and commit-review) in workspace `{job_dir.name}`.",
@@ -168,7 +174,7 @@ def _phase1_only_prompt(job_dir: Path, *, manifest: dict[str, Any] | None = None
             "and skip `update_steps` / checklist tools and directory-listing commands (`ls`/`Get-ChildItem`). `input/` is read-only; write ONLY inside `out/`.",
             f"1. Read these exact files in parallel now: `input/metadata.json`, `input/prompts/glossary_prompt.md`, and `input/raw_asr.json`{unit_hint}.",
             "2. Use web search as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors; combine related terms into concise batched queries (typically 4–10 targeted searches).",
-            f"3. Write a concise, high-signal `out/glossary.md` in {target_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays).",
+            f"3. Write a concise, high-signal `out/glossary.md` in {target_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays{zh_glossary_fmt}).",
             "4. Write `out/source_review.json` in compact 1-line-per-edit sparse JSON (omit unchanged units; `{\"edits\":[]}` if none):",
             f"   `{{\"edits\":[{{\"id\":12,\"{source_lang}\":\"corrected full text\",\"basis\":\"context\",\"reason\":\"short rationale\"}}]}}` (`basis` must be `\"context\"` or `\"readability\"`).",
             f"   - {review_note}",
@@ -229,9 +235,16 @@ def _phase2_batch_prompt(
         + "or any part files outside this batch.",
         "- Do NOT re-read prompt or glossary files mid-session (they stay at the top of this fresh session), do NOT run routine `search_web` "
         "(only at most 1 targeted query if a critical unseen proper noun is missing from `out/glossary.md`), and skip `update_steps` / directory-listing commands.",
-        "- Keep internal reasoning focused on genuinely tricky lines (puns, idioms, complex inverted syntax, ambiguity, callbacks); write straightforward short dialogue directly into compact JSON without drafting/rehearsing every routine sentence twice in reasoning.",
+        "- Keep internal reasoning concise (focus on tricky phrasing, clause order, and natural split boundaries without echoing full prompt text), while consistently following every rule in `input/prompts/translate_prompt.md` and `input/prompts/split_prompt.md` across all sentences.",
         f"- Assigned output files to write (1–2 parts per turn cleanly): {output_files}.",
     ]
+
+    if target_lang.lower().startswith("zh"):
+        lines.append(
+            "- Chinese subtitle redlines: write idiomatic spoken Chinese word order (no English inversion or stiff translationese such as 「作为一个」「在某种程度上」「对于…而言」「通过…来」「以…的方式」); "
+            "keep cues comfortable (ZH ideal 12–20 chars, split >22 at natural clause breaks, <=26; EN ideal 40–70 chars, split >76 at natural breaks, <=90; never end a non-final split cue on a dangling phrase like 「不只有」「以及」「但是」); "
+            "use corner brackets 「」 (never curly quotes “”/‘’ or 『』), standard ellipsis 「……」, Pangu spaces around Latin/digits, no trailing 「。」「，」「：」, no 「，」」, and reserve 「——」 strictly for abrupt interruptions."
+        )
 
     if split_enabled:
         lines.extend(
@@ -278,8 +291,9 @@ def _phase2_batch_prompt(
         )
     else:
         lines.append(
-            "- Write publication-ready subtitles on the first pass (do NOT blindly re-read or rewrite clean files); "
-            "after running `verify-bundle`, edit ONLY items flagged by `errors` or `quality_warnings` (or a genuine slip), rewriting stiff lines freshly rather than patching word-by-word."
+            "- Write publication-ready subtitles on the first pass following `input/prompts/translate_prompt.md` and `input/prompts/split_prompt.md` "
+            "(do NOT blindly re-read or rewrite clean files); run `verify-bundle` and fix EVERY reported `errors` and `quality_warnings` item "
+            "(including splittable long cues, dangling split boundaries, curly quotes, and translationese flags), rewriting stiff lines freshly rather than patching word-by-word."
         )
 
     lines.append(

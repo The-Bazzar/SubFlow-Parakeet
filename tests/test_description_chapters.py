@@ -176,6 +176,42 @@ class DescriptionChapterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 124)
         self.assertEqual(result.stdout, "")
 
+    def test_strip_description_chapter_block_removes_duplicate_timestamps_only_with_media_chapters(self):
+        raw_desc = (
+            "The calendar said 2001, but the world felt like the 90s.\n\n"
+            "Check 02:30 for a quick Easter egg.\n\n"
+            "CHAPTERS:\n"
+            "00:00 - Intro\n"
+            "3:25 - The Start of 2001\n"
+            "1:02:03 - Finale\n"
+        )
+        cleaned = chapters.strip_description_chapter_block(raw_desc)
+        self.assertIn("The calendar said 2001", cleaned)
+        self.assertIn("Check 02:30 for a quick Easter egg.", cleaned)
+        self.assertNotIn("CHAPTERS:", cleaned)
+        self.assertNotIn("00:00 - Intro", cleaned)
+        self.assertNotIn("1:02:03 - Finale", cleaned)
+
+        # Single incidental timestamp line is never stripped
+        single_ts = "Check 02:30 for the joke."
+        self.assertEqual(chapters.strip_description_chapter_block(single_ts), single_ts)
+
+        # translate_description strips handwritten chapters when .original.mkv chapters exist...
+        Path(self.ctx.desc).write_text(raw_desc, encoding="utf-8")
+        with patch.object(t, "read_original_chapters", return_value=self.source_chapters), \
+             patch.object(t, "llm_json_once", return_value=self.response()) as req_with_ch:
+            t.translate_description(self.ctx, self.llm)
+        sent_with = req_with_ch.call_args.args[2].to_json_value()["description"]
+        self.assertNotIn("00:00 - Intro", sent_with)
+        self.assertIn("The calendar said 2001", sent_with)
+
+        # ...and preserves handwritten chapters when media has no embedded chapters.
+        with patch.object(t, "read_original_chapters", return_value=[]), \
+             patch.object(t, "llm_json_once", return_value=self.response()) as req_without_ch:
+            t.translate_description(self.ctx, self.llm)
+        sent_without = req_without_ch.call_args.args[2].to_json_value()["description"]
+        self.assertIn("00:00 - Intro", sent_without)
+
 
 if __name__ == "__main__":
     unittest.main()

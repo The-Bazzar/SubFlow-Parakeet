@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -95,3 +96,42 @@ def translated_chapters(chapters: list[Chapter], values) -> list[Chapter]:
                 titles[item_id] = " ".join(title.split())
     return [replace(chapter, title=titles.get(chapter.id, chapter.title))
             if chapter.id not in ambiguous else chapter for chapter in chapters]
+
+
+_DESC_CHAPTER_HEADER_RE = re.compile(
+    r"^\s*(?:chapters?|timestamps?|timeline|timecodes?|sections?|table\s+of\s+contents|章节|时间轴|时间线|目录)\s*[:：\-—]*\s*$",
+    re.IGNORECASE,
+)
+_DESC_CHAPTER_LINE_RE = re.compile(
+    r"^\s*(?:\[\s*)?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\s*\])?\s*(?:[-–—:|•·]\s*|\s+)\S.*$"
+)
+
+
+def strip_description_chapter_block(description: str) -> str:
+    """Remove handwritten YouTube timestamp chapter lists when authoritative media chapters exist."""
+    if not description or not description.strip():
+        return description
+    lines = description.splitlines()
+    remove_indices: set[int] = set()
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        if not _DESC_CHAPTER_LINE_RE.match(lines[idx]):
+            idx += 1
+            continue
+        run_end = idx + 1
+        while run_end < total and _DESC_CHAPTER_LINE_RE.match(lines[run_end]):
+            run_end += 1
+        if run_end - idx >= 2:
+            remove_indices.update(range(idx, run_end))
+            prev = idx - 1
+            while prev >= 0 and not lines[prev].strip() and (idx - prev) <= 1:
+                prev -= 1
+            if prev >= 0 and _DESC_CHAPTER_HEADER_RE.match(lines[prev]):
+                remove_indices.add(prev)
+        idx = run_end
+    if not remove_indices:
+        return description
+    kept = [line for i, line in enumerate(lines) if i not in remove_indices]
+    collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
+    return collapsed.strip()

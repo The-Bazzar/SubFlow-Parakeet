@@ -68,7 +68,7 @@ help 打印全部子命令的真实参数帮助，不运行模型、下载、安
 | HARNESS_TIMEOUT | 1800 | 单视频 Harness 会话总超时秒数 |
 | HARNESS_SENTENCE_PART_SIZE | 40 | 本地冻结待译句段的分片大小（Antigravity 等大上下文引擎可设为 60） |
 | HARNESS_STAGED_SESSIONS | auto | 分阶段清爽会话模式：`auto`（≥120 句自动拆分 Phase 1 考据与 Phase 2 均衡分批翻译会话）/ `1` / `0` |
-| HARNESS_SESSION_BATCH_PARTS | 10 | 分阶段模式下每个全新翻译会话最多处理的分卷数（自动均衡切分避免碎片尾批；下一批自动附带上一卷末尾 6 句双语译文衔接语境） |
+| HARNESS_SESSION_BATCH_PARTS | 3 | 分阶段模式下每个全新翻译会话最多处理的分卷数（推荐 3，配合 40 句/卷即每会话 ≤120 句；自动均衡切分避免碎片尾批，下一批自动附带上一卷末尾 6 句双语译文衔接语境） |
 | HARNESS_MAX_CONCURRENCY | 1 | batch 中并发运行 Harness 的上限 |
 | AGY_PATH_WIN / AGY_PATH_LINUX | 留空 | 显式覆盖 `agy` 可执行文件路径 |
 

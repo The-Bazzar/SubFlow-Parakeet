@@ -22,7 +22,11 @@ from subtitle_translation.ass_baseline import (
     inspect_ass_targets_overwrite,
     record_exported_ass_files,
 )
-from subtitle_translation.chapters import read_original_chapters, translated_chapters
+from subtitle_translation.chapters import (
+    read_original_chapters,
+    strip_description_chapter_block,
+    translated_chapters,
+)
 from subtitle_translation.facade_compat import resolve_compat
 from subtitle_translation.language_utils import render_prompt_template
 from subtitle_translation.llm_session import (
@@ -679,10 +683,11 @@ def translate_description(
         if metadata_header:
             atomic_write_text(ctx.target_desc, metadata_header)
         return ctx.target_desc
+    effective_desc = strip_description_chapter_block(desc_text) if chapters else desc_text
     request_fields = {
         "title": title,
         "url": webpage_url,
-        "description": desc_text,
+        "description": effective_desc,
         "tags": tags,
     }
     if chapters:

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifacts import atomic_write_json, atomic_write_text, file_sha256, json_sha256, read_json_object, text_sha256
-from ..chapters import Chapter
+from ..chapters import Chapter, strip_description_chapter_block
 from ..source_review import SourceUnit, validate_units
 
 BUNDLE_SCHEMA = 1
@@ -117,7 +117,7 @@ def render_task_markdown(
         phase_one = f"""## Phase 1: Research, Glossary, and Source Review
 1. Read `input/raw_asr.json` ({unit_count} ASR units), `input/metadata.json`, and `input/prompts/glossary_prompt.md`.
 2. Use your web search tools as needed to verify real names, titles, domain terminology, quotes, and likely ASR homophone errors. Combine related terms into concise batched queries (typically 4–10 targeted searches; avoid repetitive micro-searches once key names/terms are verified).
-3. Write a concise, high-signal `out/glossary.md` in {target_lang_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays).
+3. Write a concise, high-signal `out/glossary.md` in {target_lang_name} following `input/prompts/glossary_prompt.md` (use compact Markdown tables/bullets — keep every verified term, background fact, tone/humor note, and pun candidate without verbose prose essays{"; for Chinese quoted terms use corner brackets 「」 rather than curly quotes “”/‘’ and keep Pangu spacing around Latin/digits" if target_lang_code == "zh" else ""}).
 4. Write `out/source_review.json` in compact 1-line-per-edit JSON using the sparse edit format (any unit ID omitted is kept verbatim as `keep`/`candidate`):
    ```json
    {{"edits":[
@@ -186,7 +186,7 @@ def render_task_markdown(
 - **双语单屏舒适长度（中英双向把关）**：中文每条宜控制在 **12–20 字**（超过 **22 字** 有自然逗号/分句边界时主动拆条，尽量 ≤26 字）；对应英文每条宜控制在 **40–70 字符**（超过 **75–80 字符** 且有自然停顿时，即便中文较短也应主动拆条，尽量 ≤90 字符，避免英文折成两行压住中文）。
 - **小词逻辑、画面与语义自检**：`and / while / so / only to` 等虚词按真实句间逻辑重选中文小词（转折不硬翻「还」）；补实英文悬空省略（忌干瘪的「便已足够」），避免「以 + 名词 + 同义动词」叠床架屋、多成语连缀作定语及字面违和画面（如 `满身肥皂` → `满身肥皂泡`）；标题与核心双关先在内部比选 2–3 个候选再定稿。
 - **杜绝翻译腔高频词**：警惕多余的「被」「进行」「该」「其」「以及」「使得」「有着」「位于」「……的……的……」「在某种程度上」「对于……而言」「作为一个……」「通过……来……」。
-- **标点与排版规范**：中文全角、英文/数字半角，**中英/数字之间统一加 1 个盘古空格**（如 `2026 年`、`Source 2 引擎`），引号用直角引号「」（朗读古籍/信函/史料或引述他人原话统一加引号，**禁用英式 `，」` 标点**，忌 `「话虽如此，」他说`），省略号用单字符 `…`，**严控破折号「——」（仅限话语突然打断，解释/插入语改用自然停顿或拆短句）**，**删除每条字幕末尾逗号和句号**。
+- **标点与排版规范**：中文全角、英文/数字半角，**中英/数字之间统一加 1 个盘古空格**（如 `2026 年`、`Source 2 引擎`），引号用直角引号「」（禁用弯引号“”/‘’与双引号『』；朗读古籍/信函/史料或引述他人原话统一加引号，**禁用英式 `，」` 标点**，忌 `「话虽如此，」他说`），省略号用标准双省略号「……」（六点），**严控破折号「——」（仅限话语突然打断，解释/插入语改用自然停顿或拆短句）**，**删除每条字幕末尾逗号、句号和冒号**。
 """
         if target_lang_code == "zh"
         else ""
@@ -293,10 +293,12 @@ def compute_job_identity(
 
 def build_metadata_payload(metadata: dict[str, Any], chapters: list[Chapter]) -> dict[str, Any]:
     """Build the normalized input/metadata.json payload for a harness job."""
+    raw_desc = str(metadata.get("description", ""))
+    effective_desc = strip_description_chapter_block(raw_desc) if chapters else raw_desc
     return {
         "title": str(metadata.get("title", "")),
         "url": str(metadata.get("url", "")),
-        "description": str(metadata.get("description", "")),
+        "description": effective_desc,
         "tags": [str(tag) for tag in metadata.get("tags", [])],
         "chapters": [{"id": chapter.id, "title": chapter.title} for chapter in chapters],
     }

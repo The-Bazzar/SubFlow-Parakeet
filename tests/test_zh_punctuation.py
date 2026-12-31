@@ -27,14 +27,23 @@ class ZhPunctuationTests(unittest.TestCase):
                 "打开 https://a.com/v1.2, 设置 16:9 和 3.14。",
                 "打开 https://a.com/v1.2，设置 16:9 和 3.14",
             ),
-            # Preserve terminal ? ! and ellipsis ……
+            # Preserve terminal ? ! and normalize ellipsis to standard ……
             ("真的吗?", "真的吗？"),
             ("太棒了!", "太棒了！"),
             ("等等...", "等等……"),
+            ("等等…", "等等……"),
             ("等等……", "等等……"),
-            # Strip trailing period/comma including inside closing quote
+            # Convert Chinese curly quotes to corner brackets 「」 and insert Pangu spacing
+            ("那感觉仿佛迎来了“历史的终结”", "那感觉仿佛迎来了「历史的终结」"),
+            ("这一时期后来也被追称为“漫长的90年代”", "这一时期后来也被追称为「漫长的 90 年代」"),
+            ("打破‘金发傻妞’刻板印象。", "打破「金发傻妞」刻板印象"),
+            # Protect English curly-apostrophe contractions/possessives/decades while normalizing outer quotes
+            ("她说“I don’t know”。", "她说「I don’t know」"),
+            ("回到 90’s 年代，查看 users’ 文件夹。", "回到 90’s 年代，查看 users’ 文件夹"),
+            # Strip trailing period/comma/colon including inside closing quote
             ("他说「今天就到这里。」", "他说「今天就到这里」"),
             ("先这样吧，", "先这样吧"),
+            ("这是他留给世人的哲理：", "这是他留给世人的哲理"),
             # Protect CLI flags, paths, commands
             (
                 "运行 python -m app --flag=a,b 并查看 C:\\Users\\demo\\a.txt。",

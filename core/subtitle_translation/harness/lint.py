@@ -26,13 +26,53 @@ _SPOKEN_SUBREDDIT_RE = re.compile(r"\br(?:\s+slash\s+|/slash\s*)[A-Za-z0-9_-]+",
 _CAMEL_LOWER_PREFIX_RE = re.compile(r"^[a-z][A-Z]")
 _WORD_COUNT_RE = re.compile(r"[A-Za-z0-9']+")
 _ZH_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("「", "」"), ("《", "》"), ("（", "）"))
-_ZH_TRAILING_BAD_PUNC_RE = re.compile(r"[。，,]+(?=[」』》）\"'”’\s]*$)")
+_ZH_TRAILING_BAD_PUNC_RE = re.compile(r"[。，,：:]+(?=[」』》）\"'”’\s]*$)")
 _ZH_MID_QUOTE_COMMA_RE = re.compile(r"[，,]\s*」(?=\s*\S)")
+_EN_CURLY_APOSTROPHE_RE = re.compile(r"[A-Za-z0-9]+’[A-Za-z]+|[A-Za-z]+s’(?=\s|[.,!?;:]|$)")
+_ZH_CLAUSE_BREAK_RE = re.compile(r"[，；]")
+_EN_CLAUSE_BREAK_RE = re.compile(r"(?:[,;]\s+|\s+(?:because|although|while|whereas|before|after)\s+)", re.IGNORECASE)
+_ZH_DANGLING_END_RE = re.compile(
+    r"(?:不只有|不只是|不仅是|不仅有|不仅仅是|并不是|并非只是|指的是|靠的是|为的是|"
+    r"以及|并且|而且|但是|可是|然而|因为|所以|虽然|尽管|如果|假如|除非|"
+    r"关于|对于|通过|根据|按照|为了|由于|正在|非常|极其)$"
+)
+_ZH_TRANSLATIONESE_RE = re.compile(
+    r"(?:作为一个|作为一种|作为一名|在某种程度上|"
+    r"对于[^，。！？；：]{1,10}而言|通过[^，。！？；：]{1,14}来|"
+    r"便已足够|骤然戛然而止|突然戛然而止|"
+    r"掀起了一场[^，。！？；：]{0,8}现象|掀起[^，。！？；：]{0,6}现象|"
+    r"以一种[^，。！？；：]{1,10}的方式|用一种[^，。！？；：]{1,10}的方式|真正可怕的是)"
+)
+_SOFT_ZH_SPLIT_CHARS = 22
 _MAX_ZH_EVENT_CHARS = 26
+_SOFT_EN_SPLIT_CHARS = 76
 _MAX_EN_EVENT_CHARS = 90
 _MIN_ZH_EM_DASH_SENTENCES = 10
 _MIN_ZH_EM_DASH_COUNT = 4
 _MAX_ZH_EM_DASH_RATIO = 0.08
+
+
+def _has_zh_curly_quote(text: str) -> bool:
+    stripped = _EN_CURLY_APOSTROPHE_RE.sub("", text)
+    return any(ch in stripped for ch in "“”‘’")
+
+
+def _has_zh_clause_break(text: str, *, min_side_chars: int = 6) -> bool:
+    for match in _ZH_CLAUSE_BREAK_RE.finditer(text):
+        left = len(re.sub(r"\s+", "", text[: match.start()]))
+        right = len(re.sub(r"\s+", "", text[match.end() :]))
+        if left >= min_side_chars and right >= min_side_chars:
+            return True
+    return False
+
+
+def _has_en_clause_break(text: str, *, min_side_chars: int = 22) -> bool:
+    for match in _EN_CLAUSE_BREAK_RE.finditer(text):
+        left = len(text[: match.start()].strip())
+        right = len(text[match.end() :].strip())
+        if left >= min_side_chars and right >= min_side_chars:
+            return True
+    return False
 
 
 def lint_bundle_deliverables(
@@ -96,7 +136,8 @@ def lint_bundle_deliverables(
                     break
             if "source_parts" in row:
                 for idx, part in enumerate(en_parts):
-                    en_len = len(str(part).strip())
+                    en_text = str(part).strip()
+                    en_len = len(en_text)
                     if en_len > _MAX_EN_EVENT_CHARS:
                         warnings.append(
                             {
@@ -104,6 +145,16 @@ def lint_bundle_deliverables(
                                 "sentence_id": sid,
                                 "event_index": idx,
                                 "message": f"Sentence #{sid} part #{idx + 1} English subtitle is long ({en_len} chars > {_MAX_EN_EVENT_CHARS})",
+                            }
+                        )
+                        break
+                    if en_len > _SOFT_EN_SPLIT_CHARS and _has_en_clause_break(en_text):
+                        warnings.append(
+                            {
+                                "code": "splittable_long_en_event",
+                                "sentence_id": sid,
+                                "event_index": idx,
+                                "message": f"Sentence #{sid} part #{idx + 1} English subtitle is long ({en_len} chars > {_SOFT_EN_SPLIT_CHARS}) with a natural clause break; consider splitting",
                             }
                         )
                         break
@@ -158,6 +209,26 @@ def lint_bundle_deliverables(
                         "message": f"Sentence #{sid} Chinese subtitle uses 『』 instead of 「」",
                     }
                 )
+            if any(_has_zh_curly_quote(z) for z in zh_texts):
+                warnings.append(
+                    {
+                        "code": "curly_quotes_in_zh",
+                        "sentence_id": sid,
+                        "message": f"Sentence #{sid} Chinese subtitle uses curly quotes (“”/‘’) instead of corner brackets 「」",
+                    }
+                )
+            for idx, part in enumerate(zh_texts):
+                trans_hit = _ZH_TRANSLATIONESE_RE.search(part)
+                if trans_hit:
+                    warnings.append(
+                        {
+                            "code": "translationese_phrase_in_zh",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} contains stiff translationese phrase {trans_hit.group(0)!r}; rewrite in natural spoken Chinese",
+                        }
+                    )
+                    break
             for idx, part in enumerate(target_parts):
                 stripped_part = part.strip()
                 if stripped_part and _ZH_TRAILING_BAD_PUNC_RE.search(stripped_part):
@@ -166,7 +237,7 @@ def lint_bundle_deliverables(
                             "code": "trailing_zh_punctuation",
                             "sentence_id": sid,
                             "event_index": idx,
-                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle ends with trailing period/comma ({stripped_part[-6:]!r})",
+                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle ends with trailing period/comma/colon ({stripped_part[-6:]!r})",
                         }
                     )
                     break
@@ -181,6 +252,20 @@ def lint_bundle_deliverables(
                         }
                     )
                     break
+            if len(target_parts) >= 2:
+                for idx in range(len(target_parts) - 1):
+                    stripped_part = target_parts[idx].strip()
+                    dangling = _ZH_DANGLING_END_RE.search(stripped_part)
+                    if dangling:
+                        warnings.append(
+                            {
+                                "code": "dangling_zh_split_boundary",
+                                "sentence_id": sid,
+                                "event_index": idx,
+                                "message": f"Sentence #{sid} part #{idx + 1} ends on dangling phrase {dangling.group(0)!r}; rebalance the split boundary with part #{idx + 2}",
+                            }
+                        )
+                        break
             for idx, part in enumerate(target_parts):
                 compact_len = len(re.sub(r"\s+", "", part))
                 if compact_len > _MAX_ZH_EVENT_CHARS:
@@ -190,6 +275,16 @@ def lint_bundle_deliverables(
                             "sentence_id": sid,
                             "event_index": idx,
                             "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle is long ({compact_len} chars > {_MAX_ZH_EVENT_CHARS})",
+                        }
+                    )
+                    break
+                if compact_len > _SOFT_ZH_SPLIT_CHARS and _has_zh_clause_break(part):
+                    warnings.append(
+                        {
+                            "code": "splittable_long_zh_event",
+                            "sentence_id": sid,
+                            "event_index": idx,
+                            "message": f"Sentence #{sid} part #{idx + 1} Chinese subtitle is long ({compact_len} chars > {_SOFT_ZH_SPLIT_CHARS}) with an internal clause break; consider splitting",
                         }
                     )
                     break

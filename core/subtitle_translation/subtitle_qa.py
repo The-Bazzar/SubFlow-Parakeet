@@ -23,6 +23,17 @@ _TABLE_ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
 _TABLE_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
 _BULLET_TERM_RE = re.compile(r"^\s*[-*]\s+`?([^:`\->\n]{2,60})`?\s*(?::|：|->|→|=>)\s*(.+?)\s*$")
 _PAREN_NOTE_RE = re.compile(r"[（(][^）)]{1,40}[）)]")
+_GLOSSARY_PAREN_ALIAS_RE = re.compile(
+    r"(?:可(?:自然)?简称(?:为)?|简称(?:为)?|缩写(?:为)?|亦(?:称(?:为)?|作|熟知为|译作|译为)|又称(?:为)?|或(?:称|作|译为|译作)?|也可(?:译为|译作|简称(?:为)?))"
+    r"[:：\s]*([^，,。；;）)]{2,24})"
+)
+_GLOSSARY_NOTE_ALIAS_RE = re.compile(
+    r"(?:后续(?:口播)?(?:可)?(?:自然)?简称(?:为)?|可(?:自然)?简称(?:为)?|简称(?:为)?|亦(?:熟知为|称(?:为)?|译作|译为)|也可(?:自然)?(?:译为|译作|简称(?:为)?))"
+    r"[:：\s]*([《「“\"'`]?[^，,。；;）)\s《「“\"'`]{2,24}[》」”\"'`]?)"
+)
+_GLOSSARY_BOOK_TITLE_RE = re.compile(r"《[^》]{1,20}》")
+_GLOSSARY_ACRONYM_RE = re.compile(r"^[A-Z0-9][A-Za-z0-9./+-]{1,12}$")
+_ALIAS_STOP_WORDS = frozenset({"中文", "英文", "全称", "简称", "原名", "音译", "意译", "译名", "直译"})
 _HEADER_WORDS = frozenset({
     "term", "source", "english", "original", "glossary", "原文", "术语", "原词", "英文", "词条",
     "target", "translation", "chinese", "译名", "译文", "中文", "翻译", "说明", "备注", "notes", "note",
@@ -225,9 +236,58 @@ def visual_width(text: str) -> float:
 
 
 def _clean_term_cell(raw: str) -> str:
-    text = raw.strip().strip("`*_\"'「」『』").strip()
+    text = raw.strip().strip("`*_\"'「」『』“”‘’").strip()
     text = _PAREN_NOTE_RE.sub("", text).strip()
+    return text.strip("`*_\"'「」『』“”‘’").strip()
+
+
+def _clean_alias_candidate(raw: str) -> str:
+    text = raw.strip().strip("`*_\"'「」『』“”‘’").strip()
+    if len(text) < 2 or len(text) > 24 or text in _ALIAS_STOP_WORDS:
+        return ""
     return text
+
+
+def _extract_glossary_aliases(raw_target: str, note_cell: str = "") -> list[str]:
+    aliases: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        cleaned = _clean_alias_candidate(candidate)
+        if not cleaned:
+            return
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            aliases.append(cleaned)
+
+    for match in _PAREN_NOTE_RE.finditer(raw_target):
+        inner = match.group(0)[1:-1].strip()
+        if not inner:
+            continue
+        alias_hit = _GLOSSARY_PAREN_ALIAS_RE.search(inner)
+        if alias_hit:
+            _add(alias_hit.group(1))
+        for title_match in _GLOSSARY_BOOK_TITLE_RE.finditer(inner):
+            _add(title_match.group(0))
+        if _GLOSSARY_ACRONYM_RE.fullmatch(inner):
+            _add(inner)
+
+    if note_cell:
+        for note_match in _GLOSSARY_NOTE_ALIAS_RE.finditer(note_cell):
+            _add(note_match.group(1))
+    return aliases
+
+
+def _merge_target_aliases(cleaned_target: str, aliases: Sequence[str]) -> str:
+    if not aliases:
+        return cleaned_target
+    existing = [v.strip() for v in re.split(r"[/／|｜]", cleaned_target) if v.strip()]
+    existing_keys = {v.lower() for v in existing}
+    extras = [alias for alias in aliases if alias.lower() not in existing_keys]
+    if not extras:
+        return cleaned_target
+    return " / ".join([cleaned_target, *extras])
 
 
 def parse_glossary_terms(markdown: str) -> list[tuple[str, str]]:
@@ -248,11 +308,14 @@ def parse_glossary_terms(markdown: str) -> list[tuple[str, str]]:
             if all(_TABLE_SEP_CELL_RE.fullmatch(c.replace(" ", "")) for c in cells if c):
                 continue
             src = _clean_term_cell(cells[0])
-            tgt = _clean_term_cell(cells[1])
+            raw_tgt = cells[1]
+            note_cell = " ".join(cells[2:]) if len(cells) >= 3 else ""
+            tgt = _clean_term_cell(raw_tgt)
             if not src or not tgt or len(src) < 2:
                 continue
             if src.lower() in _HEADER_WORDS or tgt.lower() in _HEADER_WORDS:
                 continue
+            tgt = _merge_target_aliases(tgt, _extract_glossary_aliases(raw_tgt, note_cell))
             # Support multi-variant target cells like "译名A / 译名B" -> store primary or pipe-split later
             key = (src.lower(), tgt)
             if key not in seen:
@@ -264,12 +327,15 @@ def parse_glossary_terms(markdown: str) -> list[tuple[str, str]]:
         if m_bul:
             src = _clean_term_cell(m_bul.group(1))
             # Stop target at explanatory em-dash or semicolon if present
-            raw_tgt = re.split(r"\s+[—–-]{1,2}\s+|[;；]", m_bul.group(2), maxsplit=1)[0]
+            parts = re.split(r"\s+[—–-]{1,2}\s+|[;；]", m_bul.group(2), maxsplit=1)
+            raw_tgt = parts[0]
+            note_part = parts[1] if len(parts) > 1 else ""
             tgt = _clean_term_cell(raw_tgt)
             if not src or not tgt or len(src) < 2 or len(tgt) > 40:
                 continue
             if src.lower() in _HEADER_WORDS or tgt.lower() in _HEADER_WORDS:
                 continue
+            tgt = _merge_target_aliases(tgt, _extract_glossary_aliases(raw_tgt, note_part))
             key = (src.lower(), tgt)
             if key not in seen:
                 seen.add(key)
@@ -973,10 +1039,20 @@ def _term_present_in_source(term: str, source: str) -> bool:
 
 
 def _target_matches_glossary(target: str, expected_cell: str) -> bool:
-    # Allow alternative slash-separated glosses ("译名A / 译名B")
+    # Allow alternative slash-separated glosses ("译名A / 译名B") and Pangu spacing differences in CJK terms
     variants = [v.strip() for v in re.split(r"[/／|｜]", expected_cell) if v.strip()]
     target_lower = target.lower()
-    return any(v.lower() in target_lower for v in variants)
+    target_compact: str | None = None
+    for variant in variants:
+        v_lower = variant.lower()
+        if v_lower in target_lower:
+            return True
+        if _CJK_CHAR_RE.search(variant):
+            if target_compact is None:
+                target_compact = re.sub(r"\s+", "", target_lower)
+            if re.sub(r"\s+", "", v_lower) in target_compact:
+                return True
+    return False
 
 
 def check_glossary_compliance(

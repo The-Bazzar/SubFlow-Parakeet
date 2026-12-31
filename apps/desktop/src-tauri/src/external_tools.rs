@@ -72,6 +72,7 @@ fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| p.is_file()).cloned()
 }

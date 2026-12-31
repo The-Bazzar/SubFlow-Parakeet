@@ -33,6 +33,7 @@ pub fn validate_secret_key(raw: &str) -> Result<String, String> {
     Ok(key.to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn target_name_for(key: &str) -> String {
     format!("{}/{}", SERVICE_PREFIX, key)
 }

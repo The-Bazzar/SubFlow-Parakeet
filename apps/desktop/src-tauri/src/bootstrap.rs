@@ -221,6 +221,7 @@ pub fn commit_bundle_manifest(src_rt: &Path, managed_dir: &Path) -> Result<(), S
 }
 
 /// Parse Windows `reg query` output for active system HTTP/HTTPS proxy.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_windows_proxy_from_reg_output(raw: &str) -> Option<String> {
     let mut enabled = false;
     let mut server: Option<String> = None;

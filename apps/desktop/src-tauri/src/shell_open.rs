@@ -17,17 +17,18 @@ pub fn normalize_shell_path(raw: &str) -> Option<PathBuf> {
     }
     let initial = PathBuf::from(trimmed);
     let resolved = fs::canonicalize(&initial).unwrap_or(initial);
-    let mut text = resolved.to_string_lossy().to_string();
-
     #[cfg(windows)]
-    {
-        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-            text = format!(r"\\{}", unc);
-        } else if let Some(stripped) = text.strip_prefix(r"\\?\") {
-            text = stripped.to_string();
+    let text = {
+        let mut s = resolved.to_string_lossy().to_string();
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            s = format!(r"\\{}", unc);
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            s = stripped.to_string();
         }
-        text = text.replace('/', "\\");
-    }
+        s.replace('/', "\\")
+    };
+    #[cfg(not(windows))]
+    let text = resolved.to_string_lossy().to_string();
 
     Some(PathBuf::from(text))
 }
